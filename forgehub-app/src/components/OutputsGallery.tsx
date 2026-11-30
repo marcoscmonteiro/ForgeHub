@@ -1,8 +1,9 @@
-import { Check, Download, Film, ImageDown, Images, ListChecks, Music, Play, Trash2, X } from "lucide-react";
+import { Check, Download, Film, ImageDown, Images, ListChecks, Music, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { OutputFile } from "../api";
 import { useT } from "../i18n";
 import OutputLightbox from "./OutputLightbox";
+import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
 
 interface Props {
   outputs: OutputFile[];
@@ -15,16 +16,8 @@ interface Props {
   onChanged?: () => void;
 }
 
-function isVideo(name: string) {
-  return /\.(mp4|webm|mov)$/i.test(name);
-}
-
-function isAudio(name: string) {
-  return /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(name);
-}
-
 function kindOf(o: OutputFile) {
-  return isVideo(o.filename) ? "video" : isAudio(o.filename) ? "audio" : "image";
+  return isVideoFile(o.filename) ? "video" : isAudioFile(o.filename) ? "audio" : "image";
 }
 
 function fmtSize(bytes?: number) {
@@ -175,11 +168,11 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
         </div>
       )}
       <div className="grid grid-cols-2 gap-2">
-        {visible.map((o, i) => {
+        {visible.map((o) => {
           const isSel = selected.has(keyOf(o));
           return (
           <div
-            key={`${o.filename}-${i}`}
+            key={keyOf(o)}
             className={`group relative aspect-video overflow-hidden rounded-lg border bg-bg transition-all duration-150 ${
               isSel
                 ? "border-accent ring-1 ring-accent shadow-[0_0_14px_rgb(124_92_255/0.25)]"
@@ -190,27 +183,11 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
               onClick={() => (selecting ? toggleSelect(o) : setLightbox(o))}
               className="block h-full w-full"
             >
-              {o.thumb ? (
-                <img src={o.thumb} alt={o.filename} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]" loading="lazy" />
-              ) : isVideo(o.filename) ? (
-                <div className="flex h-full w-full items-center justify-center text-muted">
-                  <Film size={20} />
-                </div>
-              ) : isAudio(o.filename) ? (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1.5 text-muted">
-                  <Music size={18} />
-                  <span className="w-full truncate text-center text-[8px] text-faint">{o.filename}</span>
-                </div>
-              ) : (
-                <img src={o.url} alt={o.filename} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]" loading="lazy" />
-              )}
-              {isVideo(o.filename) && !selecting && (
-                <span className="absolute inset-0 flex items-center justify-center">
-                  <span className="rounded-full bg-black/60 p-2 text-text backdrop-blur-sm">
-                    <Play size={14} />
-                  </span>
-                </span>
-              )}
+              <OutputThumb
+                output={o}
+                showPlayOverlay={!selecting}
+                imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              />
             </button>
             {selecting && (
               <span
@@ -227,7 +204,7 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
                 {fmtSize(o.size)}
               </span>
               <span className="flex gap-1">
-                {canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVideo(o.filename)) && (
+                {canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVideoFile(o.filename)) && (
                   <button
                     onClick={(e) => useAsInput(e, o)}
                     className="pointer-events-auto rounded-md bg-black/60 p-1 text-white/80 backdrop-blur-sm transition-colors hover:text-accent"

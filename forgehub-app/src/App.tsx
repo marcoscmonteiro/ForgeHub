@@ -5,6 +5,7 @@ import ChatDrawer from "./components/ChatDrawer";
 import OnboardingWizard from "./components/OnboardingWizard";
 import OutputsGallery from "./components/OutputsGallery";
 import OutputLightbox from "./components/OutputLightbox";
+import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb";
 import RecipeForm from "./components/RecipeForm";
 import SettingsDialog from "./components/SettingsDialog";
 import Sidebar from "./components/Sidebar";
@@ -200,7 +201,10 @@ export default function App() {
         window.clearInterval(pollers.current[jobId]);
         setJobs((prev) => { const { [jobId]: _, ...rest } = prev; return rest; });
         if (st.status === "success") {
-          setOutputs((prev) => [...st.outputs, ...prev]);
+          setOutputs((prev) => {
+            const seen = new Set(st.outputs.map((o) => `${o.subfolder}/${o.filename}`));
+            return [...st.outputs, ...prev.filter((o) => !seen.has(`${o.subfolder}/${o.filename}`))];
+          });
           setPreviewKey(null); // follow the freshest output
           if (st.texts && Object.keys(st.texts).length) setJobTexts(st.texts);
           playDone();
@@ -417,12 +421,20 @@ const execute = async () => {
                   <>
                     {(() => {
                       const hero = outputs.find((o) => `${o.subfolder}/${o.filename}` === previewKey) ?? outputs[0];
-                      const heroVideo = /\.(mp4|webm|mov)$/i.test(hero.filename);
-                      const heroAudio = /\.(wav|mp3|flac|ogg)$/i.test(hero.filename);
+                      const heroVideo = isVideoFile(hero.filename);
+                      const heroAudio = isAudioFile(hero.filename);
                       return (
                         <div className="overflow-hidden rounded-lg border border-border bg-bg">
                           {heroVideo ? (
-                            <video src={hero.url} controls onLoadedMetadata={(e) => setHeroDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })} className="max-h-[68vh] w-full object-contain" />
+                            <video
+                              key={heroKey}
+                              src={hero.url}
+                              poster={hero.thumb}
+                              preload="metadata"
+                              controls
+                              onLoadedMetadata={(e) => setHeroDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
+                              className="max-h-[68vh] w-full object-contain"
+                            />
                           ) : heroAudio ? (
                             <span className="flex h-40 w-full flex-col items-center justify-center gap-2 text-muted">
                               <Music size={22} />
@@ -456,23 +468,18 @@ const execute = async () => {
                         {outputs.slice(0, 8).map((o) => {
                           const k = `${o.subfolder}/${o.filename}`;
                           const active = k === (previewKey ?? `${outputs[0].subfolder}/${outputs[0].filename}`);
-                          const isAudio = /\.(wav|mp3|flac|ogg)$/i.test(o.filename);
                           return (
                             <button
                               key={k}
                               onClick={() => setPreviewKey(k)}
                               title={o.filename}
-                              className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-md border transition-all duration-150 ${
+                              className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-md border bg-bg transition-all duration-150 ${
                                 active
                                   ? "border-accent ring-1 ring-accent shadow-[0_0_10px_rgb(124_92_255/0.35)]"
                                   : "border-border opacity-70 hover:opacity-100 hover:border-border-strong"
                               }`}
                             >
-                              {isAudio ? (
-                                <span className="flex h-full w-full items-center justify-center text-muted"><Music size={14} /></span>
-                              ) : (
-                                <img src={o.thumb ?? o.url} alt={o.filename} loading="lazy" className="h-full w-full object-cover" />
-                              )}
+                              <OutputThumb output={o} compact />
                             </button>
                           );
                         })}

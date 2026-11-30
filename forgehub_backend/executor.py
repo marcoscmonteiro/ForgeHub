@@ -17,7 +17,7 @@ import urllib.parse
 from typing import Any
 
 from forgehub_backend.config import SETTINGS
-from forgehub_backend.files import read_output_meta, read_uploaded_b64, save_output_b64, save_output_url, write_output_meta
+from forgehub_backend.files import read_output_meta, read_uploaded_b64, save_output_b64, save_output_url, thumb_url, write_output_meta
 from forgehub_backend.models import ExecutionStatus, OutputFile
 from forgehub_backend.runpod_client import RunPodClient
 
@@ -248,12 +248,16 @@ class RunPodServerlessBackend:
             except Exception:
                 pass
             saved_paths.append(saved)
+            stat = saved.stat()
             outputs.append(OutputFile(
                 filename=saved.name,
                 subfolder="",
                 type="output",
                 url=f"/outputs/{urllib.parse.quote(saved.name)}",
                 remote_url=item.get("url"),
+                thumb=thumb_url(saved.name),
+                size=stat.st_size,
+                mtime=stat.st_mtime,
             ))
         if download_errors and not outputs:
             return ExecutionStatus(

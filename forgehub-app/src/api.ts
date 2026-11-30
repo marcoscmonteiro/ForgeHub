@@ -140,11 +140,19 @@ export class ForgeHubClient {
   }
 
   private absOutputs(outputs: OutputFile[] | undefined): OutputFile[] {
-    return (outputs ?? []).map((o) => ({
-      ...o,
-      url: this.abs(o.url),
-      thumb: o.thumb ? this.abs(o.thumb) : o.thumb,
-    }));
+    return (outputs ?? []).map((o) => {
+      const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+      const fallbackThumb =
+        o.type === "output" && /\.(mp4|webm|mov|png|jpg|jpeg|webp|gif)$/i.test(o.filename)
+          ? `/outputs/${encodeURIComponent(o.filename)}/thumb${qs}`
+          : undefined;
+      const rawThumb = o.thumb || fallbackThumb;
+      return {
+        ...o,
+        url: this.abs(o.url),
+        thumb: rawThumb ? this.abs(rawThumb) : undefined,
+      };
+    });
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {

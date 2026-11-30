@@ -85,6 +85,9 @@ class OutputFile(BaseModel):
     type: str
     url: str
     remote_url: str | None = None  # original Public Endpoint URL (chaining inputs; expires ~7d)
+    thumb: str | None = None
+    size: int | None = None
+    mtime: float | None = None
 
 
 class ExecutionStatus(BaseModel):

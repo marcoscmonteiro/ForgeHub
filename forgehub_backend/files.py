@@ -386,6 +386,22 @@ def delete_output_file(filename: str, subfolder: str = "") -> None:
             t.unlink(missing_ok=True)
 
 
+VIDEO_THUMB_EXTS = (".mp4", ".webm", ".mov")
+IMAGE_THUMB_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+THUMB_EXTS = VIDEO_THUMB_EXTS + IMAGE_THUMB_EXTS
+
+
+def supports_thumbnail(filename: str) -> bool:
+    return Path(filename).suffix.lower() in THUMB_EXTS
+
+
+def thumb_url(filename: str, subfolder: str = "") -> str | None:
+    if not supports_thumbnail(filename):
+        return None
+    qs = f"?subfolder={urllib.parse.quote(subfolder)}" if subfolder else ""
+    return f"/outputs/{urllib.parse.quote(filename)}/thumb{qs}"
+
+
 def _thumb_name(path: Path) -> str:
     return hashlib.sha1(str(path).encode()).hexdigest()[:10]
 
@@ -395,34 +411,57 @@ def _thumb_key(path: Path, mtime: int | None = None) -> str:
     return hashlib.sha1(f"{path}:{mt}".encode()).hexdigest()[:16]
 
 
+def _extract_video_frame(path: Path, target: Path) -> bool:
+    """Extract a single scaled JPEG frame via ffmpeg; retries at 0s for short videos."""
+    ff = _ffmpeg_bin()
+    for seek in ("0.5", "0"):
+        target.unlink(missing_ok=True)
+        cmd = [ff, "-y", "-ss", seek, "-i", str(path),
+               "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", str(target)]
+        r = subprocess.run(cmd, capture_output=True, timeout=30)
+        if r.returncode == 0 and target.is_file() and target.stat().st_size > 0:
+            return True
+    return False
+
+
 def thumbnail_path(filename: str, subfolder: str = "") -> Path | None:
     """Return (and lazily generate) a cached JPEG thumbnail for an output."""
     path = output_path(filename, subfolder, "output")
     if not path.is_file():
         raise FileNotFoundError(f"Output not found: {filename}")
     ext = path.suffix.lower()
-    is_video = ext in (".mp4", ".webm", ".mov")
-    is_image = ext in (".png", ".jpg", ".jpeg", ".webp", ".gif")
+    is_video = ext in VIDEO_THUMB_EXTS
+    is_image = ext in IMAGE_THUMB_EXTS
     if not (is_video or is_image):
         return None
     thumb_dir = SETTINGS.storage_dir / "thumbs"
     thumb_dir.mkdir(parents=True, exist_ok=True)
     thumb = thumb_dir / f"{_thumb_name(path)}_{_thumb_key(path)}.jpg"
-    if thumb.is_file():
+    if thumb.is_file() and thumb.stat().st_size > 0:
         return thumb
-    tmp = thumb.with_suffix(".tmp.jpg")
+    # Unique temp file per call avoids collisions when left + right panels
+    # request the same uncached thumbnail concurrently.
+    tmp = thumb.with_name(f"{thumb.stem}.{uuid.uuid4().hex[:8]}.tmp.jpg")
     try:
         if is_video:
-            subprocess.run(
-                [_ffmpeg_bin(), "-y", "-ss", "0.5", "-i", str(path),
-                 "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", str(tmp)],
-                check=True, capture_output=True, timeout=30,
-            )
+            if not _extract_video_frame(path, tmp):
+                tmp.unlink(missing_ok=True)
+                return None
         else:
-            img = Image.open(path)
-            img.thumbnail((480, 480))
-            img.convert("RGB").save(tmp, "JPEG", quality=80)
-        tmp.rename(thumb)
+            with Image.open(path) as img:
+                img.thumbnail((480, 480))
+                img.convert("RGB").save(tmp, "JPEG", quality=80)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            return None
+        try:
+            tmp.replace(thumb)
+        except OSError:
+            # Another concurrent request may have written & locked thumb on Windows.
+            tmp.unlink(missing_ok=True)
+            if thumb.is_file() and thumb.stat().st_size > 0:
+                return thumb
+            return None
         return thumb
     except Exception:
         tmp.unlink(missing_ok=True)

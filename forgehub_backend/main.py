@@ -1,5 +1,6 @@
 """FastAPI entry point for ForgeHub backend."""
 
+import asyncio
 import base64
 import json
 import re
@@ -24,6 +25,7 @@ from forgehub_backend.files import (
     read_output_file,
     save_uploaded_b64,
     save_uploaded_image,
+    thumb_url,
     thumbnail_path,
 )
 from forgehub_backend.models import (
@@ -532,18 +534,20 @@ async def list_outputs():
         if not p.is_file() or p.name.startswith(".") or p.name.endswith(".meta.json"):
             continue
         rel = p.relative_to(base)
+        sub = rel.parent.as_posix() if str(rel.parent) != "." else ""
+        qs = f"?subfolder={quote(sub)}" if sub else ""
+        stat = p.stat()
         item = {
             "filename": p.name,
-            "subfolder": str(rel.parent) if str(rel.parent) != "." else "",
+            "subfolder": sub,
             "type": "output",
-            "url": f"/outputs/{quote(p.name)}" + (f"?subfolder={rel.parent}" if str(rel.parent) != "." else ""),
-            "size": p.stat().st_size,
-            "mtime": p.stat().st_mtime,
+            "url": f"/outputs/{quote(p.name)}{qs}",
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
         }
-        if p.suffix.lower() in (".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg", ".webp", ".gif"):
-            item["thumb"] = f"/outputs/{quote(p.name)}/thumb" + (
-                f"?subfolder={rel.parent}" if str(rel.parent) != "." else ""
-            )
+        t_url = thumb_url(p.name, sub)
+        if t_url:
+            item["thumb"] = t_url
         items.append(item)
         if len(items) >= 200:
             break
@@ -632,7 +636,7 @@ async def output_proxy(request: Request, filename: str, subfolder: str = "", typ
 @app.get("/outputs/{filename}/thumb")
 async def output_thumb(filename: str, subfolder: str = ""):
     try:
-        thumb = thumbnail_path(filename, subfolder)
+        thumb = await asyncio.to_thread(thumbnail_path, filename, subfolder)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Output not found")
     if thumb is None:
