@@ -1,4 +1,4 @@
-import { Check, Download, Film, ImageDown, Images, ListChecks, Music, Trash2, X } from "lucide-react";
+import { Check, Download, Eye, EyeOff, Film, ImageDown, Images, ListChecks, Music, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { OutputFile } from "../api";
 import { useT } from "../i18n";
@@ -9,6 +9,8 @@ interface Props {
   outputs: OutputFile[];
   open: boolean;
   onClose: () => void;
+  mediaHidden?: boolean;
+  onToggleMediaHidden?: () => void;
   canReference?: boolean;
   referenceKinds?: { image?: boolean; audio?: boolean; video?: boolean };
   onUseAsInput?: (file: File, remoteUrl?: string) => Promise<void>;
@@ -29,7 +31,7 @@ function keyOf(o: OutputFile) {
   return `${o.subfolder}/${o.filename}`;
 }
 
-export default function OutputsGallery({ outputs, open, onClose, canReference, referenceKinds, onUseAsInput, onDelete, onChanged }: Props) {
+export default function OutputsGallery({ outputs, open, onClose, mediaHidden = false, onToggleMediaHidden, canReference, referenceKinds, onUseAsInput, onDelete, onChanged }: Props) {
   const t = useT();
   const [filter, setFilter] = useState<"all" | "image" | "video" | "audio">("all");
   const [lightbox, setLightbox] = useState<OutputFile | null>(null);
@@ -162,6 +164,23 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
         </div>
       </div>
       <div className="flex-1 overflow-y-auto p-3">
+      {mediaHidden && outputs.length > 0 && (
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-panel/60 px-3 py-2 text-[11px] text-muted">
+          <span className="flex items-center gap-1.5">
+            <EyeOff size={13} className="text-accent" />
+            {t.outputsHiddenNotice}
+          </span>
+          {onToggleMediaHidden && (
+            <button
+              onClick={onToggleMediaHidden}
+              className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-medium text-text transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <Eye size={11} />
+              {t.showOutputs}
+            </button>
+          )}
+        </div>
+      )}
       {outputs.length === 0 && (
         <div className="rounded-xl border border-dashed border-border-strong bg-panel/40 p-6 text-center text-[12px] text-faint">
           {t.outputsEmptyLib}
@@ -180,14 +199,21 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
             }`}
           >
             <button
-              onClick={() => (selecting ? toggleSelect(o) : setLightbox(o))}
-              className="block h-full w-full"
+              onClick={() => (selecting ? toggleSelect(o) : !mediaHidden && setLightbox(o))}
+              className={`block h-full w-full ${mediaHidden && !selecting ? "cursor-default" : ""}`}
             >
-              <OutputThumb
-                output={o}
-                showPlayOverlay={!selecting}
-                imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-              />
+              {mediaHidden ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-muted">
+                  <EyeOff size={16} className="text-faint" />
+                  <span className="w-full truncate text-center font-mono text-[9px] text-faint">{o.filename}</span>
+                </div>
+              ) : (
+                <OutputThumb
+                  output={o}
+                  showPlayOverlay={!selecting}
+                  imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                />
+              )}
             </button>
             {selecting && (
               <span
@@ -276,7 +302,7 @@ export default function OutputsGallery({ outputs, open, onClose, canReference, r
       )}
 
       <OutputLightbox
-        output={lightbox}
+        output={mediaHidden ? null : lightbox}
         outputs={outputs}
         onClose={() => setLightbox(null)}
         onNavigate={setLightbox}

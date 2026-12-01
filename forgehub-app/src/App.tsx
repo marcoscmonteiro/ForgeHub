@@ -1,4 +1,4 @@
-import { Download, Images, MessageSquare, Music, Play, Settings, Square, X } from "lucide-react";
+import { Download, Eye, EyeOff, Images, MessageSquare, Music, Play, Settings, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ForgeHubClient, ForgehubBridge, OutputFile, UpdateInfo, Workflow } from "./api";
 import ChatDrawer from "./components/ChatDrawer";
@@ -49,8 +49,31 @@ export default function App() {
   const [onboarding, setOnboarding] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [outputsHidden, setOutputsHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("forgehub.outputsHidden") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [heroLightbox, setHeroLightbox] = useState<OutputFile | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+
+  const toggleOutputsHidden = () => {
+    setOutputsHidden((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("forgehub.outputsHidden", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      if (next) {
+        setGalleryOpen(false);
+        setHeroLightbox(null);
+      }
+      return next;
+    });
+  };
 
   const workflow = workflows.find((w) => w.id === selectedId) || null;
 
@@ -299,14 +322,17 @@ const execute = async () => {
               <img src="./bmc-button.png" alt="Buy me a coffee" className="h-8 w-auto rounded-lg shadow-[var(--shadow-panel)]" />
             </button>
             {([
-              { icon: <Images size={17} />, title: t.outputsTitle, active: galleryOpen, onClick: () => setGalleryOpen((o) => !o) },
-              { icon: <MessageSquare size={17} />, title: t.promptAssist, active: chatOpen, onClick: () => setChatOpen((o) => !o) },
-              { icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => setSettingsOpen(true) },
+              { id: "outputs-visibility", icon: outputsHidden ? <EyeOff size={17} /> : <Eye size={17} />, title: outputsHidden ? t.showOutputs : t.hideOutputs, active: outputsHidden, onClick: toggleOutputsHidden },
+              { id: "gallery", icon: <Images size={17} />, title: t.outputsTitle, active: galleryOpen, onClick: () => setGalleryOpen((o) => !o) },
+              { id: "chat", icon: <MessageSquare size={17} />, title: t.promptAssist, active: chatOpen, onClick: () => setChatOpen((o) => !o) },
+              { id: "settings", icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => setSettingsOpen(true) },
             ]).map((b) => (
               <button
-                key={b.title}
+                key={b.id}
                 onClick={b.onClick}
                 title={b.title}
+                aria-label={b.title}
+                aria-pressed={b.active}
                 className={`relative rounded-lg border p-2.5 transition-all duration-150 ${
                   b.active
                     ? "border-accent/60 bg-accent/10 text-accent shadow-[0_0_14px_rgb(124_92_255/0.18)]"
@@ -398,6 +424,7 @@ const execute = async () => {
         <main className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto flex max-w-[1440px] items-start gap-6">
             {/* Latest output hero + recent filmstrip — fills the left gutter */}
+            {!outputsHidden && (
             <aside className="sticky top-0 hidden w-[460px] shrink-0 xl:block 2xl:w-[540px]">
               <div className="rounded-xl border border-border bg-panel p-3 shadow-[var(--shadow-panel)]">
                 <div className="mb-2 flex items-center justify-between px-1">
@@ -498,6 +525,7 @@ const execute = async () => {
                 )}
               </div>
             </aside>
+            )}
 
             <div className="mx-auto w-full min-w-0 max-w-3xl space-y-5">
               {error && (
@@ -529,6 +557,8 @@ const execute = async () => {
         outputs={outputs}
         open={galleryOpen}
         onClose={() => setGalleryOpen(false)}
+        mediaHidden={outputsHidden}
+        onToggleMediaHidden={toggleOutputsHidden}
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}

@@ -27,6 +27,9 @@ export interface Translations {
   // App chrome
   execute: string;
   outputsTitle: string;
+  hideOutputs: string;
+  showOutputs: string;
+  outputsHiddenNotice: string;
   filter_all: string;
   filter_image: string;
   filter_video: string;
@@ -154,6 +157,9 @@ export const translations: Record<Language, Translations> = {
 
     execute: "Execute",
     outputsTitle: "Outputs",
+    hideOutputs: "Hide outputs",
+    showOutputs: "Show outputs",
+    outputsHiddenNotice: "Output media hidden",
     filter_all: "All",
     filter_image: "Images",
     filter_video: "Videos",
@@ -272,6 +278,9 @@ export const translations: Record<Language, Translations> = {
 
     execute: "Genera",
     outputsTitle: "Output",
+    hideOutputs: "Nascondi output",
+    showOutputs: "Mostra output",
+    outputsHiddenNotice: "Media output nascosti",
     filter_all: "Tutti",
     filter_image: "Immagini",
     filter_video: "Video",
@@ -390,6 +399,9 @@ export const translations: Record<Language, Translations> = {
 
     execute: "Generar",
     outputsTitle: "Salidas",
+    hideOutputs: "Ocultar salidas",
+    showOutputs: "Mostrar salidas",
+    outputsHiddenNotice: "Medios de salida ocultos",
     filter_all: "Todo",
     filter_image: "Imágenes",
     filter_video: "Vídeos",
