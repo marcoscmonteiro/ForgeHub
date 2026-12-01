@@ -1,7 +1,8 @@
-import { ChevronRight, Film, History, ImagePlus, Music, Sparkles, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronRight, Film, History, ImagePlus, Music, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ForgeHubClient, OutputMetaEntry, WorkflowParam } from "../api";
+import type { ForgeHubClient, JobRecord, WorkflowParam } from "../api";
 import { Card, Label, Select, TextArea, TextInput, Toggle } from "./ui";
+import OutputThumb from "./OutputThumb";
 import WildcardTextArea from "./WildcardTextArea";
 import { Translations, useT } from "../i18n";
 
@@ -161,19 +162,37 @@ interface Props {
   onError: (msg: string) => void;
   // ShowText trace of the last finished job ("Wildcards expanded", "Final prompt").
   jobTexts?: Record<string, string>;
+  mediaHidden?: boolean;
+  onImportJob?: (job: JobRecord) => void;
+  onOpenHistory?: () => void;
 }
 
-export default function RecipeForm({ client, parameters, values, setValue, imageSlots, setImageSlots, onError, jobTexts = {} }: Props) {
+export default function RecipeForm({
+  client,
+  parameters,
+  values,
+  setValue,
+  imageSlots,
+  setImageSlots,
+  onError,
+  jobTexts = {},
+  mediaHidden = false,
+  onImportJob,
+  onOpenHistory,
+}: Props) {
   const t = useT();
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [history, setHistory] = useState<OutputMetaEntry[] | null>(null);
+  const [history, setHistory] = useState<JobRecord[] | null>(null);
 
   const toggleHistory = async () => {
-    setHistoryOpen((o) => !o);
-    if (history === null) {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (next) {
+      setHistory(null);
       try {
-        setHistory(await client.listOutputMeta(20));
+        const res = await client.listJobs({ status: "history", limit: 25 });
+        setHistory(res.jobs);
       } catch {
         setHistory([]);
       }
@@ -494,29 +513,87 @@ export default function RecipeForm({ client, parameters, values, setValue, image
                 {historyOpen && (
                   <>
                     <button className="fixed inset-0 z-20 cursor-default" onClick={() => setHistoryOpen(false)} />
-                    <div className="absolute right-0 top-full z-30 mt-1.5 max-h-80 w-96 overflow-y-auto rounded-xl border border-border bg-panel p-1.5 shadow-[var(--shadow-panel)]">
-                      {history === null ? (
-                        <div className="px-3 py-4 text-center text-[11px] text-muted">{t.historyLoading}</div>
-                      ) : history.length === 0 ? (
-                        <div className="px-3 py-4 text-center text-[11px] text-muted">{t.historyEmpty}</div>
-                      ) : (
-                        history.map((e, i) => (
+                    <div className="absolute right-0 top-full z-30 mt-1.5 flex max-h-96 w-[420px] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-[var(--shadow-panel)]">
+                      <div className="flex-1 overflow-y-auto p-1.5">
+                        {history === null ? (
+                          <div className="px-3 py-4 text-center text-[11px] text-muted">{t.historyLoading}</div>
+                        ) : history.length === 0 ? (
+                          <div className="px-3 py-4 text-center text-[11px] text-muted">{t.jobsEmpty}</div>
+                        ) : (
+                          history.map((job) => {
+                            const rawPrompt = String((job.parameters?.prompt as string) || "");
+                            const expPrompt = String((job.parameters_expanded?.prompt as string) || "");
+                            const firstOut = job.outputs.find((o) => o.exists !== false);
+                            return (
+                              <div
+                                key={job.job_id}
+                                className="flex items-start gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-panel-hover"
+                              >
+                                {firstOut && !mediaHidden && (
+                                  <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded border border-border bg-bg">
+                                    <OutputThumb output={firstOut} compact />
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setValue("prompt", rawPrompt || expPrompt);
+                                    setHistoryOpen(false);
+                                  }}
+                                  title={`${t.usePromptOnly}: ${rawPrompt || expPrompt || job.workflow_name}`}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <div className="line-clamp-2 text-[11px] leading-snug text-text">
+                                    {rawPrompt || expPrompt || t.noPrompt}
+                                  </div>
+                                  {expPrompt && expPrompt !== rawPrompt && (
+                                    <div className="mt-0.5 line-clamp-1 text-[10px] leading-snug text-faint">
+                                      {expPrompt}
+                                    </div>
+                                  )}
+                                  <div className="mt-1 flex items-center gap-1.5 text-[9px] text-faint">
+                                    {job.status === "success" ? (
+                                      <CheckCircle2 size={10} className="shrink-0 text-emerald-400" />
+                                    ) : job.status === "error" ? (
+                                      <AlertCircle size={10} className="shrink-0 text-danger" />
+                                    ) : (
+                                      <XCircle size={10} className="shrink-0 text-amber-400" />
+                                    )}
+                                    <span className="truncate">{job.workflow_name || job.workflow_id}</span>
+                                  </div>
+                                </button>
+                                {onImportJob && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setHistoryOpen(false);
+                                      onImportJob(job);
+                                    }}
+                                    title={t.importToForm}
+                                    className="shrink-0 rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/60 hover:text-accent"
+                                  >
+                                    <RotateCcw size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                      {onOpenHistory && (
+                        <div className="border-t border-border bg-bg-elev/60 p-1.5">
                           <button
-                            key={`${e.subfolder}/${e.filename}-${i}`}
-                            onClick={() => { setValue("prompt", e.prompt); setHistoryOpen(false); }}
-                            title={e.prompt || e.filename}
-                            className="block w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-panel-hover"
+                            type="button"
+                            onClick={() => {
+                              setHistoryOpen(false);
+                              onOpenHistory();
+                            }}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/10"
                           >
-                            <div className="line-clamp-2 text-[11px] leading-snug text-text">{e.prompt_expanded || e.prompt || t.noPrompt}</div>
-                            {e.prompt_expanded && e.prompt_expanded !== e.prompt && (
-                              <div className="mt-0.5 line-clamp-1 text-[10px] leading-snug text-faint">{e.prompt}</div>
-                            )}
-                            <div className="mt-1 flex items-center gap-2 text-[9px] text-faint">
-                              <span className="truncate">{e.workflow}</span>
-                              <span className="ml-auto shrink-0 truncate">{e.filename}</span>
-                            </div>
+                            <History size={12} />
+                            {t.openFullHistory}
                           </button>
-                        ))
+                        </div>
                       )}
                     </div>
                   </>

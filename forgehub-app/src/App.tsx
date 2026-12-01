@@ -1,7 +1,9 @@
-import { Download, Eye, EyeOff, Images, MessageSquare, Music, Play, Settings, Square, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ForgeHubClient, ForgehubBridge, OutputFile, UpdateInfo, Workflow } from "./api";
+import { Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, Settings, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
+import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
+import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
 import OnboardingWizard from "./components/OnboardingWizard";
 import OutputsGallery from "./components/OutputsGallery";
 import OutputLightbox from "./components/OutputLightbox";
@@ -10,6 +12,14 @@ import RecipeForm from "./components/RecipeForm";
 import SettingsDialog from "./components/SettingsDialog";
 import Sidebar from "./components/Sidebar";
 import { LangContext, Language, format, getStoredLang, storeLang, useT } from "./i18n";
+
+interface PendingImport {
+  workflowId: string;
+  values: Record<string, unknown>;
+  imageSlots: Record<string, string[]>;
+  texts: Record<string, string>;
+  notice: string;
+}
 
 export default function App() {
   const [lang, setLangState] = useState<Language>(getStoredLang);
@@ -31,24 +41,36 @@ export default function App() {
 
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const selectedIdRef = useRef("");
+  selectedIdRef.current = selectedId;
+
   const [endpointId, setEndpointId] = useState("");
   const [error, setError] = useState("");
 
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [imageSlots, setImageSlots] = useState<Record<string, string[]>>({});
+  const pendingImportRef = useRef<PendingImport | null>(null);
 
-  const [jobs, setJobs] = useState<Record<string, { state: string; startedAt: number; cost?: number | null }>>({});
-  const pollers = useRef<Record<string, number>>({});
+  const [activeJobs, setActiveJobs] = useState<JobRecord[]>([]);
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const pollTimerRef = useRef<number | null>(null);
+  const pollInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const [now, setNow] = useState(Date.now());
 
   const [outputs, setOutputs] = useState<OutputFile[]>([]);
   const [jobTexts, setJobTexts] = useState<Record<string, string>>({});
   const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const previewKeyRef = useRef<string | null>(null);
+  previewKeyRef.current = previewKey;
   const [heroDims, setHeroDims] = useState<{ w: number; h: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
   const [outputsHidden, setOutputsHidden] = useState<boolean>(() => {
     try {
       return localStorage.getItem("forgehub.outputsHidden") === "1";
@@ -56,7 +78,7 @@ export default function App() {
       return false;
     }
   });
-  const [heroLightbox, setHeroLightbox] = useState<OutputFile | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ output: OutputFile; list: OutputFile[] } | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
   const toggleOutputsHidden = () => {
@@ -69,7 +91,7 @@ export default function App() {
       }
       if (next) {
         setGalleryOpen(false);
-        setHeroLightbox(null);
+        setLightboxState(null);
       }
       return next;
     });
@@ -90,7 +112,7 @@ export default function App() {
   }, []);
 
   // Two-note completion chime — Web Audio, no asset needed.
-  const playDone = () => {
+  const playDone = useCallback(() => {
     try {
       const ctx = new AudioContext();
       [660, 990].forEach((freq, i) => {
@@ -108,37 +130,131 @@ export default function App() {
     } catch {
       /* audio blocked — ignore */
     }
-  };
+  }, []);
 
-  const fmtElapsed = (s: number) => {
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    return h
-      ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
-      : `${m}:${String(sec).padStart(2, "0")}`;
-  };
+  const syncActiveJobs = useCallback(async (): Promise<JobRecord[]> => {
+    if (pollInFlightRef.current) return [];
+    pollInFlightRef.current = true;
+    try {
+      const res = await client.listJobs({ status: "active", limit: 100 });
+      if (!mountedRef.current) return [];
+      const current = res.jobs;
+      const currentIds = new Set(current.map((j) => j.job_id));
+      const finishedIds = [...prevActiveIdsRef.current].filter((id) => !currentIds.has(id));
+      prevActiveIdsRef.current = currentIds;
+      setActiveJobs(current);
 
-  // Bootstrap: workflows + settings + output history
+      if (finishedIds.length > 0) {
+        const details = await Promise.all(
+          finishedIds.map((id) => client.getJob(id).catch(() => null))
+        );
+        if (!mountedRef.current) return current;
+
+        let anySucceeded = false;
+        const newOutputs: OutputFile[] = [];
+        const errors: string[] = [];
+
+        for (const job of details) {
+          if (!job) continue;
+          if (job.status === "success") {
+            anySucceeded = true;
+            newOutputs.push(...job.outputs.filter((o) => o.exists !== false));
+            if (job.workflow_id === selectedIdRef.current && job.texts && Object.keys(job.texts).length > 0) {
+              setJobTexts(job.texts);
+            }
+          } else if (job.status === "error") {
+            errors.push(`${job.workflow_name || job.workflow_id}: ${job.error || "Execution failed"}`);
+          }
+        }
+
+        if (newOutputs.length > 0) {
+          setOutputs((prev) => {
+            const seen = new Set(newOutputs.map((o) => `${o.subfolder}/${o.filename}`));
+            return [...newOutputs, ...prev.filter((o) => !seen.has(`${o.subfolder}/${o.filename}`))];
+          });
+          // Only auto-follow the newest output if the user hasn't pinned another preview.
+          if (previewKeyRef.current === null) {
+            setPreviewKey(null);
+          }
+        }
+        if (anySucceeded) playDone();
+        if (errors.length > 0) setError(errors[errors.length - 1]);
+        setHistoryRefreshToken((n) => n + 1);
+      }
+
+      return current;
+    } catch {
+      return [];
+    } finally {
+      pollInFlightRef.current = false;
+    }
+  }, [client, playDone]);
+
+  // Chained setTimeout poller — never overlaps requests even under slow networks or heavy downloads.
+  const jobsActive = activeJobs.length > 0;
   useEffect(() => {
+    if (!jobsActive) {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
+    let cancelled = false;
+    const schedule = () => {
+      pollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        const stillActive = await syncActiveJobs();
+        if (!cancelled && stillActive.length > 0) {
+          schedule();
+        }
+      }, 2500);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [jobsActive, syncActiveJobs]);
+
+  // Local wall-clock ticker for active job timers.
+  useEffect(() => {
+    if (!jobsActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [jobsActive]);
+
+  // Bootstrap: workflows + settings + output history + reconnect to any active backend jobs.
+  useEffect(() => {
+    mountedRef.current = true;
     (async () => {
       try {
         const list = await client.listWorkflows();
         setWorkflows(list);
         setSelectedId((prev) => prev || list[0]?.id || "");
       } catch (e) {
-        setError(`Backend non raggiungibile: ${e}`);
+        setError(`Backend unreachable: ${e}`);
       }
       client.getSettings().then((s) => {
         setEndpointId(s.runpod_endpoint_id);
         if (!s.runpod_api_key_set) setOnboarding(true);
       }).catch(() => {});
-      // Backend may still be starting up (electron cold start): retry listOutputs briefly.
+      // Backend may still be starting up (electron cold start): retry listOutputs + active jobs briefly.
       (async () => {
         for (let i = 0; i < 6; i++) {
           try {
-            const outs = await client.listOutputs();
+            const [outs, activeRes] = await Promise.all([
+              client.listOutputs(),
+              client.listJobs({ status: "active", limit: 100 }),
+            ]);
+            if (!mountedRef.current) return;
             setOutputs(outs);
+            prevActiveIdsRef.current = new Set(activeRes.jobs.map((j) => j.job_id));
+            setActiveJobs(activeRes.jobs);
             return;
           } catch {
             await new Promise((r) => window.setTimeout(r, 1000));
@@ -147,12 +263,25 @@ export default function App() {
       })();
     })();
     return () => {
-      Object.values(pollers.current).forEach(window.clearInterval);
+      mountedRef.current = false;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
   }, [client]);
 
-  // On workflow switch: reset form to declared defaults.
+  // On workflow switch: reset form to declared defaults — or apply a queued job import.
   useEffect(() => {
+    const pending = pendingImportRef.current;
+    if (pending && pending.workflowId === selectedId) {
+      pendingImportRef.current = null;
+      setValues(pending.values);
+      setImageSlots(pending.imageSlots);
+      setJobTexts(pending.texts);
+      setError(pending.notice);
+      return;
+    }
     const defaults: Record<string, unknown> = {};
     for (const p of workflow?.parameters || []) {
       if (p.default !== undefined && p.default !== null) defaults[p.key] = p.default;
@@ -199,71 +328,133 @@ export default function App() {
     }
   };
 
-  const jobsActive = Object.keys(jobs).length > 0;
+  const cancelJob = useCallback(async (jobId: string) => {
+    setCancellingIds((prev) => new Set(prev).add(jobId));
+    try {
+      await client.cancelExecution(jobId);
+      prevActiveIdsRef.current.delete(jobId);
+      setActiveJobs((prev) => prev.filter((j) => j.job_id !== jobId));
+      setHistoryRefreshToken((n) => n + 1);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCancellingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    }
+  }, [client]);
 
-  // Local wall-clock ticker — RunPod's delayTime/executionTime are unreliable
-  // for UX purposes, so elapsed time is measured from submission.
-  useEffect(() => {
-    if (!jobsActive) return;
-    setNow(Date.now());
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [jobsActive]);
+  const cancelAllJobs = useCallback(async () => {
+    const ids = activeJobs.map((j) => j.job_id);
+    if (!ids.length) return;
+    await Promise.all(ids.map((id) => cancelJob(id)));
+  }, [activeJobs, cancelJob]);
 
-  const startPolling = (jobId: string) => {
-    setJobs((prev) => ({ ...prev, [jobId]: { state: "IN_QUEUE", startedAt: Date.now() } }));
-    pollers.current[jobId] = window.setInterval(async () => {
-      try {
-        const st = await client.getExecutionStatus(jobId);
-        if (st.status === "running") {
-          setJobs((prev) =>
-            prev[jobId] ? { ...prev, [jobId]: { ...prev[jobId], state: st.remote_status ?? "RUNNING", cost: st.cost_usd ?? prev[jobId].cost } } : prev,
-          );
-          return;
-        }
-        window.clearInterval(pollers.current[jobId]);
-        setJobs((prev) => { const { [jobId]: _, ...rest } = prev; return rest; });
-        if (st.status === "success") {
-          setOutputs((prev) => {
-            const seen = new Set(st.outputs.map((o) => `${o.subfolder}/${o.filename}`));
-            return [...st.outputs, ...prev.filter((o) => !seen.has(`${o.subfolder}/${o.filename}`))];
-          });
-          setPreviewKey(null); // follow the freshest output
-          if (st.texts && Object.keys(st.texts).length) setJobTexts(st.texts);
-          playDone();
-        } else if (st.status !== "cancelled") {
-          setError(st.error || "Esecuzione fallita");
-        }
-      } catch (e) {
-        window.clearInterval(pollers.current[jobId]);
-        setJobs((prev) => { const { [jobId]: _, ...rest } = prev; return rest; });
-        setError(String(e));
+  const importJobToForm = useCallback(async (job: JobRecord) => {
+    const targetWf = workflows.find((w) => w.id === job.workflow_id);
+    if (!targetWf) {
+      setError(format(t.workflowMissingNotice, job.workflow_name || job.workflow_id));
+      return;
+    }
+
+    const defaults: Record<string, unknown> = {};
+    for (const p of targetWf.parameters || []) {
+      if (p.default !== undefined && p.default !== null) defaults[p.key] = p.default;
+    }
+    const merged: Record<string, unknown> = { ...defaults, ...(job.parameters || {}) };
+
+    // Validate previously uploaded media inputs still exist on disk.
+    const inputsObj = job.inputs || {};
+    const rawImages = Array.isArray(inputsObj.images)
+      ? inputsObj.images.map((x) => String(x)).filter(Boolean)
+      : [];
+    const rawVideo = typeof inputsObj.video === "string" && inputsObj.video ? inputsObj.video : "";
+
+    const mediaParamNames: Array<{ key: string; value: string }> = [];
+    for (const p of targetWf.parameters || []) {
+      if ((p.type === "video" || p.type === "audio") && typeof merged[p.key] === "string" && merged[p.key]) {
+        mediaParamNames.push({ key: p.key, value: String(merged[p.key]) });
       }
-    }, 4000);
-  };
+    }
+
+    const toCheck = [...rawImages, ...(rawVideo ? [rawVideo] : []), ...mediaParamNames.map((m) => m.value)];
+    let existence: Record<string, boolean> = {};
+    if (toCheck.length > 0) {
+      try {
+        existence = await client.checkInputsExist(toCheck);
+      } catch {
+        existence = {};
+      }
+    }
+
+    const missing: string[] = [];
+    const keptImages: string[] = [];
+    for (const img of rawImages) {
+      if (existence[img] === false) {
+        missing.push(img);
+      } else {
+        keptImages.push(img);
+      }
+    }
+
+    const targetImgParam = (targetWf.parameters || []).find((p) => p.type === "images");
+    const targetVidParam = (targetWf.parameters || []).find((p) => p.type === "video");
+    const imgKey =
+      (typeof inputsObj.images_key === "string" && inputsObj.images_key) ||
+      targetImgParam?.key ||
+      "images";
+    const restoredSlots: Record<string, string[]> =
+      keptImages.length > 0 && targetImgParam ? { [imgKey]: keptImages } : {};
+
+    if (rawVideo && targetVidParam) {
+      if (existence[rawVideo] === false) {
+        missing.push(rawVideo);
+        delete merged[targetVidParam.key];
+      } else {
+        merged[targetVidParam.key] = rawVideo;
+      }
+    }
+    for (const mp of mediaParamNames) {
+      if (existence[mp.value] === false) {
+        if (!missing.includes(mp.value)) missing.push(mp.value);
+        delete merged[mp.key];
+      }
+    }
+
+    const notice = missing.length > 0 ? format(t.missingInputsNotice, missing.join(", ")) : "";
+    const restoredTexts = job.texts || {};
+
+    setHistoryOpen(false);
+    if (targetWf.id === selectedIdRef.current) {
+      setValues(merged);
+      setImageSlots(restoredSlots);
+      setJobTexts(restoredTexts);
+      setError(notice);
+    } else {
+      pendingImportRef.current = {
+        workflowId: targetWf.id,
+        values: merged,
+        imageSlots: restoredSlots,
+        texts: restoredTexts,
+        notice,
+      };
+      setSelectedId(targetWf.id);
+    }
+  }, [workflows, client, t]);
 
   const PRESETS_NEEDING_IMG2 = new Set([
-  "faceswap", "headswap", "eyeswap", "hairswap", "makeupswap", "outfitswap",
-  "multiref", "poseswap", "expressionswap", "backgroundswap",
-]);
+    "faceswap", "headswap", "eyeswap", "hairswap", "makeupswap", "outfitswap",
+    "multiref", "poseswap", "expressionswap", "backgroundswap",
+  ]);
 
-function presetInPrompt(text: string): string | null {
-  const m = text.match(/__qwen21\/([a-z0-9_]+)__/i);
-  return m ? m[1].toLowerCase() : null;
-}
+  function presetInPrompt(text: string): string | null {
+    const m = text.match(/__qwen21\/([a-z0-9_]+)__/i);
+    return m ? m[1].toLowerCase() : null;
+  }
 
-const stopJobs = async () => {
-    const ids = Object.keys(jobs);
-    if (!ids.length) return;
-    for (const jobId of ids) {
-      window.clearInterval(pollers.current[jobId]);
-      delete pollers.current[jobId];
-    }
-    setJobs({});
-    await Promise.all(ids.map((id) => client.cancelExecution(id).catch(() => {})));
-  };
-
-const execute = async () => {
+  const execute = async () => {
     if (!workflow) return;
     setError("");
     setJobTexts({});
@@ -285,10 +476,12 @@ const execute = async () => {
       if (preset && PRESETS_NEEDING_IMG2.has(preset) && images.length < 2) {
         throw new Error(`Il preset "${preset}" richiede 2 immagini (carica anche image2).`);
       }
-      const res = await client.executeWorkflow(workflow.id, params, images, video);
-      startPolling(res.prompt_id);
+      await client.executeWorkflow(workflow.id, params, images, video);
+      await syncActiveJobs();
+      setHistoryRefreshToken((n) => n + 1);
     } catch (e) {
       setError(String(e));
+      setHistoryRefreshToken((n) => n + 1);
     }
   };
 
@@ -323,6 +516,7 @@ const execute = async () => {
             </button>
             {([
               { id: "outputs-visibility", icon: outputsHidden ? <EyeOff size={17} /> : <Eye size={17} />, title: outputsHidden ? t.showOutputs : t.hideOutputs, active: outputsHidden, onClick: toggleOutputsHidden },
+              { id: "jobs-history", icon: <History size={17} />, title: t.jobsHistory, active: historyOpen, badge: activeJobs.length > 0 ? activeJobs.length : undefined, onClick: () => setHistoryOpen((o) => !o) },
               { id: "gallery", icon: <Images size={17} />, title: t.outputsTitle, active: galleryOpen, onClick: () => setGalleryOpen((o) => !o) },
               { id: "chat", icon: <MessageSquare size={17} />, title: t.promptAssist, active: chatOpen, onClick: () => setChatOpen((o) => !o) },
               { id: "settings", icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => setSettingsOpen(true) },
@@ -340,6 +534,11 @@ const execute = async () => {
                 }`}
               >
                 {b.icon}
+                {"badge" in b && b.badge !== undefined && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 font-mono text-[9px] font-bold text-white">
+                    {b.badge}
+                  </span>
+                )}
               </button>
             ))}
             {workflow?.price_hint && (
@@ -385,40 +584,15 @@ const execute = async () => {
           </div>
         )}
 
-        {/* Active jobs — pinned under header, visible on any workflow */}
-        {Object.keys(jobs).length > 0 && (
-          <div className="border-b border-border bg-panel/70 px-6 py-2 backdrop-blur-md">
-            <div className="flex items-center justify-between text-[11px] text-muted">
-              <span className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" style={{ animation: "fh-pulse 1.6s ease-in-out infinite" }} />
-                {Object.keys(jobs).length} job{Object.keys(jobs).length > 1 ? "s" : ""} —{" "}
-                {Object.values(jobs).some((j) => j.state === "IN_PROGRESS") ? t.jobsGenerating : t.jobsQueued}
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="tabular-nums">
-                  {fmtElapsed(Math.max(...Object.values(jobs).map((j) => Math.floor((now - j.startedAt) / 1000))))}
-                  {(() => { const c = Math.max(...Object.values(jobs).map((j) => j.cost ?? 0)); return c > 0 ? ` · ~$${c.toFixed(3)}` : ""; })()}
-                </span>
-                <button
-                  onClick={stopJobs}
-                  title={t.stop}
-                  className="flex items-center gap-1 rounded-md border border-danger/40 bg-danger/10 px-2 py-1 text-[10px] font-semibold text-danger transition-colors hover:bg-danger/20"
-                >
-                  <Square size={9} />
-                  {t.stop}
-                </button>
-              </span>
-            </div>
-            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg">
-              <div className="relative h-full w-full">
-                <div
-                  className="absolute h-full w-1/3 rounded-full bg-gradient-to-r from-accent to-magenta"
-                  style={{ animation: "fh-shimmer 1.8s ease-in-out infinite" }}
-                />
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Active jobs — individual rows with phase, progress & per-job cancellation */}
+        <ActiveJobsBar
+          jobs={activeJobs}
+          now={now}
+          cancellingIds={cancellingIds}
+          onCancelJob={(id) => void cancelJob(id)}
+          onCancelAll={() => void cancelAllJobs()}
+          onOpenHistory={() => setHistoryOpen(true)}
+        />
 
         {/* Main */}
         <main className="flex-1 overflow-y-auto p-6">
@@ -468,7 +642,7 @@ const execute = async () => {
                               <audio src={hero.url} controls className="w-4/5" />
                             </span>
                           ) : (
-                            <button onClick={() => setHeroLightbox(hero)} title={hero.filename} className="block w-full cursor-zoom-in">
+                            <button onClick={() => setLightboxState({ output: hero, list: outputs })} title={hero.filename} className="block w-full cursor-zoom-in">
                               <img src={hero.url} alt={hero.filename} onLoad={(e) => setHeroDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} className="max-h-[68vh] w-full object-contain" />
                             </button>
                           )}
@@ -543,6 +717,9 @@ const execute = async () => {
                   setImageSlots={setImageSlots}
                   onError={setError}
                   jobTexts={jobTexts}
+                  mediaHidden={outputsHidden}
+                  onImportJob={(job) => void importJobToForm(job)}
+                  onOpenHistory={() => setHistoryOpen(true)}
                 />
               )}
               {!workflow && !error && (
@@ -552,6 +729,19 @@ const execute = async () => {
           </div>
         </main>
       </div>
+
+      <JobsHistoryDrawer
+        client={client}
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        workflows={workflows}
+        mediaHidden={outputsHidden}
+        onToggleMediaHidden={toggleOutputsHidden}
+        onImportJob={(job) => void importJobToForm(job)}
+        onPreviewOutput={(output, list) => setLightboxState({ output, list })}
+        onCancelJob={cancelJob}
+        refreshToken={historyRefreshToken}
+      />
 
       <OutputsGallery
         outputs={outputs}
@@ -563,19 +753,25 @@ const execute = async () => {
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}
         onDelete={(o) => client.deleteOutput(o)}
-        onChanged={() => client.listOutputs().then(setOutputs).catch(() => {})}
+        onChanged={() => {
+          client.listOutputs().then(setOutputs).catch(() => {});
+          setHistoryRefreshToken((n) => n + 1);
+        }}
       />
 
       <OutputLightbox
-        output={heroLightbox}
-        outputs={outputs}
-        onClose={() => setHeroLightbox(null)}
-        onNavigate={setHeroLightbox}
+        output={lightboxState?.output ?? null}
+        outputs={lightboxState?.list ?? outputs}
+        onClose={() => setLightboxState(null)}
+        onNavigate={(next) => setLightboxState((prev) => (prev ? { ...prev, output: next } : null))}
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}
         onDelete={(o) => client.deleteOutput(o)}
-        onChanged={() => client.listOutputs().then(setOutputs).catch(() => {})}
+        onChanged={() => {
+          client.listOutputs().then(setOutputs).catch(() => {});
+          setHistoryRefreshToken((n) => n + 1);
+        }}
       />
 
       <ChatDrawer

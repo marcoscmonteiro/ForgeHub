@@ -41,8 +41,9 @@ def test_split_parameters_job_and_node():
 
 
 @pytest.mark.asyncio
-async def test_serverless_queue_builds_payload():
-    backend = RunPodServerlessBackend(client=FakeRunPodClient())
+async def test_serverless_queue_builds_payload(tmp_path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    backend = RunPodServerlessBackend(client=FakeRunPodClient(), auto_monitor=False)
     job_id = await backend.queue(
         workflow={"37": {"class_type": "KSampler", "inputs": {"seed": 0}}},
         parameters={"prompt": "a cat", "37:seed": 42},
@@ -138,3 +139,280 @@ async def test_resolve_endpoint_id_matches_pod_from_list_endpoints(monkeypatch):
 
     meta = WorkflowMeta(id="mmh3-t2va", name="MiniMax H3", endpoint_name="MiniMax H3")
     assert await _resolve_endpoint_id(meta) == "https://pod999-8000.proxy.runpod.net"
+
+
+@pytest.mark.asyncio
+async def test_single_flight_prevents_duplicate_downloads(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from forgehub_backend import executor
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+
+    download_calls = []
+
+    def slow_save_url(filename, url, **kwargs):
+        download_calls.append((filename, url))
+        time.sleep(0.15)
+        from forgehub_backend.files import _store_output
+        return _store_output(filename, b"video-bytes", meta=kwargs.get("meta"))
+
+    monkeypatch.setattr(executor, "save_output_url", slow_save_url)
+
+    class SlowUrlClient:
+        async def run(self, payload):
+            return "job-single"
+
+        async def status(self, job_id):
+            return {
+                "id": job_id,
+                "status": "COMPLETED",
+                "executionTime": 1200,
+                "output": {"outputs": [{"filename": "movie.mp4", "url": "https://cdn.example/movie.mp4"}]},
+            }
+
+        async def cancel(self, job_id):
+            return {}
+
+    backend = RunPodServerlessBackend(client=SlowUrlClient(), auto_monitor=False)
+    await backend.queue(
+        workflow={},
+        parameters={"prompt": "ocean waves"},
+        job_input={"workflow": "wf.json"},
+        job_meta={"workflow": "wf", "workflow_name": "WF", "parameters": {"prompt": "ocean waves"}},
+    )
+
+    s1, s2, s3 = await asyncio.gather(
+        backend.status("job-single"),
+        backend.status("job-single"),
+        backend.status("job-single"),
+    )
+    assert len(download_calls) == 1
+    assert s1.status == s2.status == s3.status == "success"
+    assert s1.outputs[0].filename == "movie.mp4"
+
+    # Subsequent status call serves directly from JobStore without re-downloading.
+    s4 = await backend.status("job-single")
+    assert s4.status == "success"
+    assert len(download_calls) == 1
+
+    rec = backend.store.get_job("job-single")
+    assert rec is not None
+    assert rec.total_download_bytes == len(b"video-bytes")
+    assert rec.parameters["prompt"] == "ocean waves"
+
+
+@pytest.mark.asyncio
+async def test_download_semaphore_caps_concurrency(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+    from forgehub_backend import executor
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    lock = threading.Lock()
+    active = [0]
+    peak = [0]
+
+    def tracked_download(filename, url, **kwargs):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        try:
+            time.sleep(0.12)
+            from forgehub_backend.files import _store_output
+            return _store_output(filename, b"payload", meta=kwargs.get("meta"))
+        finally:
+            with lock:
+                active[0] -= 1
+
+    monkeypatch.setattr(executor, "save_output_url", tracked_download)
+
+    class MultiClient:
+        def __init__(self):
+            self.n = 0
+
+        async def run(self, payload):
+            self.n += 1
+            return f"job-sem-{self.n}"
+
+        async def status(self, job_id):
+            return {
+                "id": job_id,
+                "status": "COMPLETED",
+                "output": {"outputs": [{"filename": "same.mp4", "url": f"https://cdn/{job_id}.mp4"}]},
+            }
+
+    backend = RunPodServerlessBackend(
+        client=MultiClient(),
+        max_concurrent_downloads=2,
+        auto_monitor=False,
+    )
+    ids = [await backend.queue({}, {}, {"workflow": "wf.json"}) for _ in range(4)]
+    statuses = await asyncio.gather(*(backend.status(jid) for jid in ids))
+    assert all(s.status == "success" for s in statuses)
+    assert peak[0] <= 2
+    assert len({s.outputs[0].filename for s in statuses}) == 4
+
+
+@pytest.mark.asyncio
+async def test_cancel_single_job_during_download_leaves_other_intact(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from forgehub_backend import executor
+    from forgehub_backend.files import DownloadCancelledError
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    started_a = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def fake_download(filename, url, *, cancel_event=None, **kwargs):
+        if "job-a" in url:
+            loop.call_soon_threadsafe(started_a.set)
+            for _ in range(50):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("cancelled")
+                time.sleep(0.02)
+        else:
+            time.sleep(0.1)
+        from forgehub_backend.files import _store_output
+        return _store_output(filename, b"ok-data", meta=kwargs.get("meta"))
+
+    monkeypatch.setattr(executor, "save_output_url", fake_download)
+
+    class TwoJobClient:
+        def __init__(self):
+            self.ids = iter(["job-a", "job-b"])
+            self.cancelled = []
+
+        async def run(self, payload):
+            return next(self.ids)
+
+        async def status(self, job_id):
+            return {
+                "id": job_id,
+                "status": "COMPLETED",
+                "output": {"outputs": [{"filename": f"{job_id}.mp4", "url": f"https://cdn/{job_id}.mp4"}]},
+            }
+
+        async def cancel(self, job_id):
+            self.cancelled.append(job_id)
+            return {}
+
+    backend = RunPodServerlessBackend(client=TwoJobClient(), max_concurrent_downloads=2, auto_monitor=False)
+    await backend.queue({}, {}, {"workflow": "wf.json"})
+    await backend.queue({}, {}, {"workflow": "wf.json"})
+
+    ta = asyncio.create_task(backend.status("job-a"))
+    tb = asyncio.create_task(backend.status("job-b"))
+    await asyncio.wait_for(started_a.wait(), timeout=2.0)
+    await backend.cancel("job-a")
+
+    sa, sb = await asyncio.gather(ta, tb)
+    assert sa.status == "cancelled"
+    assert sb.status == "success"
+    assert backend.store.get_job("job-a").status == "cancelled"
+    assert backend.store.get_job("job-b").status == "success"
+    assert not (tmp_path / "outputs" / "job-a.mp4").exists()
+    assert (tmp_path / "outputs" / "job-b.mp4").exists()
+
+
+@pytest.mark.asyncio
+async def test_resume_active_jobs_and_reload_clients(tmp_path, monkeypatch):
+    import asyncio
+    from forgehub_backend.job_store import JobStore
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "runpod_poll_interval", 0.05)
+
+    class ResumableClient:
+        async def run(self, payload):
+            return "job-resumed"
+
+        async def status(self, job_id):
+            return {
+                "id": job_id,
+                "status": "COMPLETED",
+                "executionTime": 300,
+                "output": {"outputs": [{"filename": "resumed.png", "b64": base64.b64encode(b"imgdata").decode()}]},
+            }
+
+        async def close(self):
+            pass
+
+    # First backend queues a job then "restarts" before completion.
+    store = JobStore(tmp_path / "jobs.db")
+    b1 = RunPodServerlessBackend(client=ResumableClient(), store=store, auto_monitor=False)
+    await b1.queue(
+        {},
+        {"prompt": "survive restart"},
+        {"workflow": "wf.json"},
+        job_meta={"workflow": "wf", "workflow_name": "WF", "parameters": {"prompt": "survive restart"}},
+    )
+    await b1.reload_clients()
+    assert b1._job_endpoints["job-resumed"] == ""
+    assert b1._job_meta["job-resumed"]["parameters"]["prompt"] == "survive restart"
+    await b1.close()
+
+    # Second backend simulates fresh startup and resumes active jobs from SQLite.
+    b2 = RunPodServerlessBackend(client=ResumableClient(), store=store, auto_monitor=True)
+    resumed = await b2.resume_active_jobs()
+    assert resumed == 1
+
+    for _ in range(40):
+        rec = store.get_job("job-resumed")
+        if rec and rec.status == "success":
+            break
+        await asyncio.sleep(0.05)
+    await b2.close()
+
+    final_rec = store.get_job("job-resumed")
+    assert final_rec is not None
+    assert final_rec.status == "success"
+    assert final_rec.outputs[0].filename == "resumed.png"
+    assert read_output_file("resumed.png") == b"imgdata"
+
+
+def test_jobs_api_endpoints_and_inputs_exists(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from forgehub_backend.main import app
+    from forgehub_backend.models import JobRecord
+    import time
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    (tmp_path / "uploads").mkdir(parents=True)
+    (tmp_path / "uploads" / "ref1.jpg").write_bytes(b"jpg")
+
+    with TestClient(app) as client:
+        store = app.state.backend.store
+        store.create_job(JobRecord(
+            job_id="api-job-1",
+            workflow_id="qwen21-t2i",
+            workflow_name="Qwen T2I",
+            status="error",
+            created_at=time.time(),
+            error="validation error",
+            parameters={"prompt": "test prompt"},
+            inputs={"images": ["ref1.jpg", "missing.jpg"]},
+        ))
+
+        r_list = client.get("/jobs")
+        assert r_list.status_code == 200
+        assert r_list.json()["total"] == 1
+        assert r_list.json()["jobs"][0]["job_id"] == "api-job-1"
+
+        r_get = client.get("/jobs/api-job-1")
+        assert r_get.status_code == 200
+        assert r_get.json()["error"] == "validation error"
+
+        r_exists = client.get("/inputs/exists?names=ref1.jpg&names=missing.jpg&names=https://example.com/a.png")
+        assert r_exists.status_code == 200
+        assert r_exists.json()["exists"] == {
+            "ref1.jpg": True,
+            "missing.jpg": False,
+            "https://example.com/a.png": True,
+        }
+
+        r_del = client.delete("/jobs/api-job-1")
+        assert r_del.status_code == 200
+        assert client.get("/jobs/api-job-1").status_code == 404

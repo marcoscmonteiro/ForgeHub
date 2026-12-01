@@ -125,6 +125,48 @@ export interface ExecutionStatus {
   remote_status?: string;
   elapsed_ms?: number;
   cost_usd?: number | null;
+  bytes_downloaded?: number | null;
+  bytes_total?: number | null;
+  files_done?: number | null;
+  files_total?: number | null;
+}
+
+export interface JobOutput extends OutputFile {
+  media_type?: "image" | "video" | "audio" | "file" | string;
+  exists?: boolean;
+}
+
+export interface JobRecord {
+  job_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  endpoint_id: string;
+  status: "queued" | "in_progress" | "downloading" | "success" | "error" | "cancelled" | string;
+  remote_status?: string | null;
+  created_at: number;
+  started_at?: number | null;
+  finished_at?: number | null;
+  elapsed_ms?: number | null;
+  delay_ms?: number | null;
+  execution_ms?: number | null;
+  download_ms?: number | null;
+  cost_usd?: number | null;
+  error?: string | null;
+  parameters: Record<string, unknown>;
+  parameters_expanded: Record<string, unknown>;
+  inputs: Record<string, unknown>;
+  texts: Record<string, string>;
+  total_download_bytes: number;
+  bytes_downloaded: number;
+  bytes_total?: number | null;
+  files_done: number;
+  files_total: number;
+  outputs: JobOutput[];
+}
+
+export interface JobListResponse {
+  jobs: JobRecord[];
+  total: number;
 }
 
 export class ForgeHubClient {
@@ -311,6 +353,54 @@ export class ForgeHubClient {
     const params = clientId ? `?client_id=${encodeURIComponent(clientId)}` : "";
     const data = await this.request<ExecutionStatus>(`/execute/${promptId}/status${params}`);
     return { ...data, outputs: this.absOutputs(data.outputs) };
+  }
+
+  private absJob(j: JobRecord): JobRecord {
+    return {
+      ...j,
+      outputs: (j.outputs ?? []).map((o) => ({
+        ...o,
+        url: this.abs(o.url),
+        thumb: o.thumb ? this.abs(o.thumb) : o.thumb,
+      })),
+    };
+  }
+
+  async listJobs(opts: {
+    status?: string;
+    workflow_id?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<JobListResponse> {
+    const sp = new URLSearchParams();
+    if (opts.status) sp.set("status", opts.status);
+    if (opts.workflow_id) sp.set("workflow_id", opts.workflow_id);
+    if (opts.q) sp.set("q", opts.q);
+    if (opts.limit !== undefined) sp.set("limit", String(opts.limit));
+    if (opts.offset !== undefined) sp.set("offset", String(opts.offset));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    const data = await this.request<JobListResponse>(`/jobs${qs}`);
+    return { total: data.total, jobs: (data.jobs ?? []).map((j) => this.absJob(j)) };
+  }
+
+  async getJob(jobId: string): Promise<JobRecord> {
+    const data = await this.request<JobRecord>(`/jobs/${encodeURIComponent(jobId)}`);
+    return this.absJob(data);
+  }
+
+  async deleteJob(jobId: string, deleteFiles = false): Promise<void> {
+    const qs = deleteFiles ? "?delete_files=true" : "";
+    await this.request(`/jobs/${encodeURIComponent(jobId)}${qs}`, { method: "DELETE" });
+  }
+
+  async checkInputsExist(names: string[]): Promise<Record<string, boolean>> {
+    const clean = names.filter(Boolean);
+    if (!clean.length) return {};
+    const sp = new URLSearchParams();
+    for (const n of clean) sp.append("names", n);
+    const data = await this.request<{ exists: Record<string, boolean> }>(`/inputs/exists?${sp.toString()}`);
+    return data.exists ?? {};
   }
 
   async cancelExecution(promptId: string): Promise<void> {

@@ -125,3 +125,118 @@ def test_thumbnail_path_short_video_retries_at_zero(tmp_path: Path, monkeypatch)
     assert seen_seeks == ["0.5", "0"]
     assert thumb is not None and thumb.is_file()
     assert thumb.read_bytes() == b"\xff\xd8\xff\xe0fakejpeg"
+
+
+def test_store_output_concurrent_same_filename_no_overwrite(tmp_path: Path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from forgehub_backend.files import _store_output
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+
+    def save_one(i: int):
+        payload = f"unique-payload-{i:03d}".encode("utf-8")
+        p = _store_output("Qwen21_001.jpg", payload)
+        return p, payload
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(save_one, range(16)))
+
+    paths = [p for p, _ in results]
+    assert len({p.name for p in paths}) == 16
+    for p, expected in results:
+        assert p.read_bytes() == expected
+    # No stray temp files remain
+    leftovers = [p.name for p in (tmp_path / "outputs").iterdir() if p.name.startswith(".tmp_")]
+    assert leftovers == []
+
+
+def test_save_output_url_streaming_progress_cancel_and_error_cleanup(tmp_path: Path, monkeypatch):
+    import threading
+    from forgehub_backend import files
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+
+    class FakeResp:
+        def __init__(self, chunks, total=None, fail_after=None):
+            self._chunks = list(chunks)
+            self._idx = 0
+            self._fail_after = fail_after
+            self.headers = {"Content-Length": str(total)} if total is not None else {}
+
+        def read(self, _n=-1):
+            if self._fail_after is not None and self._idx >= self._fail_after:
+                raise OSError("network dropped")
+            if self._idx >= len(self._chunks):
+                return b""
+            c = self._chunks[self._idx]
+            self._idx += 1
+            return c
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    # 1) Normal streamed download with progress callbacks
+    progress_calls = []
+    monkeypatch.setattr(
+        files.urllib.request,
+        "urlopen",
+        lambda req, timeout=600: FakeResp([b"aaaa", b"bbbb", b"cc"], total=10),
+    )
+    saved = files.save_output_url(
+        "clip.mp4",
+        "https://example.com/clip.mp4",
+        on_progress=lambda d, t: progress_calls.append((d, t)),
+    )
+    assert saved.read_bytes() == b"aaaabbbbcc"
+    assert progress_calls[-1] == (10, 10)
+
+    # 2) Cancelled mid-stream cleans up temp file
+    ev = threading.Event()
+
+    def on_prog_cancel(d, _t):
+        if d > 0:
+            ev.set()
+
+    monkeypatch.setattr(
+        files.urllib.request,
+        "urlopen",
+        lambda req, timeout=600: FakeResp([b"1111", b"2222", b"3333"], total=12),
+    )
+    with pytest.raises(files.DownloadCancelledError):
+        files.save_output_url(
+            "cancelled.mp4",
+            "https://example.com/cancelled.mp4",
+            cancel_event=ev,
+            on_progress=on_prog_cancel,
+        )
+    assert not (tmp_path / "outputs" / "cancelled.mp4").exists()
+    assert not any(p.name.startswith(".tmp_") for p in (tmp_path / "outputs").iterdir())
+
+    # 3) Network error mid-stream cleans up temp file
+    monkeypatch.setattr(
+        files.urllib.request,
+        "urlopen",
+        lambda req, timeout=600: FakeResp([b"part1", b"part2"], total=10, fail_after=1),
+    )
+    with pytest.raises(OSError):
+        files.save_output_url("broken.mp4", "https://example.com/broken.mp4")
+    assert not (tmp_path / "outputs" / "broken.mp4").exists()
+    assert not any(p.name.startswith(".tmp_") for p in (tmp_path / "outputs").iterdir())
+
+
+def test_cleanup_stale_temps_removes_only_temp_files(tmp_path: Path, monkeypatch):
+    from forgehub_backend.files import cleanup_stale_temps
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    out = tmp_path / "outputs"
+    out.mkdir()
+    (out / "keep.mp4").write_bytes(b"real")
+    (out / ".tmp_abc123_keep.mp4").write_bytes(b"partial")
+    (out / ".keep.12345678.embed_tmp.mp4").write_bytes(b"remux")
+
+    removed = cleanup_stale_temps()
+    assert removed == 2
+    assert [p.name for p in out.iterdir()] == ["keep.mp4"]

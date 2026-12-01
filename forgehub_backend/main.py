@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import quote
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import copy
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -22,6 +23,7 @@ from forgehub_backend.config import SETTINGS, is_direct_url
 from forgehub_backend.executor import get_backend
 from forgehub_backend.files import (
     delete_output_file,
+    output_path,
     read_output_file,
     save_uploaded_b64,
     save_uploaded_image,
@@ -34,6 +36,8 @@ from forgehub_backend.models import (
     ExecuteRequest,
     ExecuteResponse,
     ExecutionStatus,
+    JobListResponse,
+    JobRecord,
     WorkflowListResponse,
     WorkflowMeta,
 )
@@ -48,15 +52,30 @@ async def lifespan(app: FastAPI):
     start_workflow_sync()
     catalog = WorkflowCatalog()
     app.state.catalog = catalog
-    app.state.backend = get_backend()
+    backend = get_backend()
+    app.state.backend = backend
+    try:
+        wf_names = {w.id: w.name for w in catalog.list_workflows()}
+        await asyncio.to_thread(backend.store.migrate_legacy_outputs, wf_names)
+    except Exception as exc:
+        print(f"[ForgeHub] legacy job history migration skipped: {exc}", flush=True)
+    try:
+        resumed = await backend.resume_active_jobs()
+        if resumed:
+            print(f"[ForgeHub] resumed {resumed} active job(s)", flush=True)
+    except Exception as exc:
+        print(f"[ForgeHub] failed to resume active jobs: {exc}", flush=True)
     try:
         yield
     finally:
         await CHAT_PROXY.close()
         backend = getattr(app.state, "backend", None)
-        client = getattr(backend, "client", None)
-        if client is not None and hasattr(client, "close"):
-            await client.close()
+        if backend is not None and hasattr(backend, "close"):
+            await backend.close()
+        else:
+            client = getattr(backend, "client", None)
+            if client is not None and hasattr(client, "close"):
+                await client.close()
 
 
 app = FastAPI(
@@ -225,9 +244,12 @@ async def get_settings():
 async def put_settings(body: dict):
     from forgehub_backend.config import save_overrides
     save_overrides(body)
-    # Rebuild the execution backend so the new credentials/endpoint apply
-    # without a restart.
-    app.state.backend = get_backend()
+    # Refresh HTTP clients in place so active background jobs and downloads are preserved.
+    backend = getattr(app.state, "backend", None)
+    if backend is not None and hasattr(backend, "reload_clients"):
+        await backend.reload_clients()
+    else:
+        app.state.backend = get_backend()
     return await get_settings()
 
 
@@ -471,16 +493,19 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
     if bypass:
         job_input["bypass_nodes"] = bypass
     job_input["workflow"] = meta.remote_file or f"{meta.id}.json"
-    job_input["job_name"] = f"{meta.id}-{time.strftime('%m%d-%H%M%S')}"
+    job_input["job_name"] = f"{meta.id}-{time.strftime('%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     endpoint_id = await _resolve_endpoint_id(meta)
     if endpoint_id:
         job_input["endpoint_id"] = endpoint_id
+    inputs_record: dict[str, Any] = {}
     if request.images:
         images_key = next(
             (p["key"] for p in meta.parameters
              if isinstance(p, dict) and p.get("type") == "images"),
             "images",
         )
+        inputs_record["images"] = list(request.images)
+        inputs_record["images_key"] = images_key
         if meta.public_endpoint and images_key != "images":
             job_input[images_key] = (
                 request.images[0]
@@ -492,19 +517,108 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
             job_input["images"] = request.images
     if request.video:
         job_input["video"] = request.video
+        inputs_record["video"] = request.video
 
     try:
         job_id = await backend.queue(
             workflow, node_params, job_input, client_id=request.client_id,
-            job_meta={"workflow": meta.id, "parameters": raw_parameters,
-                      "parameters_expanded": job_params},
+            job_meta={
+                "workflow": meta.id,
+                "workflow_name": meta.name,
+                "parameters": raw_parameters,
+                "parameters_expanded": job_params,
+                "inputs": inputs_record,
+            },
             public_endpoint=meta.public_endpoint,
         )
         return ExecuteResponse(prompt_id=job_id, status="queued")
     except HTTPException:
         raise
     except Exception as exc:
+        # Persist immediate submission errors so users can inspect and re-import them from history.
+        try:
+            now = time.time()
+            backend.store.create_job(JobRecord(
+                job_id=f"submit_err_{uuid.uuid4().hex[:10]}",
+                workflow_id=meta.id,
+                workflow_name=meta.name,
+                endpoint_id=endpoint_id or "",
+                status="error",
+                remote_status="SUBMIT_FAILED",
+                created_at=now,
+                started_at=now,
+                finished_at=now,
+                elapsed_ms=0,
+                error=str(exc),
+                parameters=raw_parameters,
+                parameters_expanded=job_params,
+                inputs=inputs_record,
+            ))
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=f"Execution failed: {exc}")
+
+
+@app.get("/jobs")
+async def list_jobs(
+    status: str | None = None,
+    workflow_id: str | None = None,
+    q: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> JobListResponse:
+    jobs, total = app.state.backend.store.list_jobs(
+        status=status,
+        workflow_id=workflow_id,
+        q=q,
+        limit=limit,
+        offset=offset,
+        check_files=True,
+    )
+    return JobListResponse(jobs=jobs, total=total)
+
+
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str) -> JobRecord:
+    rec = app.state.backend.store.get_job(job_id, check_files=True)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return rec
+
+
+@app.delete("/jobs/{job_id}")
+async def delete_job(job_id: str, delete_files: bool = False):
+    store = app.state.backend.store
+    rec = store.get_job(job_id, check_files=False)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if rec.status in ("queued", "in_progress", "downloading"):
+        raise HTTPException(status_code=409, detail="Cancel the active job before deleting it from history")
+    if delete_files:
+        for o in rec.outputs:
+            try:
+                delete_output_file(o.filename, o.subfolder)
+            except FileNotFoundError:
+                pass
+    store.delete_job(job_id)
+    return {"ok": True}
+
+
+@app.get("/inputs/exists")
+async def check_inputs_exist(names: list[str] = Query(default_factory=list)):
+    """Check whether previously uploaded input files still exist in local storage."""
+    result: dict[str, bool] = {}
+    for name in names:
+        if not name:
+            continue
+        if name.startswith(("http://", "https://", "data:")):
+            result[name] = True
+            continue
+        try:
+            result[name] = output_path(name, "", "input").is_file()
+        except Exception:
+            result[name] = False
+    return {"exists": result}
 
 
 @app.get("/execute/{prompt_id}/status")
@@ -559,7 +673,29 @@ async def list_outputs():
 
 @app.get("/outputs/meta")
 async def outputs_meta(limit: int = 30):
-    """Prompt history — generation metadata read back from the output files."""
+    """Prompt history — served from the unified JobStore (with legacy fallback)."""
+    backend = getattr(app.state, "backend", None)
+    if backend is not None and hasattr(backend, "store"):
+        jobs, _ = backend.store.list_jobs(status="history", limit=limit, check_files=False)
+        if jobs:
+            entries = []
+            for j in jobs:
+                first_out = j.outputs[0] if j.outputs else None
+                entries.append({
+                    "job_id": j.job_id,
+                    "filename": first_out.filename if first_out else "",
+                    "subfolder": first_out.subfolder if first_out else "",
+                    "workflow": j.workflow_id,
+                    "workflow_name": j.workflow_name,
+                    "status": j.status,
+                    "prompt": str((j.parameters or {}).get("prompt") or ""),
+                    "prompt_expanded": str((j.parameters_expanded or {}).get("prompt") or ""),
+                    "parameters": j.parameters or {},
+                    "texts": j.texts or {},
+                    "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(j.created_at)),
+                })
+            return {"entries": entries}
+
     from forgehub_backend.files import read_output_meta
     base = SETTINGS.storage_dir / "outputs"
     if not base.is_dir():

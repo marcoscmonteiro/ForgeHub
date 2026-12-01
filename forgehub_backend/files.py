@@ -5,19 +5,29 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import shutil
 import struct
 import subprocess
+import threading
 import urllib.parse
 import urllib.request
 import uuid
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 from PIL import Image
 
 from forgehub_backend.config import SETTINGS
+
+_STORE_LOCK = threading.Lock()
+_STREAM_CHUNK_BYTES = 256 * 1024  # 256 KB chunks keep RAM low and cancellation responsive
+
+
+class DownloadCancelledError(Exception):
+    """Raised when an in-flight output download is cancelled by the user."""
 
 
 def _safe_filename(name: str) -> str:
@@ -56,35 +66,106 @@ def _output_base(type_: str) -> Path:
     return (SETTINGS.storage_dir / ("uploads" if type_ == "input" else "outputs")).resolve()
 
 
-def _store_output(filename: str, data: bytes, subfolder: str = "") -> Path:
-    target_dir = SETTINGS.storage_dir / "outputs" / subfolder if subfolder else SETTINGS.storage_dir / "outputs"
+def _output_dir(subfolder: str = "") -> Path:
+    base = (SETTINGS.storage_dir / "outputs").resolve()
+    target_dir = (base / subfolder).resolve() if subfolder else base
+    if target_dir != base and base not in target_dir.parents:
+        raise ValueError(f"Subfolder escapes storage directory: {subfolder}")
     target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def _new_temp_output(target_dir: Path, filename: str) -> Path:
+    safe = _safe_filename(filename)
+    return target_dir / f".tmp_{uuid.uuid4().hex[:12]}_{safe}"
+
+
+def _commit_temp_file(tmp_path: Path, target_dir: Path, filename: str) -> Path:
+    """Atomically promote a completed temp file to a unique destination name."""
     base = _safe_filename(filename)
-    target = (target_dir / base).resolve()
-    # Avoid overwriting earlier outputs that share the same ComfyUI filename.
-    if target.exists():
-        stem = Path(base).stem
-        suffix = Path(base).suffix
-        counter = 1
+    resolved_dir = target_dir.resolve()
+    stem = Path(base).stem
+    suffix = Path(base).suffix
+    with _STORE_LOCK:
+        counter = 0
         while True:
-            target = (target_dir / f"{stem}_{counter}{suffix}").resolve()
-            if not target.exists():
-                break
+            name = base if counter == 0 else f"{stem}_{counter}{suffix}"
+            candidate = (resolved_dir / name).resolve()
+            if resolved_dir not in candidate.parents and candidate != resolved_dir:
+                raise ValueError(f"Path escapes storage directory: {filename}")
+            if not candidate.exists():
+                try:
+                    os.link(tmp_path, candidate)
+                    tmp_path.unlink(missing_ok=True)
+                    return candidate
+                except FileExistsError:
+                    counter += 1
+                    continue
+                except OSError:
+                    os.replace(tmp_path, candidate)
+                    return candidate
             counter += 1
-    if target_dir.resolve() not in target.parents and target != target_dir.resolve():
-        raise ValueError(f"Path escapes storage directory: {filename}")
-    target.write_bytes(data)
-    return target
 
 
-def save_output_b64(filename: str, b64: str, subfolder: str = "") -> Path:
+def _finalize_temp_output(tmp_path: Path, target_dir: Path, filename: str, meta: dict | None = None) -> Path:
+    """Optionally embed metadata while hidden, commit atomically, and write sidecar if needed."""
+    payload: str | None = None
+    embedded = False
+    ext = Path(_safe_filename(filename)).suffix.lower()
+    if meta is not None:
+        payload = json.dumps(meta, ensure_ascii=False)
+        try:
+            if ext == ".png":
+                embedded = _embed_png(tmp_path, payload)
+            elif ext in _EMBEDDABLE_CONTAINER:
+                embedded = _embed_container(tmp_path, payload)
+        except Exception:
+            embedded = False
+    final_path = _commit_temp_file(tmp_path, target_dir, filename)
+    if payload is not None and (not embedded or ext in _EMBEDDABLE_CONTAINER):
+        try:
+            (final_path.parent / f"{final_path.name}{_META_SUFFIX}").write_text(payload, encoding="utf-8")
+        except Exception:
+            pass
+    return final_path
+
+
+def cleanup_stale_temps() -> int:
+    """Remove orphaned hidden temp files left behind by an interrupted download or remux."""
+    base = SETTINGS.storage_dir / "outputs"
+    if not base.is_dir():
+        return 0
+    removed = 0
+    for p in base.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.name.startswith(".tmp_") or ".embed_tmp" in p.name:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _store_output(filename: str, data: bytes, subfolder: str = "", meta: dict | None = None) -> Path:
+    target_dir = _output_dir(subfolder)
+    tmp_path = _new_temp_output(target_dir, filename)
+    try:
+        tmp_path.write_bytes(data)
+        return _finalize_temp_output(tmp_path, target_dir, filename, meta=meta)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def save_output_b64(filename: str, b64: str, subfolder: str = "", meta: dict | None = None) -> Path:
     """Decode a base64 payload from a serverless job and store it locally."""
-    return _store_output(filename, base64.b64decode(b64), subfolder)
+    return _store_output(filename, base64.b64decode(b64), subfolder, meta=meta)
 
 
-def _sigv4_get(url: str, access_id: str, secret: str, region: str) -> bytes:
-    """Signed S3 GET — RunPod's S3-compatible API does not support presigned
-    URLs, so the handler's URL only carries host+bucket+key and we sign here."""
+def _sigv4_request(url: str, access_id: str, secret: str, region: str) -> urllib.request.Request:
+    """Build a SigV4-signed S3 GET request — RunPod's S3 API does not support presigned URLs."""
     import datetime
     u = urllib.parse.urlparse(url)
     host, path = u.netloc, u.path
@@ -101,24 +182,78 @@ def _sigv4_get(url: str, access_id: str, secret: str, region: str) -> bytes:
     sk = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret).encode(), datestamp), region), "s3"), "aws4_request")
     sig = hmac.new(sk, sts.encode(), hashlib.sha256).hexdigest()
     auth = f"AWS4-HMAC-SHA256 Credential={access_id}/{scope}, SignedHeaders={signed}, Signature={sig}"
-    req = urllib.request.Request(url.split("?")[0], headers={
+    return urllib.request.Request(url.split("?")[0], headers={
         "Authorization": auth, "x-amz-date": amz_date,
         "x-amz-content-sha256": payload_hash, "User-Agent": "forgehub"})
+
+
+def _sigv4_get(url: str, access_id: str, secret: str, region: str) -> bytes:
+    """Signed S3 GET returning full bytes (kept for compatibility)."""
+    req = _sigv4_request(url, access_id, secret, region)
     with urllib.request.urlopen(req, timeout=600) as resp:
         return resp.read()
 
 
-def save_output_url(filename: str, url: str) -> Path:
-    """Download an output URL (S3 offload for large files) and store it."""
+def _stream_request_to_file(
+    req: urllib.request.Request,
+    dest_path: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[int, int | None], None] | None = None,
+) -> int:
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelled")
+    downloaded = 0
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        raw_len = resp.headers.get("Content-Length") if hasattr(resp, "headers") and resp.headers else None
+        try:
+            total = int(raw_len) if raw_len is not None else None
+        except (TypeError, ValueError):
+            total = None
+        if on_progress is not None:
+            on_progress(0, total)
+        with open(dest_path, "wb") as f:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelled")
+                chunk = resp.read(_STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                f.write(chunk)
+                downloaded += len(chunk)
+                if on_progress is not None:
+                    on_progress(downloaded, total)
+    return downloaded
+
+
+def save_output_url(
+    filename: str,
+    url: str,
+    *,
+    subfolder: str = "",
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[int, int | None], None] | None = None,
+    meta: dict | None = None,
+) -> Path:
+    """Stream an output URL (S3 offload or HTTP) to a hidden temp file, then commit atomically."""
     host = urllib.parse.urlparse(url).netloc
     s3_host = urllib.parse.urlparse(SETTINGS.runpod_s3_endpoint or "https://x").netloc
     if s3_host and host == s3_host and SETTINGS.runpod_s3_access_id:
         region = SETTINGS.runpod_s3_region or SETTINGS.runpod_s3_datacenter.lower() or "us-east-1"
-        data = _sigv4_get(url, SETTINGS.runpod_s3_access_id, SETTINGS.runpod_s3_access_secret, region)
-        return _store_output(filename, data)
-    req = urllib.request.Request(url, headers={"User-Agent": "forgehub"})
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        return _store_output(filename, resp.read())
+        req = _sigv4_request(url, SETTINGS.runpod_s3_access_id, SETTINGS.runpod_s3_access_secret, region)
+    else:
+        req = urllib.request.Request(url, headers={"User-Agent": "forgehub"})
+
+    target_dir = _output_dir(subfolder)
+    tmp_path = _new_temp_output(target_dir, filename)
+    try:
+        _stream_request_to_file(req, tmp_path, cancel_event=cancel_event, on_progress=on_progress)
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelled")
+        return _finalize_temp_output(tmp_path, target_dir, filename, meta=meta)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 # --- Generation metadata embedded in output files -----------------------------
@@ -162,7 +297,8 @@ def _ffmpeg_bin() -> str:
 
 
 def _embed_container(path: Path, payload: str) -> bool:
-    tmp = path.with_name(f"{path.stem}.embed_tmp{path.suffix}")
+    stem = path.stem.lstrip(".") or "out"
+    tmp = path.with_name(f".{stem}.{uuid.uuid4().hex[:8]}.embed_tmp{path.suffix}")
     # mp4/mov drop unknown metadata keys unless they go into the udta atom.
     mov_tags = ["-movflags", "use_metadata_tags"] if path.suffix.lower() in (".mp4", ".mov", ".m4a") else []
     try:

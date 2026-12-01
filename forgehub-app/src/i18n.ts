@@ -39,6 +39,25 @@ export interface Translations {
   library: string;
   jobsGenerating: string;
   jobsQueued: string;
+  jobsDownloading: string;
+  jobsHistory: string;
+  jobsActive: string;
+  jobsCancelAll: string;
+  jobsAll: string;
+  jobsSuccess: string;
+  jobsError: string;
+  jobsCancelled: string;
+  jobsSearch: string;
+  jobsEmpty: string;
+  importToForm: string;
+  usePromptOnly: string;
+  openFullHistory: string;
+  fileRemoved: string;
+  downloadSize: string;
+  execTime: string;
+  parametersLabel: string;
+  missingInputsNotice: string;
+  workflowMissingNotice: string;
   stop: string;
   loadingWorkflows: string;
   outputsEmpty: string;
@@ -169,6 +188,25 @@ export const translations: Record<Language, Translations> = {
     library: "Library",
     jobsGenerating: "generating",
     jobsQueued: "queued / cold start",
+    jobsDownloading: "downloading",
+    jobsHistory: "Job history",
+    jobsActive: "Active",
+    jobsCancelAll: "Cancel all",
+    jobsAll: "All",
+    jobsSuccess: "Success",
+    jobsError: "Failed",
+    jobsCancelled: "Cancelled",
+    jobsSearch: "Search prompt, model or error…",
+    jobsEmpty: "No job submissions recorded yet.",
+    importToForm: "Import to form",
+    usePromptOnly: "Use prompt only",
+    openFullHistory: "Open full job history",
+    fileRemoved: "File removed",
+    downloadSize: "Download",
+    execTime: "Runtime",
+    parametersLabel: "Parameters",
+    missingInputsNotice: "Imported parameters, but some previous input files are no longer on disk: {0}",
+    workflowMissingNotice: "Workflow '{0}' is no longer available in the catalog.",
     stop: "Stop",
     loadingWorkflows: "Loading workflows…",
     outputsEmpty: "Generated media\nappears here",
@@ -290,6 +328,25 @@ export const translations: Record<Language, Translations> = {
     library: "Libreria",
     jobsGenerating: "in generazione",
     jobsQueued: "in coda / cold start",
+    jobsDownloading: "download in corso",
+    jobsHistory: "Cronologia job",
+    jobsActive: "Attivi",
+    jobsCancelAll: "Annulla tutti",
+    jobsAll: "Tutti",
+    jobsSuccess: "Completati",
+    jobsError: "Falliti",
+    jobsCancelled: "Annullati",
+    jobsSearch: "Cerca prompt, modello o errore…",
+    jobsEmpty: "Nessun job registrato.",
+    importToForm: "Importa nel modulo",
+    usePromptOnly: "Usa solo il prompt",
+    openFullHistory: "Apri cronologia completa",
+    fileRemoved: "File rimosso",
+    downloadSize: "Download",
+    execTime: "Durata",
+    parametersLabel: "Parametri",
+    missingInputsNotice: "Parametri importati, ma alcuni file di input non sono più su disco: {0}",
+    workflowMissingNotice: "Il workflow '{0}' non è più disponibile nel catalogo.",
     stop: "Stop",
     loadingWorkflows: "Caricamento workflow…",
     outputsEmpty: "I media generati\nappaiono qui",
@@ -411,6 +468,25 @@ export const translations: Record<Language, Translations> = {
     library: "Biblioteca",
     jobsGenerating: "generando",
     jobsQueued: "en cola / cold start",
+    jobsDownloading: "descargando",
+    jobsHistory: "Historial de trabajos",
+    jobsActive: "Activos",
+    jobsCancelAll: "Cancelar todos",
+    jobsAll: "Todos",
+    jobsSuccess: "Éxito",
+    jobsError: "Error",
+    jobsCancelled: "Cancelados",
+    jobsSearch: "Buscar prompt, modelo o error…",
+    jobsEmpty: "Aún no hay trabajos registrados.",
+    importToForm: "Importar al formulario",
+    usePromptOnly: "Usar solo el prompt",
+    openFullHistory: "Abrir historial completo",
+    fileRemoved: "Archivo eliminado",
+    downloadSize: "Descarga",
+    execTime: "Duración",
+    parametersLabel: "Parámetros",
+    missingInputsNotice: "Parámetros importados, pero algunos archivos de entrada ya no están en disco: {0}",
+    workflowMissingNotice: "El workflow '{0}' ya no está disponible en el catálogo.",
     stop: "Detener",
     loadingWorkflows: "Cargando workflows…",
     outputsEmpty: "Los medios generados\naparecen aquí",

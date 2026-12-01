@@ -38,6 +38,7 @@ class Settings:
         self.runpod_base_url = runpod_base_url_for(self.runpod_endpoint_id)
         self.runpod_poll_interval = float(os.getenv("RUNPOD_POLL_INTERVAL", "5"))
         self.runpod_job_timeout = int(os.getenv("RUNPOD_JOB_TIMEOUT", "1800"))
+        self.max_concurrent_downloads = max(1, int(os.getenv("FORGEHUB_MAX_CONCURRENT_DOWNLOADS", "3")))
         # Optional S3-compatible offload for large outputs (job outputs over
         # ~10MB come back as presigned URLs instead of base64 — RunPod drops
         # results over ~20MB). Points at the endpoint's network volume S3 API.

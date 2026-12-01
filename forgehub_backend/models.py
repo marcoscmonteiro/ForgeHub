@@ -99,3 +99,53 @@ class ExecutionStatus(BaseModel):
     remote_status: str | None = None
     elapsed_ms: int | None = None
     cost_usd: float | None = None
+    bytes_downloaded: int | None = None
+    bytes_total: int | None = None
+    files_done: int | None = None
+    files_total: int | None = None
+
+
+class JobOutput(BaseModel):
+    filename: str
+    subfolder: str = ""
+    type: str = "output"
+    url: str
+    remote_url: str | None = None
+    thumb: str | None = None
+    size: int | None = None
+    mtime: float | None = None
+    media_type: str = "image"  # image | video | audio | file
+    exists: bool = True
+
+
+class JobRecord(BaseModel):
+    job_id: str
+    workflow_id: str
+    workflow_name: str = ""
+    endpoint_id: str = ""
+    status: str  # queued | in_progress | downloading | success | error | cancelled
+    remote_status: str | None = None
+    created_at: float
+    started_at: float | None = None
+    finished_at: float | None = None
+    elapsed_ms: int | None = None
+    delay_ms: int | None = None
+    execution_ms: int | None = None
+    download_ms: int | None = None
+    cost_usd: float | None = None
+    error: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    parameters_expanded: dict[str, Any] = Field(default_factory=dict)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    texts: dict[str, str] = Field(default_factory=dict)
+    total_download_bytes: int = 0
+    bytes_downloaded: int = 0
+    bytes_total: int | None = None
+    files_done: int = 0
+    files_total: int = 0
+    outputs: list[JobOutput] = Field(default_factory=list)
+
+
+class JobListResponse(BaseModel):
+    jobs: list[JobRecord] = Field(default_factory=list)
+    total: int = 0
