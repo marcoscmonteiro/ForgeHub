@@ -1,5 +1,5 @@
-import { Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, Settings, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
@@ -19,6 +19,117 @@ interface PendingImport {
   imageSlots: Record<string, string[]>;
   texts: Record<string, string>;
   notice: string;
+}
+
+interface WorkflowDraft {
+  values: Record<string, unknown>;
+  imageSlots: Record<string, string[]>;
+  jobTexts: Record<string, string>;
+}
+
+const DRAFTS_STORAGE_KEY = "forgehub.workflowDrafts";
+const MAX_INLINE_DATA_LEN = 4096;
+
+function buildWorkflowDefaults(wf: Workflow | null): Record<string, unknown> {
+  const defaults: Record<string, unknown> = {};
+  for (const p of wf?.parameters || []) {
+    if (p.default !== undefined && p.default !== null) defaults[p.key] = p.default;
+  }
+  return defaults;
+}
+
+function loadStoredDrafts(): Record<string, WorkflowDraft> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, WorkflowDraft> = {};
+    for (const [wfId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!entry || typeof entry !== "object") continue;
+      const e = entry as Partial<WorkflowDraft>;
+      out[wfId] = {
+        values: e.values && typeof e.values === "object" ? { ...e.values } : {},
+        imageSlots: e.imageSlots && typeof e.imageSlots === "object" ? { ...e.imageSlots } : {},
+        jobTexts: e.jobTexts && typeof e.jobTexts === "object" ? { ...e.jobTexts } : {},
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function sanitizeDraftForStorage(draft: WorkflowDraft): WorkflowDraft {
+  const cleanValues: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(draft.values || {})) {
+    if (typeof v === "string" && v.startsWith("data:") && v.length > MAX_INLINE_DATA_LEN) {
+      continue;
+    }
+    cleanValues[k] = v;
+  }
+  const cleanSlots: Record<string, string[]> = {};
+  for (const [k, list] of Object.entries(draft.imageSlots || {})) {
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter(
+      (item) => typeof item === "string" && !(item.startsWith("data:") && item.length > MAX_INLINE_DATA_LEN)
+    );
+    if (kept.length > 0) cleanSlots[k] = kept;
+  }
+  return {
+    values: cleanValues,
+    imageSlots: cleanSlots,
+    jobTexts: draft.jobTexts || {},
+  };
+}
+
+function saveStoredDrafts(drafts: Record<string, WorkflowDraft>): void {
+  try {
+    const payload: Record<string, WorkflowDraft> = {};
+    for (const [wfId, d] of Object.entries(drafts)) {
+      payload[wfId] = sanitizeDraftForStorage(d);
+    }
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    /* ignore storage quota / privacy mode errors */
+  }
+}
+
+function restoreWorkflowDraft(wf: Workflow, draft: WorkflowDraft | undefined): WorkflowDraft {
+  const defaults = buildWorkflowDefaults(wf);
+  if (!draft) {
+    return { values: defaults, imageSlots: {}, jobTexts: {} };
+  }
+  const merged: Record<string, unknown> = { ...defaults, ...(draft.values || {}) };
+  for (const p of wf.parameters || []) {
+    if (
+      p.type === "select" &&
+      Array.isArray(p.options) &&
+      p.options.length > 0 &&
+      typeof merged[p.key] === "string" &&
+      !p.options.includes(merged[p.key] as string)
+    ) {
+      if (defaults[p.key] !== undefined) {
+        merged[p.key] = defaults[p.key];
+      } else {
+        delete merged[p.key];
+      }
+    }
+  }
+  const validImageKeys = new Set(
+    (wf.parameters || []).filter((p) => p.type === "images").map((p) => p.key)
+  );
+  const restoredSlots: Record<string, string[]> = {};
+  for (const [k, list] of Object.entries(draft.imageSlots || {})) {
+    if (validImageKeys.has(k) && Array.isArray(list) && list.length > 0) {
+      restoredSlots[k] = [...list];
+    }
+  }
+  return {
+    values: merged,
+    imageSlots: restoredSlots,
+    jobTexts: { ...(draft.jobTexts || {}) },
+  };
 }
 
 export default function App() {
@@ -50,6 +161,8 @@ export default function App() {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [imageSlots, setImageSlots] = useState<Record<string, string[]>>({});
   const pendingImportRef = useRef<PendingImport | null>(null);
+  const draftsRef = useRef<Record<string, WorkflowDraft>>(loadStoredDrafts());
+  const appliedWfIdRef = useRef<string>("");
 
   const [activeJobs, setActiveJobs] = useState<JobRecord[]>([]);
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
@@ -159,8 +272,13 @@ export default function App() {
           if (job.status === "success") {
             anySucceeded = true;
             newOutputs.push(...job.outputs.filter((o) => o.exists !== false));
-            if (job.workflow_id === selectedIdRef.current && job.texts && Object.keys(job.texts).length > 0) {
-              setJobTexts(job.texts);
+            if (job.texts && Object.keys(job.texts).length > 0) {
+              const prevDraft = draftsRef.current[job.workflow_id] ?? { values: {}, imageSlots: {}, jobTexts: {} };
+              draftsRef.current[job.workflow_id] = { ...prevDraft, jobTexts: job.texts };
+              saveStoredDrafts(draftsRef.current);
+              if (job.workflow_id === selectedIdRef.current) {
+                setJobTexts(job.texts);
+              }
             }
           } else if (job.status === "error") {
             errors.push(`${job.workflow_name || job.workflow_id}: ${job.error || "Execution failed"}`);
@@ -271,28 +389,115 @@ export default function App() {
     };
   }, [client]);
 
-  // On workflow switch: reset form to declared defaults — or apply a queued job import.
+  const writeDraft = useCallback((wfId: string, patch: Partial<WorkflowDraft>) => {
+    if (!wfId) return;
+    const prev = draftsRef.current[wfId] ?? { values: {}, imageSlots: {}, jobTexts: {} };
+    draftsRef.current[wfId] = {
+      values: patch.values ?? prev.values,
+      imageSlots: patch.imageSlots ?? prev.imageSlots,
+      jobTexts: patch.jobTexts ?? prev.jobTexts,
+    };
+    saveStoredDrafts(draftsRef.current);
+  }, []);
+
+  // On workflow switch (or initial workflow catalog load): apply queued import,
+  // or restore the saved per-workflow draft merged with current defaults.
   useEffect(() => {
+    if (!selectedId || !workflow) return;
+
     const pending = pendingImportRef.current;
     if (pending && pending.workflowId === selectedId) {
       pendingImportRef.current = null;
+      appliedWfIdRef.current = selectedId;
+      writeDraft(selectedId, {
+        values: pending.values,
+        imageSlots: pending.imageSlots,
+        jobTexts: pending.texts,
+      });
       setValues(pending.values);
       setImageSlots(pending.imageSlots);
       setJobTexts(pending.texts);
       setError(pending.notice);
       return;
     }
-    const defaults: Record<string, unknown> = {};
-    for (const p of workflow?.parameters || []) {
-      if (p.default !== undefined && p.default !== null) defaults[p.key] = p.default;
-    }
-    setValues(defaults);
-    setImageSlots({});
-    setError("");
-  }, [selectedId]);
 
-  const setValue = (key: string, value: unknown) =>
-    setValues((prev) => ({ ...prev, [key]: value }));
+    if (appliedWfIdRef.current === selectedId) return;
+    appliedWfIdRef.current = selectedId;
+
+    const restored = restoreWorkflowDraft(workflow, draftsRef.current[selectedId]);
+    setValues(restored.values);
+    setImageSlots(restored.imageSlots);
+    setJobTexts(restored.jobTexts);
+    setError("");
+
+    // Quietly prune any local uploaded media from a previous session that no longer exists on disk.
+    const slotFiles = Object.values(restored.imageSlots).flat().filter(Boolean);
+    const mediaParams: Array<{ key: string; value: string }> = [];
+    for (const p of workflow.parameters || []) {
+      if ((p.type === "video" || p.type === "audio") && typeof restored.values[p.key] === "string" && restored.values[p.key]) {
+        mediaParams.push({ key: p.key, value: String(restored.values[p.key]) });
+      }
+    }
+    const toCheck = [...slotFiles, ...mediaParams.map((m) => m.value)];
+    if (toCheck.length > 0) {
+      const wfIdAtCheck = selectedId;
+      client.checkInputsExist(toCheck).then((existence) => {
+        if (!mountedRef.current) return;
+        let changed = false;
+        const nextSlots: Record<string, string[]> = {};
+        for (const [k, list] of Object.entries(restored.imageSlots)) {
+          const kept = list.filter((f) => existence[f] !== false);
+          if (kept.length !== list.length) changed = true;
+          if (kept.length > 0) nextSlots[k] = kept;
+        }
+        const nextValues = { ...restored.values };
+        for (const mp of mediaParams) {
+          if (existence[mp.value] === false) {
+            delete nextValues[mp.key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          writeDraft(wfIdAtCheck, { values: nextValues, imageSlots: nextSlots });
+          if (selectedIdRef.current === wfIdAtCheck) {
+            setValues(nextValues);
+            setImageSlots(nextSlots);
+          }
+        }
+      }).catch(() => {});
+    }
+  }, [selectedId, workflow, client, writeDraft]);
+
+  const setValue = useCallback((key: string, value: unknown) => {
+    setValues((prev) => {
+      const next = { ...prev, [key]: value };
+      const wfId = selectedIdRef.current;
+      if (wfId) writeDraft(wfId, { values: next });
+      return next;
+    });
+  }, [writeDraft]);
+
+  const setImageSlotsAndPersist: Dispatch<SetStateAction<Record<string, string[]>>> = useCallback(
+    (action) => {
+      setImageSlots((prev) => {
+        const next = typeof action === "function" ? action(prev) : action;
+        const wfId = selectedIdRef.current;
+        if (wfId) writeDraft(wfId, { imageSlots: next });
+        return next;
+      });
+    },
+    [writeDraft]
+  );
+
+  const resetCurrentWorkflow = useCallback(() => {
+    if (!workflow) return;
+    delete draftsRef.current[workflow.id];
+    saveStoredDrafts(draftsRef.current);
+    setValues(buildWorkflowDefaults(workflow));
+    setImageSlots({});
+    setJobTexts({});
+    setError("");
+  }, [workflow]);
 
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
   const audioParam = (workflow?.parameters || []).find((p) => p.type === "audio");
@@ -305,7 +510,7 @@ export default function App() {
       if (!target) return;
       if (remoteUrl && (kind !== "image" || workflow?.public_endpoint)) {
         if (kind === "image") {
-          setImageSlots((prev) => ({
+          setImageSlotsAndPersist((prev) => ({
             ...prev,
             [target.key]: [...(prev[target.key] ?? []), remoteUrl].slice(-(target.max ?? 1)),
           }));
@@ -316,7 +521,7 @@ export default function App() {
       }
       const res = await client.uploadImage(file);
       if (kind === "image") {
-        setImageSlots((prev) => ({
+        setImageSlotsAndPersist((prev) => ({
           ...prev,
           [target.key]: [...(prev[target.key] ?? []), res.filename].slice(-(target.max ?? 1)),
         }));
@@ -428,6 +633,11 @@ export default function App() {
 
     setHistoryOpen(false);
     if (targetWf.id === selectedIdRef.current) {
+      writeDraft(targetWf.id, {
+        values: merged,
+        imageSlots: restoredSlots,
+        jobTexts: restoredTexts,
+      });
       setValues(merged);
       setImageSlots(restoredSlots);
       setJobTexts(restoredTexts);
@@ -442,7 +652,7 @@ export default function App() {
       };
       setSelectedId(targetWf.id);
     }
-  }, [workflows, client, t]);
+  }, [workflows, client, t, writeDraft]);
 
   const PRESETS_NEEDING_IMG2 = new Set([
     "faceswap", "headswap", "eyeswap", "hairswap", "makeupswap", "outfitswap",
@@ -458,6 +668,7 @@ export default function App() {
     if (!workflow) return;
     setError("");
     setJobTexts({});
+    writeDraft(workflow.id, { values, imageSlots, jobTexts: {} });
     try {
       const params: Record<string, unknown> = {};
       const images: string[] = [];
@@ -546,6 +757,16 @@ export default function App() {
                 {workflow.price_hint}
               </span>
             )}
+            <button
+              type="button"
+              onClick={resetCurrentWorkflow}
+              disabled={!workflow}
+              title={t.resetDefaultsTitle}
+              className="flex items-center gap-1.5 rounded-lg border border-border bg-panel px-3 py-2 text-[12px] font-medium text-muted transition-all duration-150 hover:border-border-strong hover:bg-panel-hover hover:text-text disabled:cursor-default disabled:opacity-40"
+            >
+              <RotateCcw size={13} />
+              {t.resetDefaults}
+            </button>
             <button
               onClick={execute}
               disabled={!workflow}
@@ -714,7 +935,7 @@ export default function App() {
                   values={values}
                   setValue={setValue}
                   imageSlots={imageSlots}
-                  setImageSlots={setImageSlots}
+                  setImageSlots={setImageSlotsAndPersist}
                   onError={setError}
                   jobTexts={jobTexts}
                   mediaHidden={outputsHidden}

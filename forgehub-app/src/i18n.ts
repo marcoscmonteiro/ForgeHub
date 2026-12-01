@@ -58,6 +58,8 @@ export interface Translations {
   parametersLabel: string;
   missingInputsNotice: string;
   workflowMissingNotice: string;
+  resetDefaults: string;
+  resetDefaultsTitle: string;
   stop: string;
   loadingWorkflows: string;
   outputsEmpty: string;
@@ -207,6 +209,8 @@ export const translations: Record<Language, Translations> = {
     parametersLabel: "Parameters",
     missingInputsNotice: "Imported parameters, but some previous input files are no longer on disk: {0}",
     workflowMissingNotice: "Workflow '{0}' is no longer available in the catalog.",
+    resetDefaults: "Reset defaults",
+    resetDefaultsTitle: "Reset this workflow's parameters to defaults",
     stop: "Stop",
     loadingWorkflows: "Loading workflows…",
     outputsEmpty: "Generated media\nappears here",
@@ -347,6 +351,8 @@ export const translations: Record<Language, Translations> = {
     parametersLabel: "Parametri",
     missingInputsNotice: "Parametri importati, ma alcuni file di input non sono più su disco: {0}",
     workflowMissingNotice: "Il workflow '{0}' non è più disponibile nel catalogo.",
+    resetDefaults: "Ripristina default",
+    resetDefaultsTitle: "Ripristina i parametri predefiniti di questo workflow",
     stop: "Stop",
     loadingWorkflows: "Caricamento workflow…",
     outputsEmpty: "I media generati\nappaiono qui",
@@ -487,6 +493,8 @@ export const translations: Record<Language, Translations> = {
     parametersLabel: "Parámetros",
     missingInputsNotice: "Parámetros importados, pero algunos archivos de entrada ya no están en disco: {0}",
     workflowMissingNotice: "El workflow '{0}' ya no está disponible en el catálogo.",
+    resetDefaults: "Restablecer valores",
+    resetDefaultsTitle: "Restablecer los parámetros predeterminados de este workflow",
     stop: "Detener",
     loadingWorkflows: "Cargando workflows…",
     outputsEmpty: "Los medios generados\naparecen aquí",
