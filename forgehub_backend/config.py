@@ -10,6 +10,18 @@ except ImportError:
     pass
 
 
+def is_direct_url(value: str | None) -> bool:
+    """Return True when value is an explicit http(s):// URL (e.g. a RunPod Pod proxy URL)."""
+    return isinstance(value, str) and value.startswith(("http://", "https://"))
+
+
+def runpod_base_url_for(endpoint_id: str | None) -> str:
+    """Resolve an endpoint id or direct Pod URL into a RunPod API base URL."""
+    if is_direct_url(endpoint_id):
+        return endpoint_id.rstrip("/")
+    return f"https://api.runpod.ai/v2/{endpoint_id or ''}"
+
+
 class Settings:
     def __init__(self):
         self.app_host = os.getenv("FORGEHUB_HOST", "0.0.0.0")
@@ -20,10 +32,10 @@ class Settings:
         self.max_image_pixels = int(os.getenv("FORGEHUB_MAX_IMAGE_PIXELS", "1024"))
         self.cors_origins = [origin.strip() for origin in os.getenv("FORGEHUB_CORS_ORIGINS", "*").split(",") if origin.strip()]
         self.log_level = os.getenv("FORGEHUB_LOG_LEVEL", "INFO").upper()
-        # Jobs always run on a RunPod serverless endpoint (/run + /status).
+        # Jobs run on a RunPod serverless endpoint or a Pod exposing the same /run + /status API.
         self.runpod_api_key = os.getenv("RUNPOD_API_KEY", "")
         self.runpod_endpoint_id = os.getenv("RUNPOD_ENDPOINT_ID", "")
-        self.runpod_base_url = f"https://api.runpod.ai/v2/{self.runpod_endpoint_id}"
+        self.runpod_base_url = runpod_base_url_for(self.runpod_endpoint_id)
         self.runpod_poll_interval = float(os.getenv("RUNPOD_POLL_INTERVAL", "5"))
         self.runpod_job_timeout = int(os.getenv("RUNPOD_JOB_TIMEOUT", "1800"))
         # Optional S3-compatible offload for large outputs (job outputs over
@@ -72,6 +84,7 @@ SETTINGS_FILE = Path(os.getenv("FORGEHUB_SETTINGS_FILE", "data/settings.json"))
 _SETTINGS_KEYS = (
     "runpod_api_key",
     "runpod_endpoint_id",
+    "chat_base_url",
     "chat_llm_url",
     "chat_llm_model",
     "chat_llm_key",
@@ -87,7 +100,7 @@ def apply_overrides(data: dict):
         value = data.get(key)
         if value:
             setattr(SETTINGS, key, value)
-    SETTINGS.runpod_base_url = f"https://api.runpod.ai/v2/{SETTINGS.runpod_endpoint_id}"
+    SETTINGS.runpod_base_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
     if SETTINGS.runpod_s3_datacenter:
         SETTINGS.runpod_s3_endpoint = f"https://s3api-{SETTINGS.runpod_s3_datacenter.lower()}.runpod.io/"
 

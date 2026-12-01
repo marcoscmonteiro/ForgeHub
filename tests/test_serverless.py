@@ -2,11 +2,12 @@ import base64
 
 import pytest
 
-from forgehub_backend.config import SETTINGS
+from forgehub_backend.config import SETTINGS, apply_overrides
 from forgehub_backend.executor import RunPodServerlessBackend, _as_b64
 from forgehub_backend.files import save_output_b64, read_output_file
-from forgehub_backend.main import _split_parameters
+from forgehub_backend.main import _resolve_endpoint_id, _split_parameters
 from forgehub_backend.models import ExecuteRequest, WorkflowMeta
+from forgehub_backend.runpod_client import RunPodClient
 
 
 class FakeRunPodClient:
@@ -77,3 +78,63 @@ def test_as_b64_passthrough_and_filename(tmp_path, monkeypatch):
     up.mkdir(parents=True)
     (up / "img.jpg").write_bytes(b"jpegbytes")
     assert _as_b64("img.jpg") == base64.b64encode(b"jpegbytes").decode()
+
+
+def test_runpod_client_accepts_pod_url_and_serverless_id():
+    pod_client = RunPodClient(endpoint_id="https://abc123-8000.proxy.runpod.net/")
+    assert pod_client.base_url == "https://abc123-8000.proxy.runpod.net"
+
+    http_client = RunPodClient(endpoint_id="http://localhost:8000/")
+    assert http_client.base_url == "http://localhost:8000"
+
+    serverless_client = RunPodClient(endpoint_id="2zehy6ujr6peku")
+    assert serverless_client.base_url == "https://api.runpod.ai/v2/2zehy6ujr6peku"
+
+
+def test_apply_overrides_sets_runpod_base_url_for_pod_and_serverless(monkeypatch):
+    monkeypatch.setattr(SETTINGS, "runpod_endpoint_id", "")
+    monkeypatch.setattr(SETTINGS, "runpod_base_url", "")
+    apply_overrides({"runpod_endpoint_id": "https://abc123-8000.proxy.runpod.net/"})
+    assert SETTINGS.runpod_base_url == "https://abc123-8000.proxy.runpod.net"
+
+    apply_overrides({"runpod_endpoint_id": "2zehy6ujr6peku"})
+    assert SETTINGS.runpod_base_url == "https://api.runpod.ai/v2/2zehy6ujr6peku"
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_id_uses_pod_url_override(monkeypatch):
+    monkeypatch.setattr(SETTINGS, "runpod_endpoint_id", "https://abc123-8000.proxy.runpod.net/")
+
+    async def fail_list(*args, **kwargs):
+        raise AssertionError("list_endpoints should not be called when Pod URL is configured")
+
+    monkeypatch.setattr("forgehub_backend.runpod_client.list_endpoints", fail_list)
+
+    meta = WorkflowMeta(id="mmh3-t2va", name="MiniMax H3", endpoint_name="MiniMax H3")
+    resolved = await _resolve_endpoint_id(meta)
+    assert resolved == "https://abc123-8000.proxy.runpod.net"
+
+    pinned = WorkflowMeta(id="pe", name="PE", endpoint_id="pinned-ep", endpoint_name="MiniMax H3")
+    assert await _resolve_endpoint_id(pinned) == "pinned-ep"
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_id_matches_pod_from_list_endpoints(monkeypatch):
+    monkeypatch.setattr(SETTINGS, "runpod_endpoint_id", "")
+
+    async def fake_list(*args, **kwargs):
+        return [
+            {
+                "id": "https://pod999-8000.proxy.runpod.net",
+                "name": "MiniMax H3 Pod",
+                "gpus": "NVIDIA RTX PRO 6000",
+                "workers": 1,
+                "createdAt": "2026-11-30T10:00:00Z",
+                "kind": "pod",
+            }
+        ]
+
+    monkeypatch.setattr("forgehub_backend.runpod_client.list_endpoints", fake_list)
+
+    meta = WorkflowMeta(id="mmh3-t2va", name="MiniMax H3", endpoint_name="MiniMax H3")
+    assert await _resolve_endpoint_id(meta) == "https://pod999-8000.proxy.runpod.net"

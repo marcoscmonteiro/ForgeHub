@@ -51,9 +51,8 @@ export default function OnboardingWizard({ client, onDone }: Props) {
         <div className="mb-4 flex items-center gap-2">
           {steps.map((_, i) => (
             <div key={i} className="flex items-center gap-2">
-              <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${
-                i < step ? "bg-accent/20 text-accent" : i === step ? "bg-accent text-white" : "bg-bg-elev text-faint"
-              }`}>{i < step ? <Check size={12} /> : i + 1}</span>
+              <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${i < step ? "bg-accent/20 text-accent" : i === step ? "bg-accent text-white" : "bg-bg-elev text-faint"
+                }`}>{i < step ? <Check size={12} /> : i + 1}</span>
               {i < steps.length - 1 && <span className="h-px w-4 bg-border" />}
             </div>
           ))}
@@ -91,9 +90,8 @@ export default function OnboardingWizard({ client, onDone }: Props) {
             <div className="grid grid-cols-3 gap-2">
               {LANGUAGES.map((l) => (
                 <button key={l.id} onClick={() => setLang(l.id)}
-                  className={`rounded-lg border px-3 py-2.5 text-[12px] transition-colors ${
-                    lang === l.id ? "border-accent bg-accent/10 text-accent" : "border-border text-muted hover:border-border-strong"
-                  }`}>
+                  className={`rounded-lg border px-3 py-2.5 text-[12px] transition-colors ${lang === l.id ? "border-accent bg-accent/10 text-accent" : "border-border text-muted hover:border-border-strong"
+                    }`}>
                   {l.label}
                 </button>
               ))}
@@ -143,7 +141,7 @@ export default function OnboardingWizard({ client, onDone }: Props) {
         {step === 3 && (
           <div className="space-y-2.5">
             <p className="text-[13px] text-muted leading-relaxed">
-              Deploy the workers you need from the RunPod Hub — then set the endpoint in Settings (or just use the Public Endpoints, no deploy needed).
+              Deploy the workers you need from the RunPod Hub — then set the Serverless Endpoint ID or a running Pod URL (<code className="text-[11px]">https://&lt;pod-id&gt;-8000.proxy.runpod.net</code>) in Settings (or just use the Public Endpoints, no deploy needed).
             </p>
             {WORKERS.map((w) => (
               <a key={w.name} href={w.url} target="_blank" rel="noreferrer"

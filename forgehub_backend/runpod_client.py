@@ -6,15 +6,40 @@ from typing import Any
 
 import aiohttp
 
-from forgehub_backend.config import SETTINGS
+from forgehub_backend.config import SETTINGS, runpod_base_url_for
 
 
 TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
 
 
+def _pod_has_port_8000(pod: dict[str, Any]) -> bool:
+    ports = pod.get("ports")
+    if isinstance(ports, str):
+        return any(p.strip().startswith("8000") for p in ports.split(","))
+    if isinstance(ports, list):
+        return any(
+            (isinstance(p, str) and p.strip().startswith("8000"))
+            or (isinstance(p, dict) and str(p.get("privatePort") or p.get("port") or "") == "8000")
+            for p in ports
+        )
+    return False
+
+
+def _pod_gpu_label(pod: dict[str, Any]) -> str:
+    machine = pod.get("machine")
+    if isinstance(machine, dict) and machine.get("gpuDisplayName"):
+        return str(machine["gpuDisplayName"])
+    gpu = pod.get("gpu")
+    if isinstance(gpu, dict) and gpu.get("displayName"):
+        return str(gpu["displayName"])
+    if isinstance(pod.get("gpuDisplayName"), str):
+        return pod["gpuDisplayName"]
+    return ""
+
+
 async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:
-    """List the account's serverless endpoints (REST v1). Lets the UI fill in
-    endpoint ids instead of asking the user to copy them from the console."""
+    """List the account's serverless endpoints and running Pods. Lets the UI
+    fill in endpoint ids or Pod URLs instead of asking the user to copy them."""
     key = api_key or SETTINGS.runpod_api_key
     if not key:
         raise RuntimeError("RunPod API key not set")
@@ -27,18 +52,51 @@ async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:
             if not resp.ok:
                 raise RuntimeError(f"RunPod {resp.status}: {body[:300]}")
             data = json.loads(body)
+
+        pods_data: Any = []
+        try:
+            async with session.get("https://rest.runpod.io/v1/pods") as pods_resp:
+                if pods_resp.ok:
+                    pods_data = json.loads(await pods_resp.text())
+        except Exception:
+            pods_data = []
+
     items = data if isinstance(data, list) else next(
         (v for v in data.values() if isinstance(v, list)), [])
-    return [
+    endpoints: list[dict[str, Any]] = [
         {
             "id": ep.get("id", ""),
             "name": ep.get("name", ""),
             "gpus": ",".join(ep.get("gpu", {}).get("pools") or []),
             "workers": (ep.get("workers") or {}).get("max"),
             "createdAt": ep.get("createdAt", ""),
+            "kind": "serverless",
         }
         for ep in items
     ]
+
+    pod_items = pods_data if isinstance(pods_data, list) else (
+        next((v for v in pods_data.values() if isinstance(v, list)), [])
+        if isinstance(pods_data, dict) else []
+    )
+    for pod in pod_items:
+        if not isinstance(pod, dict):
+            continue
+        pod_id = pod.get("id")
+        if not pod_id:
+            continue
+        desired = pod.get("desiredStatus")
+        if desired != "RUNNING" and not (desired is None and _pod_has_port_8000(pod)):
+            continue
+        endpoints.append({
+            "id": f"https://{pod_id}-8000.proxy.runpod.net",
+            "name": pod.get("name") or pod_id,
+            "gpus": _pod_gpu_label(pod),
+            "workers": pod.get("gpuCount") or 1,
+            "createdAt": pod.get("createdAt") or pod.get("lastStartedAt") or "",
+            "kind": "pod",
+        })
+    return endpoints
 
 
 class RunPodClient:
@@ -53,7 +111,7 @@ class RunPodClient:
             self.base_url = base_url.rstrip("/")
         else:
             endpoint_id = endpoint_id or SETTINGS.runpod_endpoint_id
-            self.base_url = f"https://api.runpod.ai/v2/{endpoint_id}"
+            self.base_url = runpod_base_url_for(endpoint_id)
         self._session: aiohttp.ClientSession | None = None
 
     async def _session_or_new(self) -> aiohttp.ClientSession:

@@ -100,11 +100,13 @@ export interface RunpodEndpoint {
   name: string;
   gpus: string;
   workers?: number;
+  kind?: "serverless" | "pod";
 }
 
 export interface ForgeHubSettings {
   runpod_endpoint_id: string;
   runpod_api_key_set: boolean;
+  chat_base_url?: string;
   chat_llm_url: string;
   chat_llm_model: string;
   chat_llm_key_set: boolean;

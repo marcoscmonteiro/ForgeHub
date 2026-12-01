@@ -67,7 +67,8 @@ export default function SettingsDialog({ client, open, onClose, onSaved }: Props
         setDetectMsg(t.noEndpoints);
       } else if (eps.length === 1) {
         setEndpointId(eps[0].id);
-        setDetectMsg(`Selected ${eps[0].name || eps[0].id}`);
+        const tag = eps[0].kind === "pod" ? "[Pod] " : eps[0].kind === "serverless" ? "[Serverless] " : "";
+        setDetectMsg(`Selected ${tag}${eps[0].name || eps[0].id}`);
       } else {
         setDetectMsg(`${eps.length} endpoints — pick one below`);
       }
@@ -213,7 +214,7 @@ export default function SettingsDialog({ client, open, onClose, onSaved }: Props
           <span className="flex h-5 w-5 items-center justify-center rounded-md border border-accent/40 bg-accent/15 text-accent">
             <Zap size={11} />
           </span>
-          RunPod Serverless
+          {t.runpodServerless}
         </div>
         <Label>
           {t.apiKey} {keySet && <span className="normal-case text-accent">{t.apiKeySet}</span>}
@@ -250,6 +251,7 @@ export default function SettingsDialog({ client, open, onClose, onSaved }: Props
             <option value="">{t.pickEndpoint}</option>
             {endpoints.map((ep) => (
               <option key={ep.id} value={ep.id}>
+                {ep.kind === "pod" ? "[Pod] " : ep.kind === "serverless" ? "[Serverless] " : ""}
                 {ep.name || ep.id}{ep.gpus ? ` · ${ep.gpus}` : ""} ({ep.id})
               </option>
             ))}
@@ -258,7 +260,7 @@ export default function SettingsDialog({ client, open, onClose, onSaved }: Props
         <TextInput
           value={endpointId}
           onChange={(e) => setEndpointId(e.target.value.trim())}
-          placeholder="2zehy6ujr6peku"
+          placeholder="2zehy6ujr6peku or https://<pod-id>-8000.proxy.runpod.net"
           className="mb-1 font-mono"
         />
         {detectMsg && <div className="mb-2 text-[10px] text-muted">{detectMsg}</div>}

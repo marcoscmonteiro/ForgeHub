@@ -16,7 +16,7 @@ import copy
 import urllib.parse
 from typing import Any
 
-from forgehub_backend.config import SETTINGS
+from forgehub_backend.config import SETTINGS, is_direct_url, runpod_base_url_for
 from forgehub_backend.files import read_output_meta, read_uploaded_b64, save_output_b64, save_output_url, thumb_url, write_output_meta
 from forgehub_backend.models import ExecutionStatus, OutputFile
 from forgehub_backend.runpod_client import RunPodClient
@@ -101,6 +101,7 @@ class RunPodServerlessBackend:
     queued on so /status polls hit the right one."""
 
     def __init__(self, client: RunPodClient | None = None):
+        self._custom_client = client is not None
         self.client = client or RunPodClient()
         self._clients: dict[str, RunPodClient] = {}
         self._job_endpoints: dict[str, str] = {}
@@ -109,10 +110,21 @@ class RunPodServerlessBackend:
         self._job_meta: dict[str, dict[str, Any]] = {}
 
     def _client_for(self, endpoint_id: str | None) -> RunPodClient:
-        if not endpoint_id or endpoint_id == SETTINGS.runpod_endpoint_id:
+        default_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
+        is_default = (
+            not endpoint_id
+            or endpoint_id == SETTINGS.runpod_endpoint_id
+            or (is_direct_url(endpoint_id) and endpoint_id.rstrip("/") == default_url)
+        )
+        if is_default:
+            if not self._custom_client and (
+                self.client.base_url != default_url
+                or self.client.api_key != SETTINGS.runpod_api_key
+            ):
+                self.client = RunPodClient()
             return self.client
         client = self._clients.get(endpoint_id)
-        if client is None:
+        if client is None or client.api_key != SETTINGS.runpod_api_key:
             client = self._clients[endpoint_id] = RunPodClient(endpoint_id=endpoint_id)
         return client
 
@@ -155,7 +167,7 @@ class RunPodServerlessBackend:
 
     async def _rate_for(self, endpoint_id: str | None) -> float | None:
         """Serverless $/hr for the endpoint's GPU — cached per endpoint."""
-        if not endpoint_id:
+        if not endpoint_id or is_direct_url(endpoint_id):
             return None
         if endpoint_id in self._endpoint_rates:
             return self._endpoint_rates[endpoint_id]

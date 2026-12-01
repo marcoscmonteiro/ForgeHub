@@ -213,11 +213,11 @@ export const translations: Record<Language, Translations> = {
     setLastFrame: "Set last frame as reference",
     useAsRef: "Use as reference",
 
-    runpodServerless: "RunPod Serverless",
+    runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",
     apiKeySet: "(set — empty = keep)",
     getApiKey: "Get your API key →",
-    endpointId: "Endpoint ID",
+    endpointId: "Endpoint ID or Pod URL",
     detect: "Detect from account",
     detecting: "Detecting…",
     noEndpoints: "No endpoints found on this account",
@@ -334,11 +334,11 @@ export const translations: Record<Language, Translations> = {
     setLastFrame: "Usa ultimo frame come riferimento",
     useAsRef: "Usa come riferimento",
 
-    runpodServerless: "RunPod Serverless",
+    runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",
     apiKeySet: "(impostata — vuoto = mantieni)",
     getApiKey: "Ottieni la tua API key →",
-    endpointId: "Endpoint ID",
+    endpointId: "Endpoint ID o URL del Pod",
     detect: "Rileva dall'account",
     detecting: "Rilevamento…",
     noEndpoints: "Nessun endpoint trovato su questo account",
@@ -455,11 +455,11 @@ export const translations: Record<Language, Translations> = {
     setLastFrame: "Usar último fotograma como referencia",
     useAsRef: "Usar como referencia",
 
-    runpodServerless: "RunPod Serverless",
+    runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",
     apiKeySet: "(guardada — vacío = mantener)",
     getApiKey: "Obtén tu API key →",
-    endpointId: "Endpoint ID",
+    endpointId: "Endpoint ID o URL del Pod",
     detect: "Detectar desde la cuenta",
     detecting: "Detectando…",
     noEndpoints: "No se encontraron endpoints en esta cuenta",
@@ -523,7 +523,7 @@ interface LangCtx {
   setLang: (l: Language) => void;
 }
 
-export const LangContext = createContext<LangCtx>({ lang: "en", setLang: () => {} });
+export const LangContext = createContext<LangCtx>({ lang: "en", setLang: () => { } });
 
 export const useLang = () => useContext(LangContext);
 export const useT = (): Translations => translations[useLang().lang] ?? translations.en;

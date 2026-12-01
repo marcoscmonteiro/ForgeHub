@@ -18,7 +18,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from forgehub_backend.chat_proxy import CHAT_PROXY
-from forgehub_backend.config import SETTINGS
+from forgehub_backend.config import SETTINGS, is_direct_url
 from forgehub_backend.executor import get_backend
 from forgehub_backend.files import (
     delete_output_file,
@@ -210,6 +210,7 @@ async def get_settings():
     return {
         "runpod_endpoint_id": SETTINGS.runpod_endpoint_id,
         "runpod_api_key_set": bool(SETTINGS.runpod_api_key),
+        "chat_base_url": SETTINGS.chat_base_url,
         "chat_llm_url": SETTINGS.chat_llm_url,
         "chat_llm_model": SETTINGS.chat_llm_model,
         "chat_llm_key_set": bool(SETTINGS.chat_llm_key),
@@ -233,6 +234,8 @@ async def put_settings(body: dict):
 async def _resolve_endpoint_id(meta) -> str:
     if meta.endpoint_id:
         return meta.endpoint_id
+    if is_direct_url(SETTINGS.runpod_endpoint_id):
+        return SETTINGS.runpod_endpoint_id.rstrip("/")
     if not meta.endpoint_name:
         return ""
     from forgehub_backend.runpod_client import list_endpoints
