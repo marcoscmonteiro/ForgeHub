@@ -84,6 +84,14 @@ export interface OutputFile {
   mtime?: number;
 }
 
+export interface OutputListResponse {
+  outputs: OutputFile[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
 export interface OutputMetaEntry {
   filename: string;
   subfolder: string;
@@ -255,9 +263,28 @@ export class ForgeHubClient {
     return data.values;
   }
 
-  async listOutputs(): Promise<OutputFile[]> {
-    const data = await this.request<{ outputs: OutputFile[] }>("/outputs");
-    return this.absOutputs(data.outputs);
+  async listOutputsPage(opts: {
+    limit?: number;
+    offset?: number;
+    kind?: "all" | "image" | "video" | "audio";
+  } = {}): Promise<OutputListResponse> {
+    const sp = new URLSearchParams();
+    if (opts.limit !== undefined) sp.set("limit", String(opts.limit));
+    if (opts.offset !== undefined) sp.set("offset", String(opts.offset));
+    if (opts.kind && opts.kind !== "all") sp.set("kind", opts.kind);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    const data = await this.request<OutputListResponse>(`/outputs${qs}`);
+    const outputs = this.absOutputs(data.outputs);
+    const total = typeof data.total === "number" ? data.total : outputs.length;
+    const limit = typeof data.limit === "number" ? data.limit : (opts.limit ?? 200);
+    const offset = typeof data.offset === "number" ? data.offset : (opts.offset ?? 0);
+    const has_more = typeof data.has_more === "boolean" ? data.has_more : (offset + outputs.length) < total;
+    return { outputs, total, limit, offset, has_more };
+  }
+
+  async listOutputs(limit = 200): Promise<OutputFile[]> {
+    const data = await this.listOutputsPage({ limit, offset: 0 });
+    return data.outputs;
   }
 
   async listOutputMeta(limit = 30): Promise<OutputMetaEntry[]> {

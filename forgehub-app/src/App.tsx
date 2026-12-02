@@ -5,7 +5,7 @@ import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
 import OnboardingWizard from "./components/OnboardingWizard";
-import OutputsGallery from "./components/OutputsGallery";
+import OutputsGallery, { GALLERY_PAGE_SIZES, GalleryPaginationMode } from "./components/OutputsGallery";
 import OutputLightbox from "./components/OutputLightbox";
 import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb";
 import RecipeForm from "./components/RecipeForm";
@@ -173,6 +173,49 @@ export default function App() {
   const [now, setNow] = useState(Date.now());
 
   const [outputs, setOutputs] = useState<OutputFile[]>([]);
+  const [outputsTotal, setOutputsTotal] = useState(0);
+  const [outputsRefreshToken, setOutputsRefreshToken] = useState(0);
+  const [galleryMode, setGalleryModeState] = useState<GalleryPaginationMode>(() => {
+    try {
+      return localStorage.getItem("forgehub.outputsPaginationMode") === "paged" ? "paged" : "continuous";
+    } catch {
+      return "continuous";
+    }
+  });
+  const [galleryPageSize, setGalleryPageSizeState] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem("forgehub.outputsPageSize"));
+      return (GALLERY_PAGE_SIZES as readonly number[]).includes(raw) ? raw : 100;
+    } catch {
+      return 100;
+    }
+  });
+  const setGalleryMode = useCallback((mode: GalleryPaginationMode) => {
+    setGalleryModeState(mode);
+    try {
+      localStorage.setItem("forgehub.outputsPaginationMode", mode);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const setGalleryPageSize = useCallback((size: number) => {
+    setGalleryPageSizeState(size);
+    try {
+      localStorage.setItem("forgehub.outputsPageSize", String(size));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const refreshHeroOutputs = useCallback(async () => {
+    try {
+      const res = await client.listOutputsPage({ limit: 50, offset: 0 });
+      if (!mountedRef.current) return;
+      setOutputs(res.outputs);
+      setOutputsTotal(res.total);
+    } catch {
+      /* ignore */
+    }
+  }, [client]);
   const [jobTexts, setJobTexts] = useState<Record<string, string>>({});
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const previewKeyRef = useRef<string | null>(null);
@@ -290,6 +333,8 @@ export default function App() {
             const seen = new Set(newOutputs.map((o) => `${o.subfolder}/${o.filename}`));
             return [...newOutputs, ...prev.filter((o) => !seen.has(`${o.subfolder}/${o.filename}`))];
           });
+          setOutputsTotal((n) => n + newOutputs.length);
+          setOutputsRefreshToken((n) => n + 1);
           // Only auto-follow the newest output if the user hasn't pinned another preview.
           if (previewKeyRef.current === null) {
             setPreviewKey(null);
@@ -365,12 +410,13 @@ export default function App() {
       (async () => {
         for (let i = 0; i < 6; i++) {
           try {
-            const [outs, activeRes] = await Promise.all([
-              client.listOutputs(),
+            const [outsRes, activeRes] = await Promise.all([
+              client.listOutputsPage({ limit: 50, offset: 0 }),
               client.listJobs({ status: "active", limit: 100 }),
             ]);
             if (!mountedRef.current) return;
-            setOutputs(outs);
+            setOutputs(outsRes.outputs);
+            setOutputsTotal(outsRes.total);
             prevActiveIdsRef.current = new Set(activeRes.jobs.map((j) => j.job_id));
             setActiveJobs(activeRes.jobs);
             return;
@@ -905,13 +951,13 @@ export default function App() {
                             </button>
                           );
                         })}
-                        {outputs.length > 8 && (
+                        {Math.max(outputsTotal, outputs.length) > 8 && (
                           <button
                             onClick={() => setGalleryOpen(true)}
                             title={t.library}
                             className="flex h-14 w-14 shrink-0 items-center justify-center rounded-md border border-dashed border-border text-[10px] font-semibold text-muted transition-colors hover:border-accent/60 hover:text-accent"
                           >
-                            +{outputs.length - 8}
+                            +{Math.max(outputsTotal, outputs.length) - 8}
                           </button>
                         )}
                       </div>
@@ -965,9 +1011,12 @@ export default function App() {
       />
 
       <OutputsGallery
-        outputs={outputs}
+        client={client}
         open={galleryOpen}
         onClose={() => setGalleryOpen(false)}
+        paginationMode={galleryMode}
+        pageSize={galleryPageSize}
+        refreshToken={outputsRefreshToken}
         mediaHidden={outputsHidden}
         onToggleMediaHidden={toggleOutputsHidden}
         canReference={!!(imageParam || audioParam || videoParam)}
@@ -975,7 +1024,7 @@ export default function App() {
         onUseAsInput={useAsInput}
         onDelete={(o) => client.deleteOutput(o)}
         onChanged={() => {
-          client.listOutputs().then(setOutputs).catch(() => {});
+          void refreshHeroOutputs();
           setHistoryRefreshToken((n) => n + 1);
         }}
       />
@@ -990,7 +1039,8 @@ export default function App() {
         onUseAsInput={useAsInput}
         onDelete={(o) => client.deleteOutput(o)}
         onChanged={() => {
-          client.listOutputs().then(setOutputs).catch(() => {});
+          void refreshHeroOutputs();
+          setOutputsRefreshToken((n) => n + 1);
           setHistoryRefreshToken((n) => n + 1);
         }}
       />
@@ -1014,6 +1064,10 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={setEndpointId}
+        galleryMode={galleryMode}
+        onGalleryModeChange={setGalleryMode}
+        galleryPageSize={galleryPageSize}
+        onGalleryPageSizeChange={setGalleryPageSize}
       />
     </div>
     </LangContext.Provider>

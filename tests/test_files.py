@@ -240,3 +240,63 @@ def test_cleanup_stale_temps_removes_only_temp_files(tmp_path: Path, monkeypatch
     removed = cleanup_stale_temps()
     assert removed == 2
     assert [p.name for p in out.iterdir()] == ["keep.mp4"]
+
+
+def test_list_outputs_pagination_and_kind_filter(tmp_path: Path, monkeypatch):
+    import os
+    from fastapi.testclient import TestClient
+    from forgehub_backend.main import app
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    out = tmp_path / "outputs"
+    out.mkdir()
+
+    # Create 6 files with deterministic mtimes: 1 oldest video, 4 images, 1 newest audio.
+    specs = [
+        ("old_vid.mp4", 1000),
+        ("img_1.png", 1001),
+        ("img_2.png", 1002),
+        ("img_3.png", 1003),
+        ("img_4.png", 1004),
+        ("track.mp3", 1005),
+    ]
+    for name, ts in specs:
+        p = out / name
+        p.write_bytes(b"data")
+        os.utime(p, (ts, ts))
+
+    with TestClient(app) as client:
+        # Page 1 (limit=2, offset=0)
+        r1 = client.get("/outputs?limit=2&offset=0").json()
+        assert r1["total"] == 6
+        assert r1["has_more"] is True
+        assert [o["filename"] for o in r1["outputs"]] == ["track.mp3", "img_4.png"]
+
+        # Page 2 (limit=2, offset=2)
+        r2 = client.get("/outputs?limit=2&offset=2").json()
+        assert r2["total"] == 6
+        assert r2["has_more"] is True
+        assert [o["filename"] for o in r2["outputs"]] == ["img_3.png", "img_2.png"]
+
+        # Page 3 (limit=2, offset=4)
+        r3 = client.get("/outputs?limit=2&offset=4").json()
+        assert r3["total"] == 6
+        assert r3["has_more"] is False
+        assert [o["filename"] for o in r3["outputs"]] == ["img_1.png", "old_vid.mp4"]
+
+        # Server-side kind filter finds old video even with limit=1
+        rv = client.get("/outputs?kind=video&limit=1&offset=0").json()
+        assert rv["total"] == 1
+        assert rv["has_more"] is False
+        assert [o["filename"] for o in rv["outputs"]] == ["old_vid.mp4"]
+
+        # Image filter paginates strictly over images
+        ri = client.get("/outputs?kind=image&limit=2&offset=2").json()
+        assert ri["total"] == 4
+        assert ri["has_more"] is False
+        assert [o["filename"] for o in ri["outputs"]] == ["img_2.png", "img_1.png"]
+
+        # Audio filter
+        ra = client.get("/outputs?kind=audio").json()
+        assert ra["total"] == 1
+        assert [o["filename"] for o in ra["outputs"]] == ["track.mp3"]
