@@ -17,7 +17,7 @@ from forgehub_backend.files import (
     read_output_meta,
     thumb_url,
 )
-from forgehub_backend.models import JobOutput, JobRecord
+from forgehub_backend.models import BatchRecord, JobOutput, JobRecord
 
 ACTIVE_STATUSES = ("queued", "in_progress", "downloading")
 TERMINAL_STATUSES = ("success", "error", "cancelled")
@@ -54,13 +54,55 @@ CREATE TABLE IF NOT EXISTS jobs (
     bytes_total INTEGER,
     files_done INTEGER NOT NULL DEFAULT 0,
     files_total INTEGER NOT NULL DEFAULT 0,
-    outputs_json TEXT NOT NULL DEFAULT '[]'
+    outputs_json TEXT NOT NULL DEFAULT '[]',
+    batch_id TEXT,
+    batch_index INTEGER,
+    batch_total INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_workflow_id ON jobs(workflow_id);
+
+CREATE TABLE IF NOT EXISTS batches (
+    batch_id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    workflow_name TEXT NOT NULL DEFAULT '',
+    endpoint_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    total_count INTEGER NOT NULL,
+    submitted_count INTEGER NOT NULL DEFAULT 0,
+    completed_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    cancelled_count INTEGER NOT NULL DEFAULT 0,
+    active_count INTEGER NOT NULL DEFAULT 0,
+    max_in_flight INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    finished_at REAL,
+    error TEXT,
+    request_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_batches_created_at ON batches(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status);
 """
+
+_BATCH_SCALAR_FIELDS = {
+    "workflow_id",
+    "workflow_name",
+    "endpoint_id",
+    "status",
+    "total_count",
+    "submitted_count",
+    "completed_count",
+    "failed_count",
+    "cancelled_count",
+    "active_count",
+    "max_in_flight",
+    "created_at",
+    "finished_at",
+    "error",
+}
 
 _JSON_FIELDS = {
     "parameters": "parameters_json",
@@ -90,6 +132,9 @@ _SCALAR_FIELDS = {
     "bytes_total",
     "files_done",
     "files_total",
+    "batch_id",
+    "batch_index",
+    "batch_total",
 }
 
 
@@ -181,6 +226,30 @@ def _row_to_record(row: sqlite3.Row, check_files: bool = True) -> JobRecord:
         files_done=int(row["files_done"] or 0),
         files_total=int(row["files_total"] or 0),
         outputs=outputs,
+        batch_id=row["batch_id"] if "batch_id" in row.keys() else None,
+        batch_index=row["batch_index"] if "batch_index" in row.keys() else None,
+        batch_total=row["batch_total"] if "batch_total" in row.keys() else None,
+    )
+
+
+def _row_to_batch(row: sqlite3.Row, include_request: bool = False) -> BatchRecord:
+    return BatchRecord(
+        batch_id=row["batch_id"],
+        workflow_id=row["workflow_id"],
+        workflow_name=row["workflow_name"] or row["workflow_id"],
+        endpoint_id=row["endpoint_id"] or "",
+        status=row["status"],
+        total_count=int(row["total_count"]),
+        submitted_count=int(row["submitted_count"] or 0),
+        completed_count=int(row["completed_count"] or 0),
+        failed_count=int(row["failed_count"] or 0),
+        cancelled_count=int(row["cancelled_count"] or 0),
+        active_count=int(row["active_count"] or 0),
+        max_in_flight=int(row["max_in_flight"] or 1),
+        created_at=float(row["created_at"]),
+        finished_at=row["finished_at"],
+        error=row["error"],
+        request=json.loads(row["request_json"] or "{}") if include_request else {},
     )
 
 
@@ -208,6 +277,16 @@ class JobStore:
         conn.execute("PRAGMA busy_timeout=5000")
         if path not in self._initialized_paths:
             conn.executescript(_SCHEMA_SQL)
+            # Safe migration for pre-existing jobs.db files created before batch support.
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            for col_name, col_type in (
+                ("batch_id", "TEXT"),
+                ("batch_index", "INTEGER"),
+                ("batch_total", "INTEGER"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id)")
             conn.commit()
             self._initialized_paths.add(path)
         return conn
@@ -224,12 +303,14 @@ class JobStore:
                         elapsed_ms, delay_ms, execution_ms, download_ms, cost_usd, error,
                         parameters_json, parameters_expanded_json, inputs_json, texts_json,
                         total_download_bytes, bytes_downloaded, bytes_total,
-                        files_done, files_total, outputs_json
+                        files_done, files_total, outputs_json,
+                        batch_id, batch_index, batch_total
                     ) VALUES (
                         ?, ?, ?, ?,
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
+                        ?, ?, ?,
                         ?, ?, ?,
                         ?, ?, ?
                     )
@@ -260,6 +341,9 @@ class JobStore:
                         record.files_done,
                         record.files_total,
                         _serialize_outputs(record.outputs),
+                        record.batch_id,
+                        record.batch_index,
+                        record.batch_total,
                     ),
                 )
                 conn.commit()
@@ -469,5 +553,187 @@ class JobStore:
                 )
                 conn.commit()
                 return imported
+            finally:
+                conn.close()
+
+    # --- Batch persistence ----------------------------------------------------
+
+    def create_batch(self, batch: BatchRecord) -> BatchRecord:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO batches (
+                        batch_id, workflow_id, workflow_name, endpoint_id,
+                        status, total_count, submitted_count, completed_count,
+                        failed_count, cancelled_count, active_count, max_in_flight,
+                        created_at, finished_at, error, request_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        batch.batch_id,
+                        batch.workflow_id,
+                        batch.workflow_name or batch.workflow_id,
+                        batch.endpoint_id,
+                        batch.status,
+                        batch.total_count,
+                        batch.submitted_count,
+                        batch.completed_count,
+                        batch.failed_count,
+                        batch.cancelled_count,
+                        batch.active_count,
+                        batch.max_in_flight,
+                        batch.created_at,
+                        batch.finished_at,
+                        batch.error,
+                        json.dumps(batch.request, ensure_ascii=False),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return batch
+
+    def update_batch(self, batch_id: str, **fields: Any) -> BatchRecord | None:
+        if not fields:
+            return self.get_batch(batch_id)
+        sets: list[str] = []
+        values: list[Any] = []
+        for key, val in fields.items():
+            if key == "request":
+                sets.append("request_json = ?")
+                values.append(json.dumps(val or {}, ensure_ascii=False))
+            elif key in _BATCH_SCALAR_FIELDS:
+                sets.append(f"{key} = ?")
+                values.append(val)
+        if not sets:
+            return self.get_batch(batch_id)
+        values.append(batch_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(f"UPDATE batches SET {', '.join(sets)} WHERE batch_id = ?", values)
+                conn.commit()
+                if cur.rowcount == 0:
+                    return None
+                row = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+                return _row_to_batch(row) if row else None
+            finally:
+                conn.close()
+
+    def get_batch(self, batch_id: str, include_request: bool = False) -> BatchRecord | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+                return _row_to_batch(row, include_request=include_request) if row else None
+            finally:
+                conn.close()
+
+    def sync_batch_stats(self, batch_id: str) -> dict[str, int]:
+        """Recompute batch counters directly from the jobs table for exact consistency."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT status FROM jobs WHERE batch_id = ? ORDER BY batch_index ASC, created_at ASC",
+                    (batch_id,),
+                ).fetchall()
+                active = completed = failed = cancelled = 0
+                consecutive_failures = 0
+                for r in rows:
+                    st = r["status"]
+                    if st in ACTIVE_STATUSES:
+                        active += 1
+                    elif st == "success":
+                        completed += 1
+                        consecutive_failures = 0
+                    elif st == "error":
+                        failed += 1
+                        consecutive_failures += 1
+                    elif st == "cancelled":
+                        cancelled += 1
+                conn.execute(
+                    """
+                    UPDATE batches
+                    SET active_count = ?, completed_count = ?, failed_count = ?, cancelled_count = ?
+                    WHERE batch_id = ?
+                    """,
+                    (active, completed, failed, cancelled, batch_id),
+                )
+                conn.commit()
+                return {
+                    "active": active,
+                    "completed": completed,
+                    "failed": failed,
+                    "cancelled": cancelled,
+                    "consecutive_failures": consecutive_failures,
+                }
+            finally:
+                conn.close()
+
+    def list_active_batches(self, include_request: bool = True) -> list[BatchRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM batches WHERE status = 'running' ORDER BY created_at DESC"
+                ).fetchall()
+                return [_row_to_batch(r, include_request=include_request) for r in rows]
+            finally:
+                conn.close()
+
+    def list_batches(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[BatchRecord], int]:
+        where = ""
+        params: list[Any] = []
+        if status and status != "all":
+            if status == "active":
+                where = "WHERE status = 'running'"
+            elif status == "history":
+                where = "WHERE status != 'running'"
+            else:
+                where = "WHERE status = ?"
+                params.append(status)
+        limit = max(1, min(int(limit), 200))
+        with self._lock:
+            conn = self._connect()
+            try:
+                total = int(conn.execute(f"SELECT COUNT(*) FROM batches {where}", params).fetchone()[0])
+                rows = conn.execute(
+                    f"SELECT * FROM batches {where} ORDER BY created_at DESC LIMIT ?",
+                    [*params, limit],
+                ).fetchall()
+                batch_ids = [r["batch_id"] for r in rows]
+            finally:
+                conn.close()
+        for bid in batch_ids:
+            self.sync_batch_stats(bid)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"SELECT * FROM batches {where} ORDER BY created_at DESC LIMIT ?",
+                    [*params, limit],
+                ).fetchall()
+                return [_row_to_batch(r, include_request=False) for r in rows], total
+            finally:
+                conn.close()
+
+    def list_batch_active_job_ids(self, batch_id: str) -> list[str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
+                rows = conn.execute(
+                    f"SELECT job_id FROM jobs WHERE batch_id = ? AND status IN ({placeholders})",
+                    [batch_id, *ACTIVE_STATUSES],
+                ).fetchall()
+                return [r["job_id"] for r in rows]
             finally:
                 conn.close()

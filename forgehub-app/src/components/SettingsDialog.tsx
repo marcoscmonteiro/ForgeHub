@@ -32,6 +32,8 @@ interface Props {
   onGalleryModeChange: (mode: GalleryPaginationMode) => void;
   galleryPageSize: number;
   onGalleryPageSizeChange: (size: number) => void;
+  batchConfirmThreshold: number;
+  onBatchConfirmThresholdChange: (threshold: number) => void;
 }
 
 export default function SettingsDialog({
@@ -43,6 +45,8 @@ export default function SettingsDialog({
   onGalleryModeChange,
   galleryPageSize,
   onGalleryPageSizeChange,
+  batchConfirmThreshold,
+  onBatchConfirmThresholdChange,
 }: Props) {
   const t = useT();
   const { lang, setLang } = useLang();
@@ -67,6 +71,7 @@ export default function SettingsDialog({
   const [s3SecretSet, setS3SecretSet] = useState(false);
   const [s3Bucket, setS3Bucket] = useState("");
   const [s3Datacenter, setS3Datacenter] = useState("");
+  const [batchConcurrency, setBatchConcurrency] = useState(1);
   const bridge = (window as { forgehub?: ForgehubBridge }).forgehub;
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [updChecking, setUpdChecking] = useState(false);
@@ -130,6 +135,7 @@ export default function SettingsDialog({
       setS3SecretSet(s.runpod_s3_access_secret_set);
       setS3Bucket(s.runpod_s3_bucket);
       setS3Datacenter(s.runpod_s3_datacenter);
+      setBatchConcurrency(Math.max(1, Math.min(10, Number(s.batch_concurrency ?? 1) || 1)));
       setS3AccessId("");
       setS3AccessSecret("");
       if (s.runpod_api_key_set && !s.runpod_endpoint_id) detect("");
@@ -211,6 +217,45 @@ export default function SettingsDialog({
                 <option key={n} value={n}>{n}</option>
               ))}
             </Select>
+          </div>
+        </div>
+
+        <div className="mb-5 space-y-2 rounded-lg border border-border bg-panel px-3 py-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+            {t.batchSettingsLabel}
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-muted">{t.batchConcurrencyLabel}</span>
+            <Select
+              value={String(batchConcurrency)}
+              onChange={(e) => setBatchConcurrency(Number(e.target.value))}
+              className="w-28 py-1 font-mono text-[12px]"
+            >
+              {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] text-muted">{t.batchConfirmLabel}</div>
+              <div className="text-[10px] text-faint">{t.batchConfirmHint}</div>
+            </div>
+            <TextInput
+              type="number"
+              min={0}
+              max={500}
+              value={String(batchConfirmThreshold)}
+              onChange={(e) => {
+                const raw = parseInt(e.target.value, 10);
+                if (Number.isNaN(raw)) {
+                  onBatchConfirmThresholdChange(0);
+                } else {
+                  onBatchConfirmThresholdChange(Math.max(0, Math.min(500, raw)));
+                }
+              }}
+              className="w-28 py-1 text-right font-mono text-[12px]"
+            />
           </div>
         </div>
 
@@ -463,6 +508,7 @@ export default function SettingsDialog({
                   runpod_s3_access_secret: s3AccessSecret || undefined,
                   runpod_s3_bucket: s3Bucket || undefined,
                   runpod_s3_datacenter: s3Datacenter || undefined,
+                  batch_concurrency: batchConcurrency,
                 });
                 setKeySet(s.runpod_api_key_set);
                 setLlmKeySet(s.chat_llm_key_set);

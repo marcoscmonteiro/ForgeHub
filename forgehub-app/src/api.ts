@@ -71,6 +71,8 @@ export interface ChatResult {
 export interface ExecuteResult {
   prompt_id: string;
   status: string;
+  batch_id?: string | null;
+  total_count?: number;
 }
 
 export interface OutputFile {
@@ -122,6 +124,7 @@ export interface ForgeHubSettings {
   runpod_s3_access_secret_set: boolean;
   runpod_s3_bucket: string;
   runpod_s3_datacenter: string;
+  batch_concurrency?: number;
 }
 
 export interface ExecutionStatus {
@@ -170,10 +173,36 @@ export interface JobRecord {
   files_done: number;
   files_total: number;
   outputs: JobOutput[];
+  batch_id?: string | null;
+  batch_index?: number | null;
+  batch_total?: number | null;
 }
 
 export interface JobListResponse {
   jobs: JobRecord[];
+  total: number;
+}
+
+export interface BatchRecord {
+  batch_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  endpoint_id: string;
+  status: "running" | "completed" | "cancelled" | "error" | string;
+  total_count: number;
+  submitted_count: number;
+  completed_count: number;
+  failed_count: number;
+  cancelled_count: number;
+  active_count: number;
+  max_in_flight: number;
+  created_at: number;
+  finished_at?: number | null;
+  error?: string | null;
+}
+
+export interface BatchListResponse {
+  batches: BatchRecord[];
   total: number;
 }
 
@@ -360,7 +389,8 @@ export class ForgeHubClient {
     workflowId: string,
     parameters: Record<string, unknown> = {},
     images: string[] = [],
-    video?: string
+    video?: string,
+    repeatCount = 1
   ): Promise<ExecuteResult> {
     return this.request<ExecuteResult>("/execute", {
       method: "POST",
@@ -369,7 +399,23 @@ export class ForgeHubClient {
         parameters,
         images,
         video: video ?? null,
+        repeat_count: Math.max(1, Math.min(500, Math.floor(repeatCount || 1))),
       }),
+    });
+  }
+
+  async listBatches(opts: { status?: string; limit?: number } = {}): Promise<BatchListResponse> {
+    const sp = new URLSearchParams();
+    if (opts.status) sp.set("status", opts.status);
+    if (opts.limit !== undefined) sp.set("limit", String(opts.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return this.request<BatchListResponse>(`/batches${qs}`);
+  }
+
+  async cancelBatch(batchId: string, cancelActive = false): Promise<BatchRecord> {
+    const qs = cancelActive ? "?cancel_active=true" : "";
+    return this.request<BatchRecord>(`/batches/${encodeURIComponent(batchId)}/cancel${qs}`, {
+      method: "POST",
     });
   }
 

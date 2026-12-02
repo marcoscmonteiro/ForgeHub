@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import re
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -31,6 +32,8 @@ from forgehub_backend.files import (
     thumbnail_path,
 )
 from forgehub_backend.models import (
+    BatchListResponse,
+    BatchRecord,
     ChatRequest,
     ChatResponse,
     ExecuteRequest,
@@ -65,6 +68,14 @@ async def lifespan(app: FastAPI):
             print(f"[ForgeHub] resumed {resumed} active job(s)", flush=True)
     except Exception as exc:
         print(f"[ForgeHub] failed to resume active jobs: {exc}", flush=True)
+    try:
+        resumed_batches = await backend.resume_active_batches(
+            lambda b: _make_batch_submitter(catalog, backend, b)
+        )
+        if resumed_batches:
+            print(f"[ForgeHub] resumed {resumed_batches} active batch(es)", flush=True)
+    except Exception as exc:
+        print(f"[ForgeHub] failed to resume active batches: {exc}", flush=True)
     try:
         yield
     finally:
@@ -237,6 +248,7 @@ async def get_settings():
         "runpod_s3_access_secret_set": bool(SETTINGS.runpod_s3_access_secret),
         "runpod_s3_bucket": SETTINGS.runpod_s3_bucket,
         "runpod_s3_datacenter": SETTINGS.runpod_s3_datacenter,
+        "batch_concurrency": SETTINGS.batch_concurrency,
     }
 
 
@@ -423,7 +435,7 @@ def _expand_wildcards(parameters: dict[str, Any]) -> dict[str, Any]:
 
     def _expand(value: Any) -> Any:
         if isinstance(value, str) and ("__" in value or ("{" in value and "|" in value)):
-            return WildcardLoader.process(value, seed=int(time.time() * 1000) % (2**63))
+            return WildcardLoader.process(value, seed=secrets.randbits(62))
         return value
 
     expanded = {key: _expand(value) for key, value in parameters.items()}
@@ -457,24 +469,21 @@ async def wildcard_values(key: str = ""):
     return {"values": WildcardLoader.get_wildcard_value(key) or []}
 
 
-@app.post("/execute")
-async def execute(request: ExecuteRequest) -> ExecuteResponse:
-    # Raw parameters (prompt still carrying __wildcards__) get embedded into the
-    # output files as generation metadata — the files are the prompt history.
+async def _submit_single_job(
+    backend,
+    workflow: dict[str, Any],
+    meta: WorkflowMeta,
+    request: ExecuteRequest,
+    endpoint_id: str,
+    *,
+    batch_id: str | None = None,
+    batch_index: int | None = None,
+    batch_total: int | None = None,
+) -> str:
     raw_parameters = dict(request.parameters or {})
-    request = request.model_copy(update={"parameters": _expand_wildcards(request.parameters)})
-    catalog = _get_catalog()
-    result = catalog.get_workflow(request.workflow_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Workflow not found")
-    workflow, meta = result
-    if meta.format == "ui":
-        raise HTTPException(status_code=422, detail="UI-format workflows are not supported; re-export the workflow in ComfyUI API format.")
-    if meta.requires_endpoint and not meta.endpoint_id and not meta.endpoint_name:
-        raise HTTPException(status_code=400, detail=f"Workflow '{meta.id}' requires a dedicated RunPod endpoint — set endpoint_id in its meta.json")
-    backend = app.state.backend
+    expanded_req = request.model_copy(update={"parameters": _expand_wildcards(raw_parameters)})
 
-    job_params, node_params = _split_parameters(request, meta)
+    job_params, node_params = _split_parameters(expanded_req, meta)
     for p in meta.parameters:
         if not isinstance(p, dict):
             continue
@@ -493,8 +502,8 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
     if bypass:
         job_input["bypass_nodes"] = bypass
     job_input["workflow"] = meta.remote_file or f"{meta.id}.json"
-    job_input["job_name"] = f"{meta.id}-{time.strftime('%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    endpoint_id = await _resolve_endpoint_id(meta)
+    idx_tag = f"-b{batch_index}" if batch_index is not None else ""
+    job_input["job_name"] = f"{meta.id}-{time.strftime('%m%d-%H%M%S')}{idx_tag}-{uuid.uuid4().hex[:6]}"
     if endpoint_id:
         job_input["endpoint_id"] = endpoint_id
     inputs_record: dict[str, Any] = {}
@@ -520,7 +529,7 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
         inputs_record["video"] = request.video
 
     try:
-        job_id = await backend.queue(
+        return await backend.queue(
             workflow, node_params, job_input, client_id=request.client_id,
             job_meta={
                 "workflow": meta.id,
@@ -528,12 +537,12 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
                 "parameters": raw_parameters,
                 "parameters_expanded": job_params,
                 "inputs": inputs_record,
+                "batch_id": batch_id,
+                "batch_index": batch_index,
+                "batch_total": batch_total,
             },
             public_endpoint=meta.public_endpoint,
         )
-        return ExecuteResponse(prompt_id=job_id, status="queued")
-    except HTTPException:
-        raise
     except Exception as exc:
         # Persist immediate submission errors so users can inspect and re-import them from history.
         try:
@@ -553,10 +562,111 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
                 parameters=raw_parameters,
                 parameters_expanded=job_params,
                 inputs=inputs_record,
+                batch_id=batch_id,
+                batch_index=batch_index,
+                batch_total=batch_total,
             ))
         except Exception:
             pass
-        raise HTTPException(status_code=500, detail=f"Execution failed: {exc}")
+        raise
+
+
+def _make_batch_submitter(catalog: WorkflowCatalog, backend, batch: BatchRecord):
+    result = catalog.get_workflow(batch.workflow_id)
+    if result is None:
+        return None
+    workflow, meta = result
+    req_data = dict(batch.request or {})
+    base_req = ExecuteRequest(
+        workflow_id=batch.workflow_id,
+        parameters=dict(req_data.get("parameters") or {}),
+        images=list(req_data.get("images") or []),
+        video=req_data.get("video"),
+        extra_data=dict(req_data.get("extra_data") or {}),
+        client_id=req_data.get("client_id"),
+    )
+
+    async def _submit_iter(idx: int) -> str:
+        return await _submit_single_job(
+            backend,
+            workflow,
+            meta,
+            base_req,
+            batch.endpoint_id,
+            batch_id=batch.batch_id,
+            batch_index=idx,
+            batch_total=batch.total_count,
+        )
+
+    return _submit_iter
+
+
+@app.post("/execute")
+async def execute(request: ExecuteRequest) -> ExecuteResponse:
+    catalog = _get_catalog()
+    result = catalog.get_workflow(request.workflow_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    workflow, meta = result
+    if meta.format == "ui":
+        raise HTTPException(status_code=422, detail="UI-format workflows are not supported; re-export the workflow in ComfyUI API format.")
+    if meta.requires_endpoint and not meta.endpoint_id and not meta.endpoint_name:
+        raise HTTPException(status_code=400, detail=f"Workflow '{meta.id}' requires a dedicated RunPod endpoint — set endpoint_id in its meta.json")
+    backend = app.state.backend
+    endpoint_id = await _resolve_endpoint_id(meta)
+
+    if request.repeat_count <= 1:
+        try:
+            job_id = await _submit_single_job(backend, workflow, meta, request, endpoint_id)
+            return ExecuteResponse(prompt_id=job_id, status="queued", total_count=1)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Execution failed: {exc}")
+
+    # Multi-run batch (2..500): managed autonomously in the backend with controlled concurrency.
+    batch_id = f"batch_{time.strftime('%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    max_in_flight = request.max_in_flight or SETTINGS.batch_concurrency
+    batch = BatchRecord(
+        batch_id=batch_id,
+        workflow_id=meta.id,
+        workflow_name=meta.name,
+        endpoint_id=endpoint_id or "",
+        status="running",
+        total_count=request.repeat_count,
+        submitted_count=0,
+        max_in_flight=max(1, min(10, int(max_in_flight))),
+        created_at=time.time(),
+        request={
+            "parameters": dict(request.parameters or {}),
+            "images": list(request.images or []),
+            "video": request.video,
+            "extra_data": dict(request.extra_data or {}),
+            "client_id": request.client_id,
+        },
+    )
+    submit_fn = _make_batch_submitter(catalog, backend, batch)
+    backend.start_batch(batch, submit_fn)
+    return ExecuteResponse(
+        prompt_id=batch_id,
+        status="queued",
+        batch_id=batch_id,
+        total_count=request.repeat_count,
+    )
+
+
+@app.get("/batches")
+async def list_batches(status: str | None = None, limit: int = 50) -> BatchListResponse:
+    batches, total = app.state.backend.store.list_batches(status=status, limit=limit)
+    return BatchListResponse(batches=batches, total=total)
+
+
+@app.post("/batches/{batch_id}/cancel")
+async def cancel_batch(batch_id: str, cancel_active: bool = False) -> BatchRecord:
+    rec = await app.state.backend.cancel_batch(batch_id, cancel_active=cancel_active)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return rec
 
 
 @app.get("/jobs")

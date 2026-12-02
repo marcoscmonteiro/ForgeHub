@@ -115,6 +115,15 @@ export interface Translations {
   pageOf: string;
   prevPage: string;
   nextPage: string;
+  repeatCountTitle: string;
+  batchLabel: string;
+  batchStopRemaining: string;
+  batchStopRemainingTitle: string;
+  batchSettingsLabel: string;
+  batchConcurrencyLabel: string;
+  batchConfirmLabel: string;
+  batchConfirmHint: string;
+  batchConfirmPrompt: string;
 
   // Settings
   runpodServerless: string;
@@ -272,6 +281,15 @@ export const translations: Record<Language, Translations> = {
     pageOf: "Page {0} / {1}",
     prevPage: "Prev",
     nextPage: "Next",
+    repeatCountTitle: "Number of repetitions (1–500)",
+    batchLabel: "Batch",
+    batchStopRemaining: "Stop pending",
+    batchStopRemainingTitle: "Stop queuing remaining runs (running jobs will finish unless cancelled individually)",
+    batchSettingsLabel: "Batch execution",
+    batchConcurrencyLabel: "Max concurrent jobs",
+    batchConfirmLabel: "Confirm batch from",
+    batchConfirmHint: "0 = never ask",
+    batchConfirmPrompt: "Queue {0} runs of \"{1}\"? (Pending runs can be stopped at any time.)",
 
     runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",
@@ -423,6 +441,15 @@ export const translations: Record<Language, Translations> = {
     pageOf: "Pagina {0} / {1}",
     prevPage: "Prec",
     nextPage: "Succ",
+    repeatCountTitle: "Numero di ripetizioni (1–500)",
+    batchLabel: "Lotto",
+    batchStopRemaining: "Ferma in attesa",
+    batchStopRemainingTitle: "Interrompe le esecuzioni rimanenti (i job già in corso proseguono salvo annullamento individuale)",
+    batchSettingsLabel: "Esecuzione in lotto",
+    batchConcurrencyLabel: "Job concorrenti max",
+    batchConfirmLabel: "Conferma lotto da",
+    batchConfirmHint: "0 = non chiedere",
+    batchConfirmPrompt: "Avviare {0} esecuzioni di \"{1}\"? (Le rimanenti possono essere fermate in qualsiasi momento.)",
 
     runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",
@@ -574,6 +601,15 @@ export const translations: Record<Language, Translations> = {
     pageOf: "Página {0} / {1}",
     prevPage: "Ant",
     nextPage: "Sig",
+    repeatCountTitle: "Número de repeticiones (1–500)",
+    batchLabel: "Lote",
+    batchStopRemaining: "Detener pendientes",
+    batchStopRemainingTitle: "Detiene las ejecuciones pendientes (los trabajos en curso terminarán salvo que se cancelen individualmente)",
+    batchSettingsLabel: "Ejecución por lotes",
+    batchConcurrencyLabel: "Trabajos concurrentes máx.",
+    batchConfirmLabel: "Confirmar lote desde",
+    batchConfirmHint: "0 = no preguntar",
+    batchConfirmPrompt: "¿Enviar {0} ejecuciones de \"{1}\"? (Las pendientes se pueden detener en cualquier momento.)",
 
     runpodServerless: "RunPod (Serverless / Pod)",
     apiKey: "API Key",

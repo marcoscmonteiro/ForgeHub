@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp, Download, History, Loader2, Square, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, History, Layers, Loader2, Square, X } from "lucide-react";
 import { useState } from "react";
-import type { JobRecord } from "../api";
+import type { BatchRecord, JobRecord } from "../api";
 import { useT } from "../i18n";
 
 export function formatBytes(bytes?: number | null): string {
@@ -29,25 +29,31 @@ export function formatDurationMs(ms?: number | null): string {
 
 interface Props {
   jobs: JobRecord[];
+  batches?: BatchRecord[];
   now: number;
   cancellingIds: Set<string>;
+  cancellingBatchIds?: Set<string>;
   onCancelJob: (jobId: string) => void;
+  onCancelBatch?: (batchId: string) => void;
   onCancelAll: () => void;
   onOpenHistory: () => void;
 }
 
 export default function ActiveJobsBar({
   jobs,
+  batches = [],
   now,
   cancellingIds,
+  cancellingBatchIds = new Set(),
   onCancelJob,
+  onCancelBatch,
   onCancelAll,
   onOpenHistory,
 }: Props) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(false);
 
-  if (jobs.length === 0) return null;
+  if (jobs.length === 0 && batches.length === 0) return null;
 
   const totalCost = jobs.reduce((acc, j) => acc + (j.cost_usd ?? 0), 0);
   const downloadingCount = jobs.filter((j) => j.status === "downloading").length;
@@ -73,8 +79,15 @@ export default function ActiveJobsBar({
             style={{ animation: "fh-pulse 1.6s ease-in-out infinite" }}
           />
           <span className="font-semibold text-text">
-            {jobs.length} job{jobs.length > 1 ? "s" : ""}
+            {jobs.length > 0
+              ? `${jobs.length} job${jobs.length > 1 ? "s" : ""}`
+              : `${batches.length} ${t.batchLabel.toLowerCase()}${batches.length > 1 ? "s" : ""}`}
           </span>
+          {batches.length > 0 && jobs.length > 0 && (
+            <span className="rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-accent-hover">
+              {batches.length} {t.batchLabel.toLowerCase()}
+            </span>
+          )}
           <span>— {summaryStatus}</span>
           {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
         </button>
@@ -109,7 +122,59 @@ export default function ActiveJobsBar({
       </div>
 
       {!collapsed && (
-        <div className="mt-2 max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+        <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+          {batches.map((b) => {
+            const done = b.completed_count + b.failed_count + b.cancelled_count;
+            const pending = Math.max(0, b.total_count - b.submitted_count);
+            const pct = b.total_count > 0 ? Math.min(100, Math.round((done / b.total_count) * 100)) : 0;
+            const cancelling = cancellingBatchIds.has(b.batch_id);
+            return (
+              <div
+                key={b.batch_id}
+                className="rounded-lg border border-accent/35 bg-accent/5 px-3 py-1.5"
+              >
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-accent-hover">
+                    <Layers size={9} />
+                    {t.batchLabel}
+                  </span>
+                  <span className="shrink-0 font-semibold text-text">
+                    {b.workflow_name || b.workflow_id}
+                  </span>
+                  <span className="font-mono text-[10px] tabular-nums text-muted">
+                    {done}/{b.total_count}
+                    {b.completed_count > 0 ? ` · ${b.completed_count} OK` : ""}
+                    {b.failed_count > 0 ? ` · ${b.failed_count} err` : ""}
+                    {pending > 0 ? ` · ${pending} pending` : ""}
+                    {` · max ${b.max_in_flight}`}
+                  </span>
+                  <span className="flex-1" />
+                  <span className="font-mono text-[10px] tabular-nums text-accent-hover">
+                    {pct}%
+                  </span>
+                  {onCancelBatch && (
+                    <button
+                      type="button"
+                      disabled={cancelling}
+                      onClick={() => onCancelBatch(b.batch_id)}
+                      title={t.batchStopRemainingTitle}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-40"
+                    >
+                      <Square size={9} />
+                      {cancelling ? "…" : t.batchStopRemaining}
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-accent to-magenta transition-[width] duration-300"
+                    style={{ width: `${Math.max(pct, b.submitted_count > 0 ? 4 : 0)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+
           {jobs.map((job) => {
             const startedMs = (job.started_at ?? job.created_at) * 1000;
             const elapsedMs = Math.max(0, now - startedMs);
@@ -152,6 +217,12 @@ export default function ActiveJobsBar({
                   <span className="shrink-0 font-semibold text-text">
                     {job.workflow_name || job.workflow_id}
                   </span>
+
+                  {job.batch_index != null && job.batch_total != null && (
+                    <span className="shrink-0 rounded border border-accent/35 bg-accent/10 px-1 py-0.5 font-mono text-[9px] font-semibold text-accent-hover">
+                      #{job.batch_index}/{job.batch_total}
+                    </span>
+                  )}
 
                   {promptSnippet && (
                     <span className="min-w-0 flex-1 truncate text-[10px] text-faint" title={promptSnippet}>

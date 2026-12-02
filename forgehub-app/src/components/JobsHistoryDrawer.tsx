@@ -326,6 +326,11 @@ export default function JobsHistoryDrawer({
                     <span className="text-[12px] font-semibold text-text">
                       {job.workflow_name || job.workflow_id}
                     </span>
+                    {job.batch_index != null && job.batch_total != null && (
+                      <span className="rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-accent-hover">
+                        #{job.batch_index}/{job.batch_total}
+                      </span>
+                    )}
                     <span className="font-mono text-[10px] text-faint">
                       {formatDate(job.created_at)}
                     </span>

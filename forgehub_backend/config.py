@@ -40,6 +40,7 @@ class Settings:
         self.runpod_job_timeout = int(os.getenv("RUNPOD_JOB_TIMEOUT", "1800"))
         self.max_concurrent_downloads = max(1, int(os.getenv("FORGEHUB_MAX_CONCURRENT_DOWNLOADS", "3")))
         self.max_outputs_limit = max(50, int(os.getenv("FORGEHUB_MAX_OUTPUTS_LIMIT", "500")))
+        self.batch_concurrency = max(1, min(10, int(os.getenv("FORGEHUB_BATCH_CONCURRENCY", "1"))))
         # Optional S3-compatible offload for large outputs (job outputs over
         # ~10MB come back as presigned URLs instead of base64 — RunPod drops
         # results over ~20MB). Points at the endpoint's network volume S3 API.
@@ -94,13 +95,21 @@ _SETTINGS_KEYS = (
     "runpod_s3_access_secret",
     "runpod_s3_bucket",
     "runpod_s3_datacenter",
+    "batch_concurrency",
 )
 
 
 def apply_overrides(data: dict):
     for key in _SETTINGS_KEYS:
         value = data.get(key)
-        if value:
+        if value is None or value == "":
+            continue
+        if key == "batch_concurrency":
+            try:
+                setattr(SETTINGS, key, max(1, min(10, int(value))))
+            except (TypeError, ValueError):
+                pass
+        else:
             setattr(SETTINGS, key, value)
     SETTINGS.runpod_base_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
     if SETTINGS.runpod_s3_datacenter:

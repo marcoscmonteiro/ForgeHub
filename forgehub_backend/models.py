@@ -72,11 +72,15 @@ class ExecuteRequest(BaseModel):
     video: str | None = None
     extra_data: dict[str, Any] = Field(default_factory=dict)
     client_id: str | None = None
+    repeat_count: int = Field(default=1, ge=1, le=500)
+    max_in_flight: int | None = Field(default=None, ge=1, le=10)
 
 
 class ExecuteResponse(BaseModel):
     prompt_id: str
     status: str
+    batch_id: str | None = None
+    total_count: int = 1
 
 
 class OutputFile(BaseModel):
@@ -144,8 +148,35 @@ class JobRecord(BaseModel):
     files_done: int = 0
     files_total: int = 0
     outputs: list[JobOutput] = Field(default_factory=list)
+    batch_id: str | None = None
+    batch_index: int | None = None
+    batch_total: int | None = None
 
 
 class JobListResponse(BaseModel):
     jobs: list[JobRecord] = Field(default_factory=list)
+    total: int = 0
+
+
+class BatchRecord(BaseModel):
+    batch_id: str
+    workflow_id: str
+    workflow_name: str = ""
+    endpoint_id: str = ""
+    status: str  # running | completed | cancelled | error
+    total_count: int
+    submitted_count: int = 0
+    completed_count: int = 0
+    failed_count: int = 0
+    cancelled_count: int = 0
+    active_count: int = 0
+    max_in_flight: int = 1
+    created_at: float
+    finished_at: float | None = None
+    error: str | None = None
+    request: dict[str, Any] = Field(default_factory=dict)
+
+
+class BatchListResponse(BaseModel):
+    batches: list[BatchRecord] = Field(default_factory=list)
     total: int = 0

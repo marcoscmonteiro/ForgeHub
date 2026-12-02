@@ -1,6 +1,6 @@
 import { Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
+import { BatchRecord, ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
@@ -165,7 +165,29 @@ export default function App() {
   const appliedWfIdRef = useRef<string>("");
 
   const [activeJobs, setActiveJobs] = useState<JobRecord[]>([]);
+  const [activeBatches, setActiveBatches] = useState<BatchRecord[]>([]);
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
+  const [cancellingBatchIds, setCancellingBatchIds] = useState<Set<string>>(new Set());
+  const [repeatCount, setRepeatCount] = useState(1);
+  const [batchConfirmThreshold, setBatchConfirmThresholdState] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem("forgehub.batchConfirmThreshold");
+      if (raw === null) return 20;
+      const n = parseInt(raw, 10);
+      return Number.isNaN(n) ? 20 : Math.max(0, Math.min(500, n));
+    } catch {
+      return 20;
+    }
+  });
+  const setBatchConfirmThreshold = useCallback((threshold: number) => {
+    const clamped = Math.max(0, Math.min(500, Math.floor(threshold || 0)));
+    setBatchConfirmThresholdState(clamped);
+    try {
+      localStorage.setItem("forgehub.batchConfirmThreshold", String(clamped));
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const pollTimerRef = useRef<number | null>(null);
   const pollInFlightRef = useRef(false);
@@ -288,23 +310,28 @@ export default function App() {
     }
   }, []);
 
-  const syncActiveJobs = useCallback(async (): Promise<JobRecord[]> => {
-    if (pollInFlightRef.current) return [];
+  const syncActiveJobs = useCallback(async (): Promise<{ jobs: JobRecord[]; batches: BatchRecord[] }> => {
+    if (pollInFlightRef.current) return { jobs: [], batches: [] };
     pollInFlightRef.current = true;
     try {
-      const res = await client.listJobs({ status: "active", limit: 100 });
-      if (!mountedRef.current) return [];
+      const [res, batchRes] = await Promise.all([
+        client.listJobs({ status: "active", limit: 100 }),
+        client.listBatches({ status: "active", limit: 50 }).catch(() => ({ batches: [], total: 0 })),
+      ]);
+      if (!mountedRef.current) return { jobs: [], batches: [] };
       const current = res.jobs;
+      const currentBatches = batchRes.batches;
       const currentIds = new Set(current.map((j) => j.job_id));
       const finishedIds = [...prevActiveIdsRef.current].filter((id) => !currentIds.has(id));
       prevActiveIdsRef.current = currentIds;
       setActiveJobs(current);
+      setActiveBatches(currentBatches);
 
       if (finishedIds.length > 0) {
         const details = await Promise.all(
           finishedIds.map((id) => client.getJob(id).catch(() => null))
         );
-        if (!mountedRef.current) return current;
+        if (!mountedRef.current) return { jobs: current, batches: currentBatches };
 
         let anySucceeded = false;
         const newOutputs: OutputFile[] = [];
@@ -345,16 +372,16 @@ export default function App() {
         setHistoryRefreshToken((n) => n + 1);
       }
 
-      return current;
+      return { jobs: current, batches: currentBatches };
     } catch {
-      return [];
+      return { jobs: [], batches: [] };
     } finally {
       pollInFlightRef.current = false;
     }
   }, [client, playDone]);
 
   // Chained setTimeout poller — never overlaps requests even under slow networks or heavy downloads.
-  const jobsActive = activeJobs.length > 0;
+  const jobsActive = activeJobs.length > 0 || activeBatches.length > 0;
   useEffect(() => {
     if (!jobsActive) {
       if (pollTimerRef.current !== null) {
@@ -367,8 +394,8 @@ export default function App() {
     const schedule = () => {
       pollTimerRef.current = window.setTimeout(async () => {
         if (cancelled) return;
-        const stillActive = await syncActiveJobs();
-        if (!cancelled && stillActive.length > 0) {
+        const { jobs: stillJobs, batches: stillBatches } = await syncActiveJobs();
+        if (!cancelled && (stillJobs.length > 0 || stillBatches.length > 0)) {
           schedule();
         }
       }, 2500);
@@ -410,15 +437,17 @@ export default function App() {
       (async () => {
         for (let i = 0; i < 6; i++) {
           try {
-            const [outsRes, activeRes] = await Promise.all([
+            const [outsRes, activeRes, batchRes] = await Promise.all([
               client.listOutputsPage({ limit: 50, offset: 0 }),
               client.listJobs({ status: "active", limit: 100 }),
+              client.listBatches({ status: "active", limit: 50 }).catch(() => ({ batches: [], total: 0 })),
             ]);
             if (!mountedRef.current) return;
             setOutputs(outsRes.outputs);
             setOutputsTotal(outsRes.total);
             prevActiveIdsRef.current = new Set(activeRes.jobs.map((j) => j.job_id));
             setActiveJobs(activeRes.jobs);
+            setActiveBatches(batchRes.batches);
             return;
           } catch {
             await new Promise((r) => window.setTimeout(r, 1000));
@@ -469,6 +498,7 @@ export default function App() {
 
     if (appliedWfIdRef.current === selectedId) return;
     appliedWfIdRef.current = selectedId;
+    setRepeatCount(1);
 
     const restored = restoreWorkflowDraft(workflow, draftsRef.current[selectedId]);
     setValues(restored.values);
@@ -603,6 +633,23 @@ export default function App() {
     await Promise.all(ids.map((id) => cancelJob(id)));
   }, [activeJobs, cancelJob]);
 
+  const cancelBatch = useCallback(async (batchId: string) => {
+    setCancellingBatchIds((prev) => new Set(prev).add(batchId));
+    try {
+      await client.cancelBatch(batchId, false);
+      setActiveBatches((prev) => prev.filter((b) => b.batch_id !== batchId));
+      setHistoryRefreshToken((n) => n + 1);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCancellingBatchIds((prev) => {
+        const next = new Set(prev);
+        next.delete(batchId);
+        return next;
+      });
+    }
+  }, [client]);
+
   const importJobToForm = useCallback(async (job: JobRecord) => {
     const targetWf = workflows.find((w) => w.id === job.workflow_id);
     if (!targetWf) {
@@ -712,6 +759,13 @@ export default function App() {
 
   const execute = async () => {
     if (!workflow) return;
+    const count = Math.max(1, Math.min(500, Math.floor(repeatCount || 1)));
+    if (count !== repeatCount) setRepeatCount(count);
+    if (batchConfirmThreshold > 0 && count >= batchConfirmThreshold) {
+      if (!window.confirm(format(t.batchConfirmPrompt, count, workflow.name || workflow.id))) {
+        return;
+      }
+    }
     setError("");
     setJobTexts({});
     writeDraft(workflow.id, { values, imageSlots, jobTexts: {} });
@@ -733,7 +787,7 @@ export default function App() {
       if (preset && PRESETS_NEEDING_IMG2.has(preset) && images.length < 2) {
         throw new Error(`Il preset "${preset}" richiede 2 immagini (carica anche image2).`);
       }
-      await client.executeWorkflow(workflow.id, params, images, video);
+      await client.executeWorkflow(workflow.id, params, images, video, count);
       await syncActiveJobs();
       setHistoryRefreshToken((n) => n + 1);
     } catch (e) {
@@ -813,6 +867,28 @@ export default function App() {
               <RotateCcw size={13} />
               {t.resetDefaults}
             </button>
+            <label
+              title={t.repeatCountTitle}
+              className="flex items-center gap-1 rounded-lg border border-border bg-panel px-2 py-1.5 text-[12px] text-muted focus-within:border-accent"
+            >
+              <span className="select-none font-mono text-[11px] text-faint">×</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={repeatCount}
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  if (Number.isNaN(raw)) {
+                    setRepeatCount(1);
+                  } else {
+                    setRepeatCount(Math.max(1, Math.min(500, raw)));
+                  }
+                }}
+                aria-label={t.repeatCountTitle}
+                className="w-12 bg-transparent text-right font-mono text-[12px] font-semibold tabular-nums text-text outline-none"
+              />
+            </label>
             <button
               onClick={execute}
               disabled={!workflow}
@@ -851,12 +927,15 @@ export default function App() {
           </div>
         )}
 
-        {/* Active jobs — individual rows with phase, progress & per-job cancellation */}
+        {/* Active jobs & batches — individual rows with phase, progress & per-job cancellation */}
         <ActiveJobsBar
           jobs={activeJobs}
+          batches={activeBatches}
           now={now}
           cancellingIds={cancellingIds}
+          cancellingBatchIds={cancellingBatchIds}
           onCancelJob={(id) => void cancelJob(id)}
+          onCancelBatch={(id) => void cancelBatch(id)}
           onCancelAll={() => void cancelAllJobs()}
           onOpenHistory={() => setHistoryOpen(true)}
         />
@@ -1068,6 +1147,8 @@ export default function App() {
         onGalleryModeChange={setGalleryMode}
         galleryPageSize={galleryPageSize}
         onGalleryPageSizeChange={setGalleryPageSize}
+        batchConfirmThreshold={batchConfirmThreshold}
+        onBatchConfirmThresholdChange={setBatchConfirmThreshold}
       />
     </div>
     </LangContext.Provider>

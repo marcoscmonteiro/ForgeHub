@@ -17,6 +17,7 @@ import copy
 import threading
 import time
 import urllib.parse
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from forgehub_backend.config import SETTINGS, is_direct_url, runpod_base_url_for
@@ -30,7 +31,7 @@ from forgehub_backend.files import (
     thumb_url,
 )
 from forgehub_backend.job_store import TERMINAL_STATUSES, JobStore, media_type_for
-from forgehub_backend.models import ExecutionStatus, JobOutput, JobRecord, OutputFile
+from forgehub_backend.models import BatchRecord, ExecutionStatus, JobOutput, JobRecord, OutputFile
 from forgehub_backend.runpod_client import RunPodClient
 
 
@@ -165,6 +166,11 @@ class RunPodServerlessBackend:
         self._finalize_tasks: dict[str, asyncio.Task[ExecutionStatus]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._cancelled_jobs: set[str] = set()
+        self._job_batches: dict[str, str] = {}
+        self._batch_tasks: dict[str, asyncio.Task[None]] = {}
+        self._batch_events: dict[str, asyncio.Event] = {}
+        self._cancelled_batches: set[str] = set()
+        self._batch_circuit_breaker = 5
         self._download_sem: asyncio.Semaphore | None = None
         self._download_sem_loop: asyncio.AbstractEventLoop | None = None
 
@@ -210,9 +216,10 @@ class RunPodServerlessBackend:
                     pass
 
     async def close(self) -> None:
-        """Stop background monitoring tasks (preserving active DB state for resume) and close HTTP clients."""
-        tasks = list(self._tasks.values())
+        """Stop background monitoring/batch tasks (preserving active DB state for resume) and close HTTP clients."""
+        tasks = list(self._tasks.values()) + list(self._batch_tasks.values())
         self._tasks.clear()
+        self._batch_tasks.clear()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -228,12 +235,26 @@ class RunPodServerlessBackend:
                 except Exception:
                     pass
 
+    def _notify_batch(self, batch_id: str | None) -> None:
+        if not batch_id:
+            return
+        try:
+            self.store.sync_batch_stats(batch_id)
+        except Exception:
+            pass
+        ev = self._batch_events.get(batch_id)
+        if ev is not None:
+            ev.set()
+
     def _cleanup_job_runtime(self, job_id: str) -> None:
         self._job_endpoints.pop(job_id, None)
         self._job_gpu_rate.pop(job_id, None)
         self._job_meta.pop(job_id, None)
         self._cancel_events.pop(job_id, None)
         self._tasks.pop(job_id, None)
+        batch_id = self._job_batches.pop(job_id, None)
+        if batch_id:
+            self._notify_batch(batch_id)
 
     def _start_monitor(self, job_id: str, initial_delay: float | None = None) -> None:
         if not self._auto_monitor:
@@ -254,6 +275,8 @@ class RunPodServerlessBackend:
         active = self.store.list_active_jobs()
         for job in active:
             self._job_endpoints[job.job_id] = job.endpoint_id
+            if job.batch_id:
+                self._job_batches[job.job_id] = job.batch_id
             self._job_meta[job.job_id] = {
                 "workflow": job.workflow_id,
                 "workflow_name": job.workflow_name,
@@ -317,6 +340,11 @@ class RunPodServerlessBackend:
         now = time.time()
         wf_id = str(meta_dict.get("workflow") or payload.get("workflow") or "")
         wf_name = str(meta_dict.get("workflow_name") or wf_id)
+        batch_id = meta_dict.get("batch_id")
+        batch_index = meta_dict.get("batch_index")
+        batch_total = meta_dict.get("batch_total")
+        if batch_id:
+            self._job_batches[job_id] = str(batch_id)
         try:
             self.store.create_job(JobRecord(
                 job_id=job_id,
@@ -330,6 +358,9 @@ class RunPodServerlessBackend:
                 parameters=dict(meta_dict.get("parameters") or {}),
                 parameters_expanded=dict(meta_dict.get("parameters_expanded") or {}),
                 inputs=dict(meta_dict.get("inputs") or {}),
+                batch_id=str(batch_id) if batch_id else None,
+                batch_index=int(batch_index) if batch_index is not None else None,
+                batch_total=int(batch_total) if batch_total is not None else None,
             ))
         except Exception as exc:
             print(f"[executor] failed to persist queued job {job_id}: {exc}", flush=True)
@@ -768,6 +799,145 @@ class RunPodServerlessBackend:
             finished_at=time.time(),
         )
         self._cleanup_job_runtime(job_id)
+
+    # --- Batch execution manager ---------------------------------------------
+
+    def start_batch(
+        self,
+        batch: BatchRecord,
+        submit_iteration: Callable[[int], Awaitable[str | None]],
+    ) -> BatchRecord:
+        """Persist a batch and start its controlled-concurrency background runner."""
+        self.store.create_batch(batch)
+        self._cancelled_batches.discard(batch.batch_id)
+        self._batch_events[batch.batch_id] = asyncio.Event()
+        self._batch_tasks[batch.batch_id] = asyncio.create_task(
+            self._run_batch(batch.batch_id, submit_iteration)
+        )
+        return batch
+
+    async def resume_active_batches(
+        self,
+        make_submit_fn: Callable[[BatchRecord], Callable[[int], Awaitable[str | None]] | None],
+    ) -> int:
+        """Resume any running batches persisted before a backend restart."""
+        active = self.store.list_active_batches(include_request=True)
+        resumed = 0
+        for batch in active:
+            submit_fn = make_submit_fn(batch)
+            if submit_fn is None:
+                self.store.update_batch(
+                    batch.batch_id,
+                    status="error",
+                    finished_at=time.time(),
+                    error=f"Workflow '{batch.workflow_id}' not found on restart",
+                )
+                continue
+            self._cancelled_batches.discard(batch.batch_id)
+            self._batch_events[batch.batch_id] = asyncio.Event()
+            self._batch_tasks[batch.batch_id] = asyncio.create_task(
+                self._run_batch(batch.batch_id, submit_fn)
+            )
+            resumed += 1
+        return resumed
+
+    async def _run_batch(
+        self,
+        batch_id: str,
+        submit_iteration: Callable[[int], Awaitable[str | None]],
+    ) -> None:
+        ev = self._batch_events.setdefault(batch_id, asyncio.Event())
+        try:
+            while True:
+                if batch_id in self._cancelled_batches:
+                    return
+                batch = self.store.get_batch(batch_id)
+                if batch is None or batch.status != "running":
+                    return
+
+                stats = self.store.sync_batch_stats(batch_id)
+                if stats["consecutive_failures"] >= self._batch_circuit_breaker:
+                    self.store.update_batch(
+                        batch_id,
+                        status="error",
+                        finished_at=time.time(),
+                        error=f"Batch stopped after {stats['consecutive_failures']} consecutive job failures",
+                    )
+                    return
+
+                if batch.submitted_count >= batch.total_count:
+                    if stats["active"] == 0:
+                        self.store.update_batch(
+                            batch_id,
+                            status="completed",
+                            finished_at=time.time(),
+                        )
+                        return
+                    ev.clear()
+                    try:
+                        await asyncio.wait_for(ev.wait(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+
+                if stats["active"] < max(1, batch.max_in_flight):
+                    next_index = batch.submitted_count + 1
+                    try:
+                        await submit_iteration(next_index)
+                    except Exception as exc:
+                        print(f"[executor] batch {batch_id} iteration {next_index} submit failed: {exc}", flush=True)
+                    self.store.update_batch(batch_id, submitted_count=next_index)
+                    self.store.sync_batch_stats(batch_id)
+                    # Yield once so newly queued jobs register and cancel signals can be observed.
+                    await asyncio.sleep(0)
+                    continue
+
+                ev.clear()
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            return
+        finally:
+            cur = asyncio.current_task()
+            if self._batch_tasks.get(batch_id) is cur:
+                self._batch_tasks.pop(batch_id, None)
+            self._batch_events.pop(batch_id, None)
+
+    async def cancel_batch(self, batch_id: str, cancel_active: bool = False) -> BatchRecord | None:
+        """Stop submitting remaining iterations of a batch.
+
+        By default (cancel_active=False), jobs already running continue to finish
+        and can still be cancelled individually via cancel(job_id)."""
+        rec = self.store.get_batch(batch_id)
+        if rec is None:
+            return None
+        self._cancelled_batches.add(batch_id)
+        ev = self._batch_events.get(batch_id)
+        if ev is not None:
+            ev.set()
+        task = self._batch_tasks.pop(batch_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        self.store.update_batch(
+            batch_id,
+            status="cancelled",
+            finished_at=time.time(),
+        )
+
+        if cancel_active:
+            active_ids = self.store.list_batch_active_job_ids(batch_id)
+            for jid in active_ids:
+                try:
+                    await self.cancel(jid)
+                except Exception:
+                    pass
+
+        self.store.sync_batch_stats(batch_id)
+        return self.store.get_batch(batch_id)
 
 
 def get_backend():
