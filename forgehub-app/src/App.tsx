@@ -1,4 +1,4 @@
-import { Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BatchRecord, ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
@@ -168,7 +168,17 @@ export default function App() {
   const [activeBatches, setActiveBatches] = useState<BatchRecord[]>([]);
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set());
   const [cancellingBatchIds, setCancellingBatchIds] = useState<Set<string>>(new Set());
-  const [repeatCount, setRepeatCount] = useState(1);
+  const [repeatInput, setRepeatInput] = useState("1");
+  const repeatInputRef = useRef<HTMLInputElement | null>(null);
+  const parseRepeatCount = (raw: string): number => {
+    const n = parseInt(raw, 10);
+    if (Number.isNaN(n) || n < 1) return 1;
+    return Math.min(500, n);
+  };
+  const stepRepeatCount = (delta: number) => {
+    const next = Math.max(1, Math.min(500, parseRepeatCount(repeatInput) + delta));
+    setRepeatInput(String(next));
+  };
   const [batchConfirmThreshold, setBatchConfirmThresholdState] = useState<number>(() => {
     try {
       const raw = localStorage.getItem("forgehub.batchConfirmThreshold");
@@ -498,7 +508,7 @@ export default function App() {
 
     if (appliedWfIdRef.current === selectedId) return;
     appliedWfIdRef.current = selectedId;
-    setRepeatCount(1);
+    setRepeatInput("1");
 
     const restored = restoreWorkflowDraft(workflow, draftsRef.current[selectedId]);
     setValues(restored.values);
@@ -759,8 +769,8 @@ export default function App() {
 
   const execute = async () => {
     if (!workflow) return;
-    const count = Math.max(1, Math.min(500, Math.floor(repeatCount || 1)));
-    if (count !== repeatCount) setRepeatCount(count);
+    const count = parseRepeatCount(repeatInput);
+    if (String(count) !== repeatInput) setRepeatInput(String(count));
     if (batchConfirmThreshold > 0 && count >= batchConfirmThreshold) {
       if (!window.confirm(format(t.batchConfirmPrompt, count, workflow.name || workflow.id))) {
         return;
@@ -867,28 +877,76 @@ export default function App() {
               <RotateCcw size={13} />
               {t.resetDefaults}
             </button>
-            <label
+            <div
               title={t.repeatCountTitle}
-              className="flex items-center gap-1 rounded-lg border border-border bg-panel px-2 py-1.5 text-[12px] text-muted focus-within:border-accent"
+              className="flex items-stretch overflow-hidden rounded-lg border border-border bg-panel text-[12px] text-muted focus-within:border-accent"
             >
-              <span className="select-none font-mono text-[11px] text-faint">×</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setRepeatInput("");
+                  repeatInputRef.current?.focus();
+                }}
+                title={`${t.cancel} / 1`}
+                aria-label={`${t.cancel} / 1`}
+                className="flex items-center justify-center px-1.5 text-faint transition-colors hover:bg-panel-hover hover:text-text"
+              >
+                <X size={11} />
+              </button>
               <input
-                type="number"
-                min={1}
-                max={500}
-                value={repeatCount}
+                ref={repeatInputRef}
+                type="text"
+                inputMode="numeric"
+                value={repeatInput}
+                placeholder="1"
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => {
-                  const raw = parseInt(e.target.value, 10);
-                  if (Number.isNaN(raw)) {
-                    setRepeatCount(1);
-                  } else {
-                    setRepeatCount(Math.max(1, Math.min(500, raw)));
+                  const digits = e.target.value.replace(/\D/g, "").slice(0, 3);
+                  if (digits === "") {
+                    setRepeatInput("");
+                    return;
+                  }
+                  const n = parseInt(digits, 10);
+                  setRepeatInput(n > 500 ? "500" : digits);
+                }}
+                onBlur={() => setRepeatInput(String(parseRepeatCount(repeatInput)))}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    stepRepeatCount(1);
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    stepRepeatCount(-1);
+                  } else if (e.key === "Enter") {
+                    setRepeatInput(String(parseRepeatCount(repeatInput)));
                   }
                 }}
                 aria-label={t.repeatCountTitle}
-                className="w-12 bg-transparent text-right font-mono text-[12px] font-semibold tabular-nums text-text outline-none"
+                className="w-10 bg-transparent py-1.5 pr-1 text-right font-mono text-[12px] font-semibold tabular-nums text-text placeholder:text-faint outline-none"
               />
-            </label>
+              <div className="flex flex-col border-l border-border bg-bg-elev/80">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={parseRepeatCount(repeatInput) >= 500}
+                  onClick={() => stepRepeatCount(1)}
+                  aria-label="Increase repetitions"
+                  className="flex flex-1 items-center justify-center px-1.5 text-muted transition-colors hover:bg-panel-hover hover:text-text disabled:opacity-30"
+                >
+                  <ChevronUp size={11} />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={parseRepeatCount(repeatInput) <= 1}
+                  onClick={() => stepRepeatCount(-1)}
+                  aria-label="Decrease repetitions"
+                  className="flex flex-1 items-center justify-center border-t border-border/70 px-1.5 text-muted transition-colors hover:bg-panel-hover hover:text-text disabled:opacity-30"
+                >
+                  <ChevronDown size={11} />
+                </button>
+              </div>
+            </div>
             <button
               onClick={execute}
               disabled={!workflow}
