@@ -16,8 +16,8 @@ import urllib.request
 
 from forgehub_backend.config import SETTINGS
 
-_TREE_URL = "https://api.github.com/repos/huchukato/ForgeHub/git/trees/main?recursive=1"
-_RAW_URL = "https://raw.githubusercontent.com/huchukato/ForgeHub/main/{path}"
+_TREE_URL = "https://api.github.com/repos/marcoscmonteiro/ForgeHub/git/trees/main?recursive=1"
+_RAW_URL = "https://raw.githubusercontent.com/marcoscmonteiro/ForgeHub/main/{path}"
 
 
 def forgehub_workflow_list() -> list[str]:
