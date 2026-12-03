@@ -184,6 +184,7 @@ export default function RecipeForm({
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<JobRecord[] | null>(null);
+  const [dragKey, setDragKey] = useState<string | null>(null);
 
   const toggleHistory = async () => {
     const next = !historyOpen;
@@ -226,13 +227,46 @@ export default function RecipeForm({
     }
   };
 
+  const uploadMedia = async (param: WorkflowParam, file: File) => {
+    try {
+      const res = await client.uploadImage(file);
+      setValue(param.key, res.filename);
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const dropProps = (key: string, accept: (f: File) => boolean, onFiles: (files: File[]) => void) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (e.dataTransfer.types.includes("Files")) {
+        e.preventDefault();
+        setDragKey(key);
+      }
+    },
+    onDragLeave: () => setDragKey((k) => (k === key ? null : k)),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragKey(null);
+      const files = [...e.dataTransfer.files].filter(accept);
+      if (files.length) onFiles(files);
+    },
+  });
+  const dropActive = (key: string) => dragKey === key;
+  const dropRing = (key: string) =>
+    dropActive(key) ? "ring-2 ring-accent/60 bg-accent/5" : "";
+
   const renderField = (p: WorkflowParam) => {
     const v = values[p.key];
     if (p.type === "images") {
       const files = imageSlots[p.key] ?? [];
       const max = p.max ?? 1;
       return (
-        <div className="flex flex-wrap gap-2">
+        <div
+          className={`flex flex-wrap gap-2 rounded-lg p-1 transition-all duration-150 ${dropRing(p.key)}`}
+          {...dropProps(p.key, (f) => f.type.startsWith("image/"), (dropped) => {
+            for (const f of dropped) upload(p, f);
+          })}
+        >
           {files.map((f, i) => (
             <div key={i} className="group relative">
               <img
@@ -316,7 +350,12 @@ export default function RecipeForm({
         ? (fname.startsWith("http") ? fname : client.abs(`/outputs/${fname}?type=input`))
         : "";
       return (
-        <div className="flex items-center gap-2">
+        <div
+          className={`flex items-center gap-2 rounded-lg p-1 transition-all duration-150 ${dropRing(p.key)}`}
+          {...dropProps(p.key, (f) => f.type.startsWith("video/"), (dropped) => {
+            if (dropped[0]) uploadMedia(p, dropped[0]);
+          })}
+        >
           {videoSrc && (
             <video
               src={videoSrc}
@@ -339,13 +378,7 @@ export default function RecipeForm({
             onChange={async (e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (!f) return;
-              try {
-                const res = await client.uploadImage(f);
-                setValue(p.key, res.filename);
-              } catch (err) {
-                onError(String(err));
-              }
+              if (f) uploadMedia(p, f);
             }}
           />
           <button
@@ -360,7 +393,12 @@ export default function RecipeForm({
     if (p.type === "audio") {
       const fname = String(v ?? "");
       return (
-        <div className="flex items-center gap-2">
+        <div
+          className={`flex items-center gap-2 rounded-lg p-1 transition-all duration-150 ${dropRing(p.key)}`}
+          {...dropProps(p.key, (f) => f.type.startsWith("audio/"), (dropped) => {
+            if (dropped[0]) uploadMedia(p, dropped[0]);
+          })}
+        >
           <TextInput
             value={fname}
             onChange={(e) => setValue(p.key, e.target.value)}
@@ -374,13 +412,7 @@ export default function RecipeForm({
             onChange={async (e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (!f) return;
-              try {
-                const res = await client.uploadImage(f);
-                setValue(p.key, res.filename);
-              } catch (err) {
-                onError(String(err));
-              }
+              if (f) uploadMedia(p, f);
             }}
           />
           <button
