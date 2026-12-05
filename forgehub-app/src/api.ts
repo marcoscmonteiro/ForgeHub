@@ -38,6 +38,7 @@ export interface ForgehubBridge {
   platform?: string;
   checkForUpdates?: () => Promise<UpdateInfo>;
   openExternal?: (url: string) => void;
+  selectDirectory?: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
 }
 
 export interface ChatChoice {
@@ -113,6 +114,8 @@ export interface RunpodEndpoint {
   kind?: "serverless" | "pod";
 }
 
+export type DataDirSource = "default" | "config" | "cli" | "env" | "fallback";
+
 export interface ForgeHubSettings {
   runpod_endpoint_id: string;
   runpod_api_key_set: boolean;
@@ -125,6 +128,43 @@ export interface ForgeHubSettings {
   runpod_s3_bucket: string;
   runpod_s3_datacenter: string;
   batch_concurrency?: number;
+  data_dir?: string;
+  default_data_dir?: string;
+  configured_data_dir?: string;
+  cli_data_dir?: string;
+  data_dir_source?: DataDirSource;
+  data_dir_fallback?: boolean;
+  data_dir_requested?: string;
+  data_dir_fallback_reason?: string;
+  data_dir_generation?: number;
+}
+
+export interface StorageCategoryStats {
+  files: number;
+  bytes: number;
+}
+
+export interface StorageCleanupSummary {
+  data_dir: string;
+  storage_dir: string;
+  has_active_work: boolean;
+  categories: {
+    outputs: StorageCategoryStats;
+    uploads: StorageCategoryStats;
+    thumbs: StorageCategoryStats;
+    database: StorageCategoryStats & { jobs: number; batches: number };
+    settings: StorageCategoryStats & { exists: boolean };
+  };
+  totals_keep_settings: StorageCategoryStats;
+  totals_reset_all: StorageCategoryStats;
+}
+
+export interface StorageCleanupResult {
+  deleted_files: number;
+  deleted_bytes: number;
+  skipped_errors: string[];
+  keep_settings: boolean;
+  settings: ForgeHubSettings;
 }
 
 export interface ExecutionStatus {
@@ -209,6 +249,7 @@ export interface BatchListResponse {
 export class ForgeHubClient {
   // Empty baseUrl = same-origin relative URLs (GUI served by the backend itself).
   private baseUrl: string;
+  private dataDirGeneration = 1;
 
   constructor(baseUrl: string = "") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -218,6 +259,14 @@ export class ForgeHubClient {
   // also work when the UI is loaded from file:// in the packaged app.
   abs(url: string): string {
     return url.startsWith("/") ? `${this.baseUrl}${url}` : url;
+  }
+
+  private absThumb(url: string | undefined): string | undefined {
+    if (!url) return undefined;
+    const full = this.abs(url);
+    if (this.dataDirGeneration <= 1) return full;
+    const sep = full.includes("?") ? "&" : "?";
+    return `${full}${sep}g=${this.dataDirGeneration}`;
   }
 
   private absOutputs(outputs: OutputFile[] | undefined): OutputFile[] {
@@ -231,7 +280,7 @@ export class ForgeHubClient {
       return {
         ...o,
         url: this.abs(o.url),
-        thumb: rawThumb ? this.abs(rawThumb) : undefined,
+        thumb: this.absThumb(rawThumb),
       };
     });
   }
@@ -252,14 +301,29 @@ export class ForgeHubClient {
   }
 
   async getConfig() {
-    return this.request<{
+    const cfg = await this.request<{
       workflow_dir: string;
       chat_enabled?: boolean;
+      data_dir?: string;
+      default_data_dir?: string;
+      data_dir_source?: DataDirSource;
+      data_dir_fallback?: boolean;
+      data_dir_requested?: string;
+      data_dir_fallback_reason?: string;
+      data_dir_generation?: number;
     }>("/config");
+    if (typeof cfg.data_dir_generation === "number") {
+      this.dataDirGeneration = cfg.data_dir_generation;
+    }
+    return cfg;
   }
 
   async getSettings(): Promise<ForgeHubSettings> {
-    return this.request<ForgeHubSettings>("/settings");
+    const s = await this.request<ForgeHubSettings>("/settings");
+    if (typeof s.data_dir_generation === "number") {
+      this.dataDirGeneration = s.data_dir_generation;
+    }
+    return s;
   }
 
   async saveSettings(
@@ -270,11 +334,49 @@ export class ForgeHubClient {
       runpod_s3_access_secret?: string;
     }
   ): Promise<ForgeHubSettings> {
-    return this.request<ForgeHubSettings>("/settings", {
+    const s = await this.request<ForgeHubSettings>("/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (typeof s.data_dir_generation === "number") {
+      this.dataDirGeneration = s.data_dir_generation;
+    }
+    return s;
+  }
+
+  async setDataDir(dataDir: string, opts?: { copySettings?: boolean }): Promise<ForgeHubSettings> {
+    const s = await this.request<ForgeHubSettings>("/settings/data-dir", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        data_dir: dataDir,
+        copy_settings: opts?.copySettings ?? true,
+      }),
+    });
+    if (typeof s.data_dir_generation === "number") {
+      this.dataDirGeneration = s.data_dir_generation;
+    }
+    return s;
+  }
+
+  async getStorageCleanupSummary(): Promise<StorageCleanupSummary> {
+    return this.request<StorageCleanupSummary>("/settings/storage/cleanup-summary");
+  }
+
+  async cleanupStorage(opts: { confirm: string; keepSettings: boolean }): Promise<StorageCleanupResult> {
+    const res = await this.request<StorageCleanupResult>("/settings/storage/cleanup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        confirm: opts.confirm,
+        keep_settings: opts.keepSettings,
+      }),
+    });
+    if (typeof res.settings?.data_dir_generation === "number") {
+      this.dataDirGeneration = res.settings.data_dir_generation;
+    }
+    return res;
   }
 
   async getRunpodEndpoints(apiKey?: string): Promise<RunpodEndpoint[]> {
@@ -434,7 +536,7 @@ export class ForgeHubClient {
       outputs: (j.outputs ?? []).map((o) => ({
         ...o,
         url: this.abs(o.url),
-        thumb: o.thumb ? this.abs(o.thumb) : o.thumb,
+        thumb: o.thumb ? this.absThumb(o.thumb) : o.thumb,
       })),
     };
   }

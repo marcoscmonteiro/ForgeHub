@@ -602,3 +602,113 @@ def thumbnail_path(filename: str, subfolder: str = "") -> Path | None:
     except Exception:
         tmp.unlink(missing_ok=True)
         return None
+
+
+def _scan_dir_stats(directory: Path) -> tuple[int, int]:
+    """Count regular files and total bytes inside directory without following symlinks."""
+    if not directory.is_dir() or directory.is_symlink():
+        return 0, 0
+    files = 0
+    total_bytes = 0
+    for root, _, filenames in os.walk(directory, followlinks=False):
+        root_path = Path(root)
+        for name in filenames:
+            p = root_path / name
+            try:
+                total_bytes += os.lstat(p).st_size
+                files += 1
+            except OSError:
+                pass
+    return files, total_bytes
+
+
+def get_storage_cleanup_summary(store, settings_file: Path) -> dict:
+    """Return per-category file counts and byte sizes for the active storage_dir."""
+    out_files, out_bytes = _scan_dir_stats(SETTINGS.storage_dir / "outputs")
+    up_files, up_bytes = _scan_dir_stats(SETTINGS.storage_dir / "uploads")
+    th_files, th_bytes = _scan_dir_stats(SETTINGS.storage_dir / "thumbs")
+
+    db_path = store.db_path
+    db_files = 0
+    db_bytes = 0
+    for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+        if p.is_file() and not p.is_symlink():
+            db_files += 1
+            try:
+                db_bytes += os.lstat(p).st_size
+            except OSError:
+                pass
+    counts = store.count_records()
+
+    cfg_exists = settings_file.is_file() and not settings_file.is_symlink()
+    cfg_files = 1 if cfg_exists else 0
+    cfg_bytes = 0
+    if cfg_exists:
+        try:
+            cfg_bytes = os.lstat(settings_file).st_size
+        except OSError:
+            cfg_bytes = 0
+
+    keep_files = out_files + up_files + th_files + db_files
+    keep_bytes = out_bytes + up_bytes + th_bytes + db_bytes
+
+    return {
+        "categories": {
+            "outputs": {"files": out_files, "bytes": out_bytes},
+            "uploads": {"files": up_files, "bytes": up_bytes},
+            "thumbs": {"files": th_files, "bytes": th_bytes},
+            "database": {
+                "files": db_files,
+                "bytes": db_bytes,
+                "jobs": counts["jobs"],
+                "batches": counts["batches"],
+            },
+            "settings": {"files": cfg_files, "bytes": cfg_bytes, "exists": cfg_exists},
+        },
+        "totals_keep_settings": {"files": keep_files, "bytes": keep_bytes},
+        "totals_reset_all": {"files": keep_files + cfg_files, "bytes": keep_bytes + cfg_bytes},
+    }
+
+
+def cleanup_storage_files() -> dict:
+    """Delete outputs, uploads, and thumbnails inside SETTINGS.storage_dir."""
+    deleted_files = 0
+    deleted_bytes = 0
+    skipped_errors: list[str] = []
+
+    for sub in ("outputs", "uploads", "thumbs"):
+        base = SETTINGS.storage_dir / sub
+        if not base.is_dir() or base.is_symlink():
+            continue
+        for root, dirnames, filenames in os.walk(base, topdown=False, followlinks=False):
+            root_path = Path(root)
+            for name in filenames:
+                p = root_path / name
+                try:
+                    size = os.lstat(p).st_size
+                except OSError:
+                    size = 0
+                try:
+                    p.unlink()
+                    deleted_files += 1
+                    deleted_bytes += size
+                except OSError as exc:
+                    try:
+                        rel = p.relative_to(base).as_posix()
+                    except ValueError:
+                        rel = name
+                    skipped_errors.append(f"{sub}/{rel}: {exc}")
+            for dname in dirnames:
+                dp = root_path / dname
+                if dp.is_symlink():
+                    continue
+                try:
+                    dp.rmdir()
+                except OSError:
+                    pass
+
+    return {
+        "deleted_files": deleted_files,
+        "deleted_bytes": deleted_bytes,
+        "skipped_errors": skipped_errors,
+    }

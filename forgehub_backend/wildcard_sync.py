@@ -120,8 +120,9 @@ def start_wildcard_sync() -> None:
         target = SETTINGS.storage_dir / "wildcards"
         try:
             if sync_garage_wildcards(target, garage_wildcard_list()):
-                from forgehub_backend.wildcards import WildcardLoader
-                WildcardLoader.refresh()
+                if (SETTINGS.storage_dir / "wildcards") == target:
+                    from forgehub_backend.wildcards import WildcardLoader
+                    WildcardLoader.refresh()
         except Exception as exc:
             print(f"[ForgeHub] wildcard sync failed: {exc}")
 

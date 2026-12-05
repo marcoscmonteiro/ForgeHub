@@ -37,10 +37,24 @@ fi
 # ── Frontend ──────────────────────────────────────────────────────────────────
 DEV=0
 FORCE_BUILD=0
-for arg in "$@"; do
-    case "$arg" in
-        --dev) DEV=1 ;;
-        --build) FORCE_BUILD=1 ;;
+BACKEND_ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dev) DEV=1; shift ;;
+        --build) FORCE_BUILD=1; shift ;;
+        --data-dir)
+            if [ $# -lt 2 ]; then
+                echo "❌ --data-dir requires a path argument." >&2
+                exit 1
+            fi
+            BACKEND_ARGS+=("--data-dir" "$2")
+            shift 2
+            ;;
+        --data-dir=*)
+            BACKEND_ARGS+=("$1")
+            shift
+            ;;
+        *) shift ;;
     esac
 done
 
@@ -60,10 +74,10 @@ if [ "$DEV" -eq 0 ]; then
         (cd "$APP_DIR" && npm run build)
     fi
     echo "▶ ForgeHub → http://127.0.0.1:${FORGEHUB_PORT:-8484}"
-    exec .venv/bin/python -m forgehub_backend.main
+    exec .venv/bin/python -m forgehub_backend.main "${BACKEND_ARGS[@]}"
 else
     echo "▶ Dev mode: backend su :${FORGEHUB_PORT:-8484} + vite su :5173"
-    .venv/bin/python -m forgehub_backend.main &
+    .venv/bin/python -m forgehub_backend.main "${BACKEND_ARGS[@]}" &
     BACKEND_PID=$!
     trap 'kill $BACKEND_PID 2>/dev/null' EXIT
     (cd "$APP_DIR" && npm run dev)

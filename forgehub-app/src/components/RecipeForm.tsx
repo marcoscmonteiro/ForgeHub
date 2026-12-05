@@ -165,6 +165,7 @@ interface Props {
   mediaHidden?: boolean;
   onImportJob?: (job: JobRecord) => void;
   onOpenHistory?: () => void;
+  dataDirVersion?: number;
 }
 
 export default function RecipeForm({
@@ -179,12 +180,18 @@ export default function RecipeForm({
   mediaHidden = false,
   onImportJob,
   onOpenHistory,
+  dataDirVersion = 0,
 }: Props) {
   const t = useT();
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<JobRecord[] | null>(null);
   const [dragKey, setDragKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHistoryOpen(false);
+    setHistory(null);
+  }, [dataDirVersion]);
 
   const toggleHistory = async () => {
     const next = !historyOpen;
@@ -426,7 +433,7 @@ export default function RecipeForm({
     }
     // text — prompt gets the wildcard-autocomplete textarea
     if (p.key === "prompt") {
-      return <WildcardTextArea client={client} value={String(v ?? "")} presetPrefix={p.wildcard_prefix} onChange={(nv) => setValue(p.key, nv)} />;
+      return <WildcardTextArea client={client} value={String(v ?? "")} presetPrefix={p.wildcard_prefix} refreshToken={dataDirVersion} onChange={(nv) => setValue(p.key, nv)} />;
     }
     return String(v ?? "").length > 60 ? (
       <TextArea value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)} />

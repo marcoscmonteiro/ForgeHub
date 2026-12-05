@@ -472,6 +472,48 @@ class JobStore:
             finally:
                 conn.close()
 
+    def count_records(self) -> dict[str, int]:
+        with self._lock:
+            path = self.db_path
+            if not path.is_file():
+                return {"jobs": 0, "batches": 0}
+            conn = self._connect()
+            try:
+                jobs = int(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0])
+                batches = int(conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0])
+                return {"jobs": jobs, "batches": batches}
+            finally:
+                conn.close()
+
+    def reset(self) -> None:
+        """Delete and reinitialize the SQLite jobs/batches store cleanly."""
+        with self._lock:
+            path = self.db_path
+            self._initialized_paths.discard(path)
+            for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if path.exists():
+                # Fallback if Windows keeps an external lock on jobs.db
+                conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
+                try:
+                    conn.executescript("DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;")
+                    conn.commit()
+                    conn.execute("VACUUM")
+                finally:
+                    conn.close()
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('legacy_migrated', ?)",
+                    (str(int(time.time())),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
     def migrate_legacy_outputs(self, workflow_names: dict[str, str] | None = None) -> int:
         """One-time import of pre-existing output files with embedded/sidecar metadata."""
         workflow_names = workflow_names or {}

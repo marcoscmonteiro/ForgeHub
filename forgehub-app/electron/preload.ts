@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld("forgehub", {
     ipcRenderer.on("backend-status", (_e, msg: string) => cb(msg)),
   checkForUpdates: () => ipcRenderer.invoke("update:check"),
   openExternal: (url: string) => ipcRenderer.send("update:open", url),
+  selectDirectory: (defaultPath?: string) => ipcRenderer.invoke("dialog:select-directory", defaultPath),
 });

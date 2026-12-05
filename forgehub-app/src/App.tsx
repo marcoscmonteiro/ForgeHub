@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BatchRecord, ForgeHubClient, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
+import { BatchRecord, ForgeHubClient, ForgeHubSettings, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
@@ -268,6 +268,12 @@ export default function App() {
   });
   const [lightboxState, setLightboxState] = useState<{ output: OutputFile; list: OutputFile[] } | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [dataDirFallback, setDataDirFallback] = useState<{
+    requested: string;
+    active: string;
+    reason: string;
+  } | null>(null);
+  const [dataDirVersion, setDataDirVersion] = useState(0);
 
   const toggleOutputsHidden = () => {
     setOutputsHidden((prev) => {
@@ -442,6 +448,15 @@ export default function App() {
       client.getSettings().then((s) => {
         setEndpointId(s.runpod_endpoint_id);
         if (!s.runpod_api_key_set) setOnboarding(true);
+        if (s.data_dir_fallback) {
+          setDataDirFallback({
+            requested: s.data_dir_requested || s.configured_data_dir || s.cli_data_dir || "",
+            active: s.data_dir || s.default_data_dir || "",
+            reason: s.data_dir_fallback_reason || "",
+          });
+        } else {
+          setDataDirFallback(null);
+        }
       }).catch(() => {});
       // Backend may still be starting up (electron cold start): retry listOutputs + active jobs briefly.
       (async () => {
@@ -583,6 +598,104 @@ export default function App() {
     setImageSlots({});
     setJobTexts({});
     setError("");
+  }, [workflow]);
+
+  const handleDataDirChanged = useCallback(async (nextSettings: ForgeHubSettings) => {
+    setEndpointId(nextSettings.runpod_endpoint_id);
+    if (nextSettings.data_dir_fallback) {
+      setDataDirFallback({
+        requested: nextSettings.data_dir_requested || nextSettings.configured_data_dir || nextSettings.cli_data_dir || "",
+        active: nextSettings.data_dir || nextSettings.default_data_dir || "",
+        reason: nextSettings.data_dir_fallback_reason || "",
+      });
+    } else {
+      setDataDirFallback(null);
+    }
+
+    setLightboxState(null);
+    setPreviewKey(null);
+    setJobTexts({});
+    setError("");
+    setDataDirVersion((n) => n + 1);
+    setOutputsRefreshToken((n) => n + 1);
+    setHistoryRefreshToken((n) => n + 1);
+
+    try {
+      const list = await client.listWorkflows();
+      if (!mountedRef.current) return;
+      setWorkflows(list);
+      setSelectedId((prev) => (prev && list.some((w) => w.id === prev) ? prev : list[0]?.id || ""));
+    } catch {
+      /* ignore transient fetch failure */
+    }
+
+    await Promise.all([refreshHeroOutputs(), syncActiveJobs()]);
+
+    // Revalidate uploaded input references against the new storage/uploads folder.
+    const wfId = selectedIdRef.current;
+    const wf = workflows.find((w) => w.id === wfId);
+    if (wf) {
+      const slotFiles = Object.values(imageSlots).flat().filter(Boolean);
+      const mediaParams: Array<{ key: string; value: string }> = [];
+      for (const p of wf.parameters || []) {
+        if ((p.type === "video" || p.type === "audio") && typeof values[p.key] === "string" && values[p.key]) {
+          mediaParams.push({ key: p.key, value: String(values[p.key]) });
+        }
+      }
+      const toCheck = [...slotFiles, ...mediaParams.map((m) => m.value)];
+      if (toCheck.length > 0) {
+        try {
+          const existence = await client.checkInputsExist(toCheck);
+          if (!mountedRef.current || selectedIdRef.current !== wfId) return;
+          let changed = false;
+          const nextSlots: Record<string, string[]> = {};
+          for (const [k, list] of Object.entries(imageSlots)) {
+            const kept = list.filter((f) => existence[f] !== false);
+            if (kept.length !== list.length) changed = true;
+            if (kept.length > 0) nextSlots[k] = kept;
+          }
+          const nextValues = { ...values };
+          for (const mp of mediaParams) {
+            if (existence[mp.value] === false) {
+              delete nextValues[mp.key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            writeDraft(wfId, { values: nextValues, imageSlots: nextSlots });
+            setValues(nextValues);
+            setImageSlots(nextSlots);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }, [client, imageSlots, refreshHeroOutputs, syncActiveJobs, values, workflows, writeDraft]);
+
+  const handleStorageCleaned = useCallback((nextSettings: ForgeHubSettings) => {
+    setEndpointId(nextSettings.runpod_endpoint_id);
+    draftsRef.current = {};
+    try {
+      localStorage.removeItem(DRAFTS_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
+    setValues(buildWorkflowDefaults(workflow));
+    setImageSlots({});
+    setJobTexts({});
+    setRepeatInput("1");
+    setOutputs([]);
+    setOutputsTotal(0);
+    setPreviewKey(null);
+    setLightboxState(null);
+    setActiveJobs([]);
+    setActiveBatches([]);
+    prevActiveIdsRef.current = new Set();
+    setError("");
+    setOutputsRefreshToken((n) => n + 1);
+    setHistoryRefreshToken((n) => n + 1);
+    setDataDirVersion((n) => n + 1);
   }, [workflow]);
 
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
@@ -958,6 +1071,30 @@ export default function App() {
           </div>
         </header>
 
+        {/* Fallback warning banner — appears when configured/--data-dir folder is unavailable */}
+        {dataDirFallback && (
+          <div className="flex items-center justify-between gap-3 border-b border-warning/40 bg-warning/10 px-6 py-2 text-[12px] text-warning backdrop-blur-md">
+            <span className="flex min-w-0 items-center gap-2">
+              <AlertTriangle size={14} className="shrink-0" />
+              <span className="min-w-0 truncate">
+                {format(t.dataDirFallbackBanner, dataDirFallback.requested, dataDirFallback.active)}
+                {dataDirFallback.reason ? ` (${dataDirFallback.reason})` : ""}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-2">
+              <button
+                onClick={() => setSettingsOpen(true)}
+                className="rounded-md border border-warning/50 bg-warning/15 px-2.5 py-1 text-[10px] font-semibold text-warning transition-colors hover:bg-warning/25"
+              >
+                {t.dataDirOpenSettings}
+              </button>
+              <button onClick={() => setDataDirFallback(null)} className="rounded p-1 text-warning/70 transition-colors hover:text-warning">
+                <X size={12} />
+              </button>
+            </span>
+          </div>
+        )}
+
         {/* Update banner — appears when a newer GitHub release exists */}
         {update && (
           <div className="flex items-center justify-between border-b border-border bg-accent/10 px-6 py-2 text-[12px] backdrop-blur-md">
@@ -1124,6 +1261,7 @@ export default function App() {
                   mediaHidden={outputsHidden}
                   onImportJob={(job) => void importJobToForm(job)}
                   onOpenHistory={() => setHistoryOpen(true)}
+                  dataDirVersion={dataDirVersion}
                 />
               )}
               {!workflow && !error && (
@@ -1201,6 +1339,8 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={setEndpointId}
+        onDataDirChanged={(s) => void handleDataDirChanged(s)}
+        onStorageCleaned={handleStorageCleaned}
         galleryMode={galleryMode}
         onGalleryModeChange={setGalleryMode}
         galleryPageSize={galleryPageSize}

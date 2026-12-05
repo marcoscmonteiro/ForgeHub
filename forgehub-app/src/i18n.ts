@@ -151,6 +151,53 @@ export interface Translations {
   save: string;
   saving: string;
 
+  // Data storage directory
+  dataDirSection: string;
+  dataDirActive: string;
+  dataDirInputLabel: string;
+  dataDirPlaceholder: string;
+  dataDirBrowse: string;
+  dataDirApply: string;
+  dataDirApplying: string;
+  dataDirResetDefault: string;
+  dataDirCopySettings: string;
+  dataDirCopySettingsHint: string;
+  dataDirChangedNotice: string;
+  dataDirSourceDefault: string;
+  dataDirSourceCustom: string;
+  dataDirSourceCli: string;
+  dataDirSourceEnv: string;
+  dataDirSourceFallback: string;
+  dataDirCliHint: string;
+  dataDirFallbackBanner: string;
+  dataDirFallbackReason: string;
+  dataDirOpenSettings: string;
+
+  // Storage cleanup
+  storageCleanupButton: string;
+  storageCleanupTitle: string;
+  storageCleanupWarning: string;
+  storageCleanupBaseDir: string;
+  storageCleanupLoading: string;
+  storageCleanupOutputs: string;
+  storageCleanupUploads: string;
+  storageCleanupThumbs: string;
+  storageCleanupDatabase: string;
+  storageCleanupDatabaseDetail: string;
+  storageCleanupSettings: string;
+  storageCleanupTotal: string;
+  storageCleanupPreservedHint: string;
+  storageCleanupKeepSettings: string;
+  storageCleanupKeepSettingsHint: string;
+  storageCleanupActiveBlocked: string;
+  storageCleanupConfirmLabel: string;
+  storageCleanupConfirmPlaceholder: string;
+  storageCleanupConfirmButton: string;
+  storageCleanupRunning: string;
+  storageCleanupDone: string;
+  storageCleanupSkipped: string;
+  storageCleanupFilesCount: string;
+
   // Updates
   updateAvailable: string;
   updateDownload: string;
@@ -315,6 +362,49 @@ export const translations: Record<Language, Translations> = {
     s3Datacenter: "Datacenter",
     save: "Save",
     saving: "Saving…",
+    dataDirSection: "Data storage folder",
+    dataDirActive: "Active folder",
+    dataDirInputLabel: "Folder path",
+    dataDirPlaceholder: "Leave empty or click Browse to select a folder",
+    dataDirBrowse: "Browse…",
+    dataDirApply: "Apply",
+    dataDirApplying: "Applying…",
+    dataDirResetDefault: "Reset to default",
+    dataDirCopySettings: "Copy current settings if target folder has none",
+    dataDirCopySettingsHint: "Existing settings.json in the target folder is never overwritten.",
+    dataDirChangedNotice: "Data folder updated immediately.",
+    dataDirSourceDefault: "Default",
+    dataDirSourceCustom: "Custom",
+    dataDirSourceCli: "CLI --data-dir",
+    dataDirSourceEnv: "Environment",
+    dataDirSourceFallback: "Fallback",
+    dataDirCliHint: "This session started with --data-dir. Applying a new folder here updates the active session immediately and saves it as the configured default.",
+    dataDirFallbackBanner: "Configured data folder '{0}' is unavailable — using fallback '{1}'.",
+    dataDirFallbackReason: "Reason: {0}",
+    dataDirOpenSettings: "Open settings",
+    storageCleanupButton: "Clear generated data…",
+    storageCleanupTitle: "Clear generated data and reset history",
+    storageCleanupWarning: "Irreversible action: all generated media, uploaded inputs, thumbnails, prompt/job history, and saved form drafts in this folder will be permanently deleted and cannot be recovered.",
+    storageCleanupBaseDir: "Base folder to be cleaned",
+    storageCleanupLoading: "Calculating files and size…",
+    storageCleanupOutputs: "Outputs (images, videos, audio)",
+    storageCleanupUploads: "Uploaded input media",
+    storageCleanupThumbs: "Thumbnails cache",
+    storageCleanupDatabase: "Generation & prompt database (jobs.db)",
+    storageCleanupDatabaseDetail: "{0} jobs, {1} batches",
+    storageCleanupSettings: "Saved settings (settings.json — API tokens, S3, LLM)",
+    storageCleanupTotal: "Total to delete permanently",
+    storageCleanupPreservedHint: "Synced workflows and wildcards are preserved. Browser form drafts (localStorage) will also be cleared.",
+    storageCleanupKeepSettings: "Keep API Token, S3, LLM and other settings",
+    storageCleanupKeepSettingsHint: "Uncheck to also clear credentials and settings in settings.json.",
+    storageCleanupActiveBlocked: "Cannot clean while jobs or batches are active. Wait for completion or cancel them first.",
+    storageCleanupConfirmLabel: "Type YES (uppercase) to confirm permanent deletion:",
+    storageCleanupConfirmPlaceholder: "YES",
+    storageCleanupConfirmButton: "Delete permanently",
+    storageCleanupRunning: "Deleting…",
+    storageCleanupDone: "Cleaned {0} file(s) ({1}) and reset the generation database.",
+    storageCleanupSkipped: "{0} file(s) could not be removed (possibly in use).",
+    storageCleanupFilesCount: "{0} files",
     updateAvailable: "ForgeHub v{0} is available",
     updateDownload: "Download",
     updateDetails: "Changelog",
@@ -475,6 +565,49 @@ export const translations: Record<Language, Translations> = {
     s3Datacenter: "Datacenter",
     save: "Salva",
     saving: "Salvataggio…",
+    dataDirSection: "Cartella archiviazione dati",
+    dataDirActive: "Cartella attiva",
+    dataDirInputLabel: "Percorso cartella",
+    dataDirPlaceholder: "Lascia vuoto o clicca Sfoglia per scegliere una cartella",
+    dataDirBrowse: "Sfoglia…",
+    dataDirApply: "Applica",
+    dataDirApplying: "Applicazione…",
+    dataDirResetDefault: "Ripristina predefinita",
+    dataDirCopySettings: "Copia le impostazioni attuali se la cartella di destinazione è vuota",
+    dataDirCopySettingsHint: "Un settings.json già presente nella destinazione non viene mai sovrascritto.",
+    dataDirChangedNotice: "Cartella dati aggiornata immediatamente.",
+    dataDirSourceDefault: "Predefinita",
+    dataDirSourceCustom: "Personalizzata",
+    dataDirSourceCli: "CLI --data-dir",
+    dataDirSourceEnv: "Ambiente",
+    dataDirSourceFallback: "Fallback",
+    dataDirCliHint: "Sessione avviata con --data-dir. Applicando una nuova cartella qui si aggiorna subito la sessione e si salva nella configurazione.",
+    dataDirFallbackBanner: "La cartella dati configurata '{0}' non è disponibile — fallback attivo su '{1}'.",
+    dataDirFallbackReason: "Motivo: {0}",
+    dataDirOpenSettings: "Apri impostazioni",
+    storageCleanupButton: "Pulisci dati generati…",
+    storageCleanupTitle: "Pulisci dati generati e azzera cronologia",
+    storageCleanupWarning: "Azione irreversibile: tutti i media generati, gli input caricati, le miniature, la cronologia di job e prompt e le bozze salvate in questa cartella verranno eliminati definitivamente senza possibilità di recupero.",
+    storageCleanupBaseDir: "Cartella base interessata",
+    storageCleanupLoading: "Calcolo file e dimensioni…",
+    storageCleanupOutputs: "Output (immagini, video, audio)",
+    storageCleanupUploads: "Media di input caricati",
+    storageCleanupThumbs: "Cache miniature",
+    storageCleanupDatabase: "Database generazioni e prompt (jobs.db)",
+    storageCleanupDatabaseDetail: "{0} job, {1} lotti",
+    storageCleanupSettings: "Impostazioni salvate (settings.json — token API, S3, LLM)",
+    storageCleanupTotal: "Totale da eliminare definitivamente",
+    storageCleanupPreservedHint: "Workflow e wildcard sincronizzati vengono mantenuti. Anche le bozze del modulo nel browser (localStorage) saranno azzerate.",
+    storageCleanupKeepSettings: "Mantieni API Token, S3, LLM e altre impostazioni",
+    storageCleanupKeepSettingsHint: "Deseleziona per azzerare anche credenziali e impostazioni in settings.json.",
+    storageCleanupActiveBlocked: "Impossibile pulire mentre ci sono job o lotti attivi. Attendi il completamento o annullali.",
+    storageCleanupConfirmLabel: "Scrivi YES (maiuscolo) per confermare l'eliminazione definitiva:",
+    storageCleanupConfirmPlaceholder: "YES",
+    storageCleanupConfirmButton: "Elimina definitivamente",
+    storageCleanupRunning: "Eliminazione…",
+    storageCleanupDone: "Eliminati {0} file ({1}) e database generazioni azzerato.",
+    storageCleanupSkipped: "Impossibile rimuovere {0} file (forse in uso).",
+    storageCleanupFilesCount: "{0} file",
     updateAvailable: "ForgeHub v{0} disponibile",
     updateDownload: "Scarica",
     updateDetails: "Novità",
@@ -635,6 +768,49 @@ export const translations: Record<Language, Translations> = {
     s3Datacenter: "Datacenter",
     save: "Guardar",
     saving: "Guardando…",
+    dataDirSection: "Carpeta de almacenamiento de datos",
+    dataDirActive: "Carpeta activa",
+    dataDirInputLabel: "Ruta de la carpeta",
+    dataDirPlaceholder: "Deja vacío o pulsa Examinar para elegir una carpeta",
+    dataDirBrowse: "Examinar…",
+    dataDirApply: "Aplicar",
+    dataDirApplying: "Aplicando…",
+    dataDirResetDefault: "Restablecer predeterminada",
+    dataDirCopySettings: "Copiar ajustes actuales si la carpeta destino no tiene ninguno",
+    dataDirCopySettingsHint: "Si ya existe settings.json en el destino, nunca se sobrescribe.",
+    dataDirChangedNotice: "Carpeta de datos actualizada de inmediato.",
+    dataDirSourceDefault: "Predeterminada",
+    dataDirSourceCustom: "Personalizada",
+    dataDirSourceCli: "CLI --data-dir",
+    dataDirSourceEnv: "Entorno",
+    dataDirSourceFallback: "Fallback",
+    dataDirCliHint: "Esta sesión inició con --data-dir. Aplicar una carpeta aquí actualiza la sesión al instante y la guarda en la configuración.",
+    dataDirFallbackBanner: "La carpeta de datos configurada '{0}' no está disponible — usando fallback '{1}'.",
+    dataDirFallbackReason: "Motivo: {0}",
+    dataDirOpenSettings: "Abrir ajustes",
+    storageCleanupButton: "Limpiar datos generados…",
+    storageCleanupTitle: "Limpiar datos generados y reiniciar historial",
+    storageCleanupWarning: "Acción irreversible: todos los medios generados, entradas subidas, miniaturas, historial de trabajos/prompts y borradores guardados en esta carpeta se eliminarán de forma definitiva y no se podrán recuperar.",
+    storageCleanupBaseDir: "Carpeta base a limpiar",
+    storageCleanupLoading: "Calculando archivos y tamaño…",
+    storageCleanupOutputs: "Salidas (imágenes, vídeos, audio)",
+    storageCleanupUploads: "Archivos de entrada subidos",
+    storageCleanupThumbs: "Caché de miniaturas",
+    storageCleanupDatabase: "Base de generaciones y prompts (jobs.db)",
+    storageCleanupDatabaseDetail: "{0} trabajos, {1} lotes",
+    storageCleanupSettings: "Ajustes guardados (settings.json — tokens API, S3, LLM)",
+    storageCleanupTotal: "Total a eliminar definitivamente",
+    storageCleanupPreservedHint: "Los workflows y wildcards sincronizados se conservan. También se limpiarán los borradores del formulario en el navegador (localStorage).",
+    storageCleanupKeepSettings: "Mantener API Token, S3, LLM y demás ajustes",
+    storageCleanupKeepSettingsHint: "Desmarca para borrar también credenciales y ajustes en settings.json.",
+    storageCleanupActiveBlocked: "No se puede limpiar mientras haya trabajos o lotes activos. Espera a que terminen o cancélalos primero.",
+    storageCleanupConfirmLabel: "Escribe YES (en mayúsculas) para confirmar la eliminación definitiva:",
+    storageCleanupConfirmPlaceholder: "YES",
+    storageCleanupConfirmButton: "Eliminar definitivamente",
+    storageCleanupRunning: "Eliminando…",
+    storageCleanupDone: "Se eliminaron {0} archivo(s) ({1}) y se reinició la base de generaciones.",
+    storageCleanupSkipped: "No se pudieron eliminar {0} archivo(s) (posiblemente en uso).",
+    storageCleanupFilesCount: "{0} archivos",
     updateAvailable: "ForgeHub v{0} disponible",
     updateDownload: "Descargar",
     updateDetails: "Novedades",

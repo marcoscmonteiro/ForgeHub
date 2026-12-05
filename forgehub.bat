@@ -15,6 +15,7 @@ REM Opcoes adicionais (combinaveis com start / restart):
 REM   --build                      -> recompila o frontend antes de iniciar
 REM   --fg                         -> executa em primeiro plano (logs no terminal)
 REM   --open                       -> abre o navegador ao concluir o inicio
+REM   --data-dir <caminho>         -> usa pasta de dados alternativa (sobrepoe config)
 REM ============================================================================
 
 cd /d "%~dp0"
@@ -32,6 +33,7 @@ set "ACTION=restart"
 set "DO_BUILD=0"
 set "FOREGROUND=0"
 set "OPEN_BROWSER=0"
+set "CLI_DATA_DIR="
 
 :parse_args
 if "%~1"=="" goto :args_done
@@ -43,6 +45,19 @@ if /i "%~1"=="logs"    (set "ACTION=logs"    & shift & goto :parse_args)
 if /i "%~1"=="--build" (set "DO_BUILD=1"     & shift & goto :parse_args)
 if /i "%~1"=="--fg"    (set "FOREGROUND=1"   & shift & goto :parse_args)
 if /i "%~1"=="--open"  (set "OPEN_BROWSER=1" & shift & goto :parse_args)
+if /i "%~1"=="--data-dir" (
+    if "%~2"=="" (
+        echo [!] --data-dir requer um caminho.
+        goto :usage
+    )
+    set "CLI_DATA_DIR=%~2"
+    shift & shift & goto :parse_args
+)
+set "_ARG=%~1"
+if /i "!_ARG:~0,11!"=="--data-dir=" (
+    set "CLI_DATA_DIR=!_ARG:~11!"
+    shift & goto :parse_args
+)
 if /i "%~1"=="-h"      goto :usage
 if /i "%~1"=="--help"  goto :usage
 echo [!] Argumento desconhecido: %~1
@@ -72,7 +87,7 @@ if /i "%ACTION%"=="start"   goto :cmd_start
 if /i "%ACTION%"=="restart" goto :cmd_restart
 
 :usage
-echo Uso: %SCRIPT_NAME% [start^|restart^|stop^|status^|logs] [--build] [--fg] [--open]
+echo Uso: %SCRIPT_NAME% [start^|restart^|stop^|status^|logs] [--build] [--fg] [--open] [--data-dir ^<caminho^>]
 exit /b 1
 
 :cmd_logs
@@ -220,13 +235,23 @@ exit /b 0
 :start_server
 if "%FOREGROUND%"=="1" (
     echo [*] Iniciando ForgeHub em primeiro plano -^> %BASE_URL%
-    "%VENV_PY%" -m forgehub_backend.main
+    if defined CLI_DATA_DIR (
+        "%VENV_PY%" -m forgehub_backend.main --data-dir "%CLI_DATA_DIR%"
+    ) else (
+        "%VENV_PY%" -m forgehub_backend.main
+    )
     exit /b %ERRORLEVEL%
 )
 
 echo [*] Iniciando ForgeHub em segundo plano ^(%BASE_URL%^)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$p = Start-Process -FilePath '%VENV_PY%' -ArgumentList '-m','forgehub_backend.main' -WorkingDirectory '%ROOT_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%LOG_FILE%' -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id -NoNewline"
+if defined CLI_DATA_DIR (
+    set "FORGEHUB_CLI_DATA_DIR=%CLI_DATA_DIR%"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$p = Start-Process -FilePath '%VENV_PY%' -ArgumentList '-m','forgehub_backend.main','--data-dir',$env:FORGEHUB_CLI_DATA_DIR -WorkingDirectory '%ROOT_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%LOG_FILE%' -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id -NoNewline"
+) else (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$p = Start-Process -FilePath '%VENV_PY%' -ArgumentList '-m','forgehub_backend.main' -WorkingDirectory '%ROOT_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%LOG_FILE%' -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id -NoNewline"
+)
 
 if errorlevel 1 (
     echo [x] Falha ao iniciar o processo do ForgeHub.

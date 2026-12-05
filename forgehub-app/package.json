@@ -13,7 +13,9 @@
     "icon": "mkdir -p icons && iconutil -c icns ../img/icon.iconset -o icons/icon.icns",
     "electron:dev": "cross-env NODE_ENV=development electron dist-electron/electron/main.js",
     "backend:bundle": "cd .. && uv run --with pyinstaller pyinstaller packaging/backend_entry.py --name forgehub-backend --onefile --noconfirm --distpath backend-dist --workpath backend-build --paths . --collect-submodules uvicorn --collect-data certifi --collect-binaries imageio_ffmpeg",
-    "electron:build": "npm run build && npm run icon && npm run backend:bundle && electron-builder"
+    "backend:bundle:win": "cd .. && .venv\\Scripts\\python.exe -m PyInstaller packaging/backend_entry.py --name forgehub-backend --onedir --noconfirm --clean --distpath backend-dist --workpath backend-build --paths . --collect-submodules uvicorn --collect-data certifi --collect-binaries imageio_ffmpeg",
+    "electron:build": "npm run build && npm run icon && npm run backend:bundle && electron-builder",
+    "electron:build:win": "npm run build && npm run backend:bundle:win && electron-builder --win portable --publish never"
   },
   "dependencies": {
     "clsx": "^2.1.1",
@@ -43,6 +45,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "icons/icon.ico",
       "splash.html"
     ],
     "extraResources": [
@@ -72,8 +75,12 @@
     "win": {
       "icon": "icons/icon.ico",
       "target": [
-        "nsis"
+        "nsis",
+        "portable"
       ]
+    },
+    "portable": {
+      "artifactName": "ForgeHub-${version}-${arch}-portable.exe"
     },
     "linux": {
       "icon": "icons/icon.png",

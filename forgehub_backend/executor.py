@@ -200,6 +200,35 @@ class RunPodServerlessBackend:
             client = self._clients[endpoint_id] = RunPodClient(endpoint_id=endpoint_id)
         return client
 
+    def has_active_work(self) -> bool:
+        """Return True if any job or batch is currently queued, running, or downloading."""
+        if any(not t.done() for t in self._tasks.values()):
+            return True
+        if any(not t.done() for t in self._finalize_tasks.values()):
+            return True
+        if any(not t.done() for t in self._batch_tasks.values()):
+            return True
+        try:
+            if self.store.list_active_jobs():
+                return True
+            if self.store.list_active_batches(include_request=False):
+                return True
+        except Exception:
+            pass
+        return False
+
+    async def reset_for_data_dir_change(self) -> None:
+        """Clear per-folder in-memory runtime maps and rebuild RunPod HTTP clients."""
+        self._job_endpoints.clear()
+        self._job_gpu_rate.clear()
+        self._job_meta.clear()
+        self._cancel_events.clear()
+        self._cancelled_jobs.clear()
+        self._job_batches.clear()
+        self._batch_events.clear()
+        self._cancelled_batches.clear()
+        await self.reload_clients()
+
     async def reload_clients(self) -> None:
         """Rebuild RunPod HTTP clients after settings change without losing active jobs."""
         old_clients = list(self._clients.values())

@@ -1,8 +1,10 @@
 """FastAPI entry point for ForgeHub backend."""
 
+import argparse
 import asyncio
 import base64
 import json
+import os
 import re
 import secrets
 import time
@@ -19,11 +21,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
+from forgehub_backend import config as cfg
 from forgehub_backend.chat_proxy import CHAT_PROXY
-from forgehub_backend.config import SETTINGS, is_direct_url
+from forgehub_backend.config import (
+    SETTINGS,
+    clear_runtime_settings,
+    get_data_dir_info,
+    is_direct_url,
+    resolve_and_load_data_dir,
+    switch_data_dir,
+)
 from forgehub_backend.executor import get_backend
 from forgehub_backend.files import (
+    cleanup_storage_files,
     delete_output_file,
+    get_storage_cleanup_summary,
     output_path,
     read_output_file,
     save_uploaded_b64,
@@ -49,14 +61,9 @@ from forgehub_backend.wildcard_sync import start_wildcard_sync
 from forgehub_backend.workflow_sync import start_workflow_sync
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    start_wildcard_sync()
-    start_workflow_sync()
-    catalog = WorkflowCatalog()
-    app.state.catalog = catalog
-    backend = get_backend()
-    app.state.backend = backend
+async def _initialize_storage_runtime(catalog: WorkflowCatalog, backend) -> None:
+    if backend is None:
+        return
     try:
         wf_names = {w.id: w.name for w in catalog.list_workflows()}
         await asyncio.to_thread(backend.store.migrate_legacy_outputs, wf_names)
@@ -76,6 +83,17 @@ async def lifespan(app: FastAPI):
             print(f"[ForgeHub] resumed {resumed_batches} active batch(es)", flush=True)
     except Exception as exc:
         print(f"[ForgeHub] failed to resume active batches: {exc}", flush=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    start_wildcard_sync()
+    start_workflow_sync()
+    catalog = WorkflowCatalog()
+    app.state.catalog = catalog
+    backend = get_backend()
+    app.state.backend = backend
+    await _initialize_storage_runtime(catalog, backend)
     try:
         yield
     finally:
@@ -232,6 +250,7 @@ async def config():
         "max_chat_images": SETTINGS.max_chat_images,
         "max_image_pixels": SETTINGS.max_image_pixels,
         "chat_enabled": bool(SETTINGS.chat_llm_url or SETTINGS.chat_base_url),
+        **get_data_dir_info(),
     }
 
 
@@ -249,6 +268,7 @@ async def get_settings():
         "runpod_s3_bucket": SETTINGS.runpod_s3_bucket,
         "runpod_s3_datacenter": SETTINGS.runpod_s3_datacenter,
         "batch_concurrency": SETTINGS.batch_concurrency,
+        **get_data_dir_info(),
     }
 
 
@@ -262,6 +282,115 @@ async def put_settings(body: dict):
         await backend.reload_clients()
     else:
         app.state.backend = get_backend()
+    return await get_settings()
+
+
+@app.get("/settings/storage/cleanup-summary")
+async def get_storage_cleanup_summary_route():
+    from forgehub_backend.job_store import JobStore
+
+    backend = getattr(app.state, "backend", None)
+    store = backend.store if backend is not None and hasattr(backend, "store") else JobStore()
+    summary = await asyncio.to_thread(get_storage_cleanup_summary, store, cfg.SETTINGS_FILE)
+    return {
+        "data_dir": str(SETTINGS.data_dir),
+        "storage_dir": str(SETTINGS.storage_dir),
+        "has_active_work": bool(
+            backend is not None and hasattr(backend, "has_active_work") and backend.has_active_work()
+        ),
+        **summary,
+    }
+
+
+@app.post("/settings/storage/cleanup")
+async def post_storage_cleanup(body: dict):
+    from forgehub_backend.job_store import JobStore
+
+    if body.get("confirm") != "YES":
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation 'YES' (uppercase) is required.",
+        )
+
+    backend = getattr(app.state, "backend", None)
+    if backend is not None and hasattr(backend, "has_active_work") and backend.has_active_work():
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot clear storage while jobs or batches are active. Wait for them to finish or cancel them first.",
+        )
+
+    keep_settings = bool(body.get("keep_settings", True))
+    store = backend.store if backend is not None and hasattr(backend, "store") else JobStore()
+
+    db_path = store.db_path
+    db_files = 0
+    db_bytes = 0
+    for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+        if p.is_file() and not p.is_symlink():
+            db_files += 1
+            try:
+                db_bytes += os.lstat(p).st_size
+            except OSError:
+                pass
+
+    file_res = await asyncio.to_thread(cleanup_storage_files)
+    await asyncio.to_thread(store.reset)
+
+    deleted_files = int(file_res["deleted_files"]) + db_files
+    deleted_bytes = int(file_res["deleted_bytes"]) + db_bytes
+
+    if not keep_settings:
+        cleared_cfg = clear_runtime_settings()
+        deleted_files += int(cleared_cfg["files"])
+        deleted_bytes += int(cleared_cfg["bytes"])
+
+    SETTINGS.data_dir_generation += 1
+
+    if backend is not None:
+        if hasattr(backend, "reset_for_data_dir_change"):
+            await backend.reset_for_data_dir_change()
+        elif hasattr(backend, "reload_clients"):
+            await backend.reload_clients()
+
+    return {
+        "deleted_files": deleted_files,
+        "deleted_bytes": deleted_bytes,
+        "skipped_errors": file_res["skipped_errors"],
+        "keep_settings": keep_settings,
+        "settings": await get_settings(),
+    }
+
+
+@app.put("/settings/data-dir")
+async def put_settings_data_dir(body: dict):
+    backend = getattr(app.state, "backend", None)
+    if backend is not None and hasattr(backend, "has_active_work") and backend.has_active_work():
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot change data folder while jobs or batches are active. Wait for them to finish or cancel them first.",
+        )
+
+    raw_dir = str(body.get("data_dir") or "")
+    copy_settings = bool(body.get("copy_settings", True))
+    try:
+        switch_data_dir(raw_dir, copy_settings=copy_settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    start_workflow_sync()
+    if SETTINGS.wildcard_dirs:
+        from forgehub_backend.wildcards import WildcardLoader
+        WildcardLoader.refresh()
+    start_wildcard_sync()
+
+    if backend is not None:
+        if hasattr(backend, "reset_for_data_dir_change"):
+            await backend.reset_for_data_dir_change()
+        elif hasattr(backend, "reload_clients"):
+            await backend.reload_clients()
+        catalog = getattr(app.state, "catalog", None) or WorkflowCatalog()
+        await _initialize_storage_runtime(catalog, backend)
+
     return await get_settings()
 
 
@@ -1001,6 +1130,17 @@ if _frontend_dir and _frontend_dir.is_dir() and (_frontend_dir / "index.html").e
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
 
 
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data-dir", dest="data_dir", default=None)
+    args, _ = parser.parse_known_args(argv)
+    return args
+
+
 if __name__ == "__main__":
+    _args = parse_cli_args()
+    if _args.data_dir is not None:
+        os.environ["FORGEHUB_CLI_DATA_DIR"] = _args.data_dir
+        resolve_and_load_data_dir(_args.data_dir)
     import uvicorn
-    uvicorn.run("forgehub_backend.main:app", host=SETTINGS.app_host, port=SETTINGS.app_port, log_level=SETTINGS.log_level.lower())
+    uvicorn.run(app, host=SETTINGS.app_host, port=SETTINGS.app_port, log_level=SETTINGS.log_level.lower())

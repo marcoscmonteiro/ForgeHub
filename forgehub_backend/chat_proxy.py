@@ -11,8 +11,12 @@ from forgehub_backend.models import ChatRequest, ChatResponse
 
 class ChatProxy:
     def __init__(self, base_url: str | None = None):
-        self.base_url = base_url or SETTINGS.chat_base_url
+        self._explicit_base_url = base_url
         self._session: aiohttp.ClientSession | None = None
+
+    @property
+    def base_url(self) -> str:
+        return self._explicit_base_url or SETTINGS.chat_base_url
 
     async def _session_or_new(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:

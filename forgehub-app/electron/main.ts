@@ -1,5 +1,5 @@
-import { app, BrowserWindow, ipcMain, nativeImage, shell } from "electron";
-import { ChildProcess, spawn } from "child_process";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
+import { ChildProcess, spawn, spawnSync } from "child_process";
 import fs from "fs";
 import http from "http";
 import path from "path";
@@ -10,15 +10,76 @@ const BACKEND_URL = "http://127.0.0.1:8484";
 let backendProc: ChildProcess | null = null;
 let win: BrowserWindow | null = null;
 
+function parseCliDataDir(argv: string[]): string {
+  let raw = "";
+  const args = argv.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("--data-dir=")) {
+      raw = arg.slice("--data-dir=".length);
+    } else if (arg === "--data-dir" && i + 1 < args.length) {
+      raw = args[++i];
+    }
+  }
+  raw = raw.trim().replace(/^["']+|["']+$/g, "");
+  if (!raw) return "";
+  // Relative paths in portable builds should resolve against the real launch dir.
+  if (!path.isAbsolute(raw) && !raw.startsWith("~") && !/^%[^%]+%/.test(raw)) {
+    const baseDir = process.env.PORTABLE_EXECUTABLE_DIR || process.cwd();
+    return path.resolve(baseDir, raw);
+  }
+  return raw;
+}
+
+const cliDataDir = parseCliDataDir(process.argv);
+
 function findIcon(): string | undefined {
+  const names =
+    process.platform === "win32"
+      ? ["icon.ico", "icon.png"]
+      : process.platform === "darwin"
+        ? ["icon.icns", "icon.png"]
+        : ["icon.png"];
+  for (const name of names) {
+    const candidates = [
+      path.join(__dirname, "..", "..", "icons", name),
+      path.join(process.resourcesPath, "icons", name),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function findBackendBinary(): string | null {
+  const binName = process.platform === "win32" ? "forgehub-backend.exe" : "forgehub-backend";
   const candidates = [
-    path.join(__dirname, "..", "..", "icons", "icon.icns"),
-    path.join(process.resourcesPath, "icons", "icon.icns"),
+    path.join(process.resourcesPath, "forgehub-backend", binName),
+    path.join(process.resourcesPath, binName),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
   }
-  return undefined;
+  return null;
+}
+
+function stopBackend(): void {
+  const proc = backendProc;
+  backendProc = null;
+  if (!proc || proc.killed) return;
+  if (process.platform === "win32" && proc.pid) {
+    try {
+      spawnSync("taskkill", ["/pid", String(proc.pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      // Fall through to standard kill
+    }
+  }
+  proc.kill();
 }
 
 function pingBackend(): Promise<boolean> {
@@ -41,18 +102,58 @@ function backendStatus(msg: string) {
   }
 }
 
+function fetchBackendConfig(): Promise<{ data_dir?: string } | null> {
+  return new Promise((resolve) => {
+    const req = http.get(`${BACKEND_URL}/config`, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(null);
+        return;
+      }
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => (body += chunk));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.setTimeout(1500, () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on("error", () => resolve(null));
+  });
+}
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 async function startBackend(): Promise<void> {
   // Reuse an already-running backend (dev workflow, manual start.sh, or a
   // previous launch that left one behind).
   if (await pingBackend()) {
+    if (cliDataDir) {
+      const cfg = await fetchBackendConfig();
+      if (cfg?.data_dir && normalizePathForCompare(cfg.data_dir) !== normalizePathForCompare(cliDataDir)) {
+        const msg = `Backend already running with data_dir '${cfg.data_dir}' (ignoring --data-dir '${cliDataDir}')`;
+        console.warn(`[ForgeHub] ${msg}`);
+        backendStatus(msg);
+        return;
+      }
+    }
     backendStatus("Backend already running");
     return;
   }
 
-  const binName = process.platform === "win32" ? "forgehub-backend.exe" : "forgehub-backend";
-  const bin = path.join(process.resourcesPath, binName);
-  if (!fs.existsSync(bin)) {
-    backendStatus(`Backend binary not found: ${bin}`);
+  const bin = findBackendBinary();
+  if (!bin) {
+    backendStatus(`Backend binary not found in: ${process.resourcesPath}`);
     return;
   }
 
@@ -60,18 +161,22 @@ async function startBackend(): Promise<void> {
   fs.mkdirSync(userData, { recursive: true });
   const logFd = fs.openSync(path.join(userData, "forgehub-backend.log"), "a");
 
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    FORGEHUB_HOST: "127.0.0.1",
+    FORGEHUB_PORT: "8484",
+    FORGEHUB_DEFAULT_DATA_DIR: userData,
+    FORGEHUB_WORKFLOW_DIR: path.join(process.resourcesPath, "workflows"),
+    FORGEHUB_BUNDLED_WILDCARDS: path.join(process.resourcesPath, "wildcards"),
+    FORGEHUB_FRONTEND_DIR: "",
+  };
+  if (cliDataDir) {
+    env.FORGEHUB_CLI_DATA_DIR = cliDataDir;
+  }
+
   backendStatus("Starting backend…");
-  backendProc = spawn(bin, [], {
-    env: {
-      ...process.env,
-      FORGEHUB_HOST: "127.0.0.1",
-      FORGEHUB_PORT: "8484",
-      FORGEHUB_STORAGE_DIR: path.join(userData, "storage"),
-      FORGEHUB_SETTINGS_FILE: path.join(userData, "settings.json"),
-      FORGEHUB_WORKFLOW_DIR: path.join(process.resourcesPath, "workflows"),
-      FORGEHUB_BUNDLED_WILDCARDS: path.join(process.resourcesPath, "wildcards"),
-      FORGEHUB_FRONTEND_DIR: "",
-    },
+  backendProc = spawn(bin, cliDataDir ? ["--data-dir", cliDataDir] : [], {
+    env,
     stdio: ["ignore", logFd, logFd],
     windowsHide: true,
   });
@@ -132,7 +237,7 @@ function createWindow() {
 
 async function checkForUpdates() {
   try {
-    const res = await fetch("https://api.github.com/repos/huchukato/ForgeHub/releases/latest", {
+    const res = await fetch("https://api.github.com/repos/marcoscmonteiro/ForgeHub/releases/latest", {
       headers: { "User-Agent": "ForgeHub" },
     });
     if (!res.ok) return { error: `HTTP ${res.status}` };
@@ -169,12 +274,25 @@ ipcMain.handle("update:check", checkForUpdates);
 ipcMain.on("update:open", (_e, url) => {
   if (typeof url === "string" && url.startsWith("https://")) shell.openExternal(url);
 });
+ipcMain.handle("dialog:select-directory", async (_e, defaultPath?: string) => {
+  const opts: Electron.OpenDialogOptions = {
+    properties: ["openDirectory", "createDirectory"],
+    ...(typeof defaultPath === "string" && defaultPath && fs.existsSync(defaultPath)
+      ? { defaultPath }
+      : {}),
+  };
+  const res = win
+    ? await dialog.showOpenDialog(win, opts)
+    : await dialog.showOpenDialog(opts);
+  return res.canceled || !res.filePaths.length
+    ? { canceled: true }
+    : { canceled: false, path: res.filePaths[0] };
+});
 
 app.whenReady().then(createWindow);
 
 app.on("will-quit", () => {
-  backendProc?.kill();
-  backendProc = null;
+  stopBackend();
 });
 
 app.on("window-all-closed", () => {

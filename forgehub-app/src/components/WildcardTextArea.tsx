@@ -10,13 +10,14 @@ interface Props {
   onChange: (v: string) => void;
   presetPrefix?: string; // e.g. "qwen21/" → shows quick-insert chips for __prefix/*__ wildcards
   compact?: boolean;
+  refreshToken?: number;
 }
 
 // Textarea with TagForge wildcard autocomplete: typing "__" opens a
 // dropdown filtrato sul token corrente; Enter/Tab/click inseriscono __key__.
 // → (o click sulla chevron) apre le opzioni della wildcard selezionata e
 // permette di inserire un valore letterale invece del placeholder random.
-export default function WildcardTextArea({ client, value, onChange, presetPrefix, compact }: Props) {
+export default function WildcardTextArea({ client, value, onChange, presetPrefix, compact, refreshToken = 0 }: Props) {
   const t = useT();
   const [catalog, setCatalog] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -29,7 +30,7 @@ export default function WildcardTextArea({ client, value, onChange, presetPrefix
 
   useEffect(() => {
     client.listWildcards().then(setCatalog).catch(() => setCatalog([]));
-  }, [client]);
+  }, [client, refreshToken]);
 
   useEffect(() => {
     listRef.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" });

@@ -79,20 +79,31 @@ def sync_forgehub_workflows(target: pathlib.Path, upstream: list[str]) -> bool:
     return updated
 
 
+def apply_workflow_dir_for_current_storage() -> None:
+    """Point SETTINGS.workflow_dir at synced workflows in storage_dir if present, else base_workflow_dir."""
+    if os.getenv("FORGEHUB_NO_WORKFLOW_SYNC"):
+        SETTINGS.workflow_dir = SETTINGS.base_workflow_dir
+        return
+    target = SETTINGS.storage_dir / "workflows"
+    if target.is_dir() and any(target.rglob("*.json")):
+        SETTINGS.workflow_dir = target
+    else:
+        SETTINGS.workflow_dir = SETTINGS.base_workflow_dir
+
+
 def start_workflow_sync() -> None:
     """Point the catalog at the synced copy and refresh it in the background."""
+    apply_workflow_dir_for_current_storage()
     if os.getenv("FORGEHUB_NO_WORKFLOW_SYNC"):
         return
 
     target = SETTINGS.storage_dir / "workflows"
-    # A previous sync already populated the dir: use it right away.
-    if target.is_dir() and any(target.rglob("*.json")):
-        SETTINGS.workflow_dir = target
 
     def _run():
         try:
             if sync_forgehub_workflows(target, forgehub_workflow_list()):
-                SETTINGS.workflow_dir = target
+                if (SETTINGS.storage_dir / "workflows") == target:
+                    SETTINGS.workflow_dir = target
         except Exception as exc:
             print(f"[ForgeHub] workflow sync failed — bundled workflows: {exc}")
 

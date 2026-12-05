@@ -1,8 +1,9 @@
-import { HardDrive, MessageSquare, RefreshCw, Settings, X, Zap } from "lucide-react";
+import { AlertTriangle, FolderOpen, HardDrive, MessageSquare, RefreshCw, Settings, Trash2, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ForgeHubClient, ForgehubBridge, RunpodEndpoint, UpdateInfo } from "../api";
+import type { DataDirSource, ForgeHubClient, ForgeHubSettings, ForgehubBridge, RunpodEndpoint, StorageCleanupSummary, UpdateInfo } from "../api";
+import { formatBytes } from "./ActiveJobsBar";
 import { GALLERY_PAGE_SIZES, GalleryPaginationMode } from "./OutputsGallery";
-import { Button, Label, Select, TextInput } from "./ui";
+import { Badge, Button, Label, Select, TextInput } from "./ui";
 import { LANGUAGES, Language, format, useLang, useT } from "../i18n";
 
 const LLM_SERVICES = [
@@ -28,6 +29,8 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onSaved: (endpointId: string) => void;
+  onDataDirChanged?: (settings: ForgeHubSettings) => void;
+  onStorageCleaned?: (settings: ForgeHubSettings) => void;
   galleryMode: GalleryPaginationMode;
   onGalleryModeChange: (mode: GalleryPaginationMode) => void;
   galleryPageSize: number;
@@ -36,11 +39,25 @@ interface Props {
   onBatchConfirmThresholdChange: (threshold: number) => void;
 }
 
+function extractApiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const body = raw.replace(/^\d+:\s*/, "");
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed.detail === "string") return parsed.detail;
+  } catch {
+    /* plain text */
+  }
+  return body || raw;
+}
+
 export default function SettingsDialog({
   client,
   open,
   onClose,
   onSaved,
+  onDataDirChanged,
+  onStorageCleaned,
   galleryMode,
   onGalleryModeChange,
   galleryPageSize,
@@ -72,6 +89,29 @@ export default function SettingsDialog({
   const [s3Bucket, setS3Bucket] = useState("");
   const [s3Datacenter, setS3Datacenter] = useState("");
   const [batchConcurrency, setBatchConcurrency] = useState(1);
+  const [dataDirInfo, setDataDirInfo] = useState<{
+    active: string;
+    defaultDir: string;
+    configured: string;
+    cli: string;
+    source: DataDirSource;
+    fallback: boolean;
+    requested: string;
+    fallbackReason: string;
+  } | null>(null);
+  const [dataDirInput, setDataDirInput] = useState("");
+  const [copySettings, setCopySettings] = useState(true);
+  const [switchingDir, setSwitchingDir] = useState(false);
+  const [dirError, setDirError] = useState("");
+  const [dirSuccess, setDirSuccess] = useState("");
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [cleanupSummary, setCleanupSummary] = useState<StorageCleanupSummary | null>(null);
+  const [cleanupKeepSettings, setCleanupKeepSettings] = useState(true);
+  const [cleanupConfirmText, setCleanupConfirmText] = useState("");
+  const [cleanupRunning, setCleanupRunning] = useState(false);
+  const [cleanupError, setCleanupError] = useState("");
+  const [cleanupSuccess, setCleanupSuccess] = useState("");
   const bridge = (window as { forgehub?: ForgehubBridge }).forgehub;
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [updChecking, setUpdChecking] = useState(false);
@@ -118,34 +158,124 @@ export default function SettingsDialog({
     }
   };
 
+  const applyLoadedSettings = (s: ForgeHubSettings) => {
+    setEndpointId(s.runpod_endpoint_id);
+    setKeySet(s.runpod_api_key_set);
+    setApiKey("");
+    const svc = LLM_SERVICES.find((x) => x.url === s.chat_llm_url);
+    const defSvc = LLM_SERVICES.find((x) => x.id === "runpod-glm")!;
+    setService(svc?.id ?? (s.chat_llm_url ? "custom" : "runpod-glm"));
+    setLlmUrl(s.chat_llm_url || defSvc.url);
+    setLlmModel(s.chat_llm_model);
+    setLlmKeySet(s.chat_llm_key_set);
+    setLlmKey("");
+    setS3IdSet(s.runpod_s3_access_id_set);
+    setS3SecretSet(s.runpod_s3_access_secret_set);
+    setS3Bucket(s.runpod_s3_bucket);
+    setS3Datacenter(s.runpod_s3_datacenter);
+    setBatchConcurrency(Math.max(1, Math.min(10, Number(s.batch_concurrency ?? 1) || 1)));
+    setS3AccessId("");
+    setS3AccessSecret("");
+    setEndpoints([]);
+    setDetectMsg("");
+
+    if (s.data_dir !== undefined) {
+      const info = {
+        active: s.data_dir || "",
+        defaultDir: s.default_data_dir || "",
+        configured: s.configured_data_dir || "",
+        cli: s.cli_data_dir || "",
+        source: (s.data_dir_source || "default") as DataDirSource,
+        fallback: Boolean(s.data_dir_fallback),
+        requested: s.data_dir_requested || "",
+        fallbackReason: s.data_dir_fallback_reason || "",
+      };
+      setDataDirInfo(info);
+      setDataDirInput(info.configured || info.active);
+    }
+
+    if (s.runpod_api_key_set && !s.runpod_endpoint_id) detect("");
+    if (s.chat_llm_url && (s.chat_llm_key_set || !serviceNeedsKey(svc?.id ?? "custom"))) {
+      fetchModels(s.chat_llm_url, s.chat_llm_key_set || !serviceNeedsKey(svc?.id ?? "custom"));
+    } else if (!s.chat_llm_url && s.runpod_api_key_set) {
+      fetchModels(defSvc.url, true);
+    } else {
+      setModels([]);
+    }
+  };
+
   const load = async () => {
+    setDirError("");
+    setDirSuccess("");
+    setCleanupOpen(false);
+    setCleanupError("");
+    setCleanupSuccess("");
+    setError("");
     try {
       const s = await client.getSettings();
-      setEndpointId(s.runpod_endpoint_id);
-      setKeySet(s.runpod_api_key_set);
-      setApiKey("");
-      const svc = LLM_SERVICES.find((x) => x.url === s.chat_llm_url);
-      const defSvc = LLM_SERVICES.find((x) => x.id === "runpod-glm")!;
-      setService(svc?.id ?? (s.chat_llm_url ? "custom" : "runpod-glm"));
-      setLlmUrl(s.chat_llm_url || defSvc.url);
-      setLlmModel(s.chat_llm_model);
-      setLlmKeySet(s.chat_llm_key_set);
-      setLlmKey("");
-      setS3IdSet(s.runpod_s3_access_id_set);
-      setS3SecretSet(s.runpod_s3_access_secret_set);
-      setS3Bucket(s.runpod_s3_bucket);
-      setS3Datacenter(s.runpod_s3_datacenter);
-      setBatchConcurrency(Math.max(1, Math.min(10, Number(s.batch_concurrency ?? 1) || 1)));
-      setS3AccessId("");
-      setS3AccessSecret("");
-      if (s.runpod_api_key_set && !s.runpod_endpoint_id) detect("");
-      if (s.chat_llm_url && (s.chat_llm_key_set || !serviceNeedsKey(svc?.id ?? "custom"))) {
-        fetchModels(s.chat_llm_url, s.chat_llm_key_set || !serviceNeedsKey(svc?.id ?? "custom"));
-      } else if (!s.chat_llm_url && s.runpod_api_key_set) {
-        fetchModels(defSvc.url, true);
-      }
+      applyLoadedSettings(s);
     } catch {
       /* backend without /settings */
+    }
+  };
+
+  const openCleanupModal = async () => {
+    setCleanupOpen(true);
+    setCleanupKeepSettings(true);
+    setCleanupConfirmText("");
+    setCleanupError("");
+    setCleanupSuccess("");
+    setCleanupLoading(true);
+    setCleanupSummary(null);
+    try {
+      const sum = await client.getStorageCleanupSummary();
+      setCleanupSummary(sum);
+    } catch (e) {
+      setCleanupError(extractApiError(e));
+    } finally {
+      setCleanupLoading(false);
+    }
+  };
+
+  const runStorageCleanup = async () => {
+    if (cleanupConfirmText.trim() !== "YES") return;
+    setCleanupRunning(true);
+    setCleanupError("");
+    try {
+      const res = await client.cleanupStorage({
+        confirm: "YES",
+        keepSettings: cleanupKeepSettings,
+      });
+      applyLoadedSettings(res.settings);
+      onStorageCleaned?.(res.settings);
+      setCleanupOpen(false);
+      setCleanupConfirmText("");
+      const fmtSize = res.deleted_bytes <= 0 ? "0 B" : formatBytes(res.deleted_bytes);
+      const baseMsg = format(t.storageCleanupDone, res.deleted_files, fmtSize);
+      const warnMsg = res.skipped_errors.length > 0
+        ? ` ${format(t.storageCleanupSkipped, res.skipped_errors.length)}`
+        : "";
+      setCleanupSuccess(`${baseMsg}${warnMsg}`);
+    } catch (e) {
+      setCleanupError(extractApiError(e));
+    } finally {
+      setCleanupRunning(false);
+    }
+  };
+
+  const applyDataDir = async (targetPath: string) => {
+    setSwitchingDir(true);
+    setDirError("");
+    setDirSuccess("");
+    try {
+      const s = await client.setDataDir(targetPath, { copySettings });
+      applyLoadedSettings(s);
+      setDirSuccess(t.dataDirChangedNotice);
+      onDataDirChanged?.(s);
+    } catch (e) {
+      setDirError(extractApiError(e));
+    } finally {
+      setSwitchingDir(false);
     }
   };
 
@@ -294,6 +424,157 @@ export default function SettingsDialog({
                 {t.updateCheck}
               </button>
             </span>
+          </div>
+        )}
+
+        {dataDirInfo && (
+          <div className="mb-5 space-y-2.5 rounded-lg border border-border bg-panel px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                <FolderOpen size={12} className="text-accent" />
+                {t.dataDirSection}
+              </div>
+              <Badge
+                tone={
+                  dataDirInfo.source === "fallback"
+                    ? "warning"
+                    : dataDirInfo.source === "default"
+                      ? "muted"
+                      : "accent"
+                }
+              >
+                {dataDirInfo.source === "fallback"
+                  ? t.dataDirSourceFallback
+                  : dataDirInfo.source === "cli"
+                    ? t.dataDirSourceCli
+                    : dataDirInfo.source === "env"
+                      ? t.dataDirSourceEnv
+                      : dataDirInfo.source === "config"
+                        ? t.dataDirSourceCustom
+                        : t.dataDirSourceDefault}
+              </Badge>
+            </div>
+
+            <div>
+              <div className="mb-1 text-[10px] uppercase tracking-[0.06em] text-faint">{t.dataDirActive}</div>
+              <div className="select-all break-all rounded-md border border-border bg-bg-elev px-2.5 py-1.5 font-mono text-[11px] text-text">
+                {dataDirInfo.active}
+              </div>
+            </div>
+
+            {dataDirInfo.fallback && (
+              <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[11px] text-warning">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="break-all">
+                    {format(t.dataDirFallbackBanner, dataDirInfo.requested, dataDirInfo.active)}
+                  </div>
+                  {dataDirInfo.fallbackReason && (
+                    <div className="text-[10px] opacity-85">
+                      {format(t.dataDirFallbackReason, dataDirInfo.fallbackReason)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {dataDirInfo.source === "cli" && (
+              <div className="rounded-md border border-accent/30 bg-accent/10 px-2.5 py-1.5 text-[10px] text-muted">
+                {t.dataDirCliHint}
+              </div>
+            )}
+
+            <div>
+              <Label>{t.dataDirInputLabel}</Label>
+              <div className="flex gap-2">
+                <TextInput
+                  value={dataDirInput}
+                  onChange={(e) => setDataDirInput(e.target.value)}
+                  placeholder={t.dataDirPlaceholder}
+                  className="font-mono text-[12px]"
+                />
+                {bridge?.selectDirectory && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={switchingDir}
+                    onClick={async () => {
+                      const res = await bridge.selectDirectory!(dataDirInput || dataDirInfo.active);
+                      if (!res.canceled && res.path) setDataDirInput(res.path);
+                    }}
+                    className="shrink-0 px-3 py-1.5 text-[12px]"
+                  >
+                    {t.dataDirBrowse}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2 text-[11px] text-muted">
+              <input
+                type="checkbox"
+                checked={copySettings}
+                onChange={(e) => setCopySettings(e.target.checked)}
+                className="mt-0.5 accent-[var(--color-accent)]"
+              />
+              <span>
+                <span className="block text-text">{t.dataDirCopySettings}</span>
+                <span className="block text-[10px] text-faint">{t.dataDirCopySettingsHint}</span>
+              </span>
+            </label>
+
+            {dirError && (
+              <div className="rounded-md bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
+                {dirError}
+              </div>
+            )}
+            {dirSuccess && (
+              <div className="rounded-md bg-success/10 px-2.5 py-1.5 text-[11px] text-success">
+                {dirSuccess}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              {(dataDirInfo.source !== "default" || Boolean(dataDirInfo.configured)) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={switchingDir}
+                  onClick={() => void applyDataDir("")}
+                  className="px-3 py-1.5 text-[11px]"
+                >
+                  {t.dataDirResetDefault}
+                </Button>
+              )}
+              <Button
+                type="button"
+                disabled={switchingDir || !dataDirInput.trim()}
+                onClick={() => void applyDataDir(dataDirInput.trim())}
+                className="px-3 py-1.5 text-[11px]"
+              >
+                {switchingDir ? t.dataDirApplying : t.dataDirApply}
+              </Button>
+            </div>
+
+            <div className="border-t border-border/70 pt-2.5">
+              {cleanupSuccess && (
+                <div className="mb-2 rounded-md bg-success/10 px-2.5 py-1.5 text-[11px] text-success">
+                  {cleanupSuccess}
+                </div>
+              )}
+              <div className="flex items-center justify-end">
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={switchingDir}
+                  onClick={() => void openCleanupModal()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-[11px]"
+                >
+                  <Trash2 size={12} />
+                  {t.storageCleanupButton}
+                </Button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -531,6 +812,173 @@ export default function SettingsDialog({
           </Button>
         </div>
       </div>
+
+      {cleanupOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!cleanupRunning) setCleanupOpen(false);
+          }}
+        >
+          <div
+            className="max-h-[90vh] w-[460px] overflow-y-auto rounded-2xl border border-danger/40 bg-panel p-5 shadow-[var(--shadow-pop)]"
+            style={{ animation: "fh-fade-up .15s ease-out" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-danger">
+                <Trash2 size={15} />
+                {t.storageCleanupTitle}
+              </div>
+              <button
+                type="button"
+                disabled={cleanupRunning}
+                onClick={() => setCleanupOpen(false)}
+                className="rounded-md p-1 text-muted hover:bg-panel-hover hover:text-text disabled:opacity-40"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="mb-3 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2.5 text-[12px] leading-relaxed text-danger">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>{t.storageCleanupWarning}</span>
+            </div>
+
+            {cleanupLoading && (
+              <div className="py-6 text-center text-[12px] text-muted">
+                {t.storageCleanupLoading}
+              </div>
+            )}
+
+            {cleanupSummary && (
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
+                    {t.storageCleanupBaseDir}
+                  </div>
+                  <div className="select-all break-all rounded-md border border-border bg-bg-elev px-2.5 py-1.5 font-mono text-[11px] text-text">
+                    {cleanupSummary.data_dir}
+                  </div>
+                </div>
+
+                {(() => {
+                  const fmtSize = (b: number) => (b <= 0 ? "0 B" : formatBytes(b));
+                  const cats = cleanupSummary.categories;
+                  const totals = cleanupKeepSettings
+                    ? cleanupSummary.totals_keep_settings
+                    : cleanupSummary.totals_reset_all;
+                  const rows = [
+                    { label: t.storageCleanupOutputs, files: cats.outputs.files, bytes: cats.outputs.bytes },
+                    { label: t.storageCleanupUploads, files: cats.uploads.files, bytes: cats.uploads.bytes },
+                    { label: t.storageCleanupThumbs, files: cats.thumbs.files, bytes: cats.thumbs.bytes },
+                    {
+                      label: `${t.storageCleanupDatabase} (${format(t.storageCleanupDatabaseDetail, cats.database.jobs, cats.database.batches)})`,
+                      files: cats.database.files,
+                      bytes: cats.database.bytes,
+                    },
+                  ];
+                  if (!cleanupKeepSettings && cats.settings.exists) {
+                    rows.push({
+                      label: t.storageCleanupSettings,
+                      files: cats.settings.files,
+                      bytes: cats.settings.bytes,
+                    });
+                  }
+                  return (
+                    <div className="rounded-lg border border-border bg-bg-elev/70 p-3 text-[11px]">
+                      <div className="space-y-1.5">
+                        {rows.map((r) => (
+                          <div key={r.label} className="flex items-center justify-between gap-2 text-muted">
+                            <span className="min-w-0 truncate">{r.label}</span>
+                            <span className="shrink-0 font-mono tabular-nums text-text">
+                              {format(t.storageCleanupFilesCount, r.files)} · {fmtSize(r.bytes)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2 font-semibold text-text">
+                        <span>{t.storageCleanupTotal}</span>
+                        <span className="font-mono tabular-nums text-danger">
+                          {format(t.storageCleanupFilesCount, totals.files)} · {fmtSize(totals.bytes)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="text-[10px] text-faint">
+                  {t.storageCleanupPreservedHint}
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-bg-elev/40 px-2.5 py-2 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={cleanupKeepSettings}
+                    onChange={(e) => setCleanupKeepSettings(e.target.checked)}
+                    disabled={cleanupRunning}
+                    className="mt-0.5 accent-[var(--color-accent)]"
+                  />
+                  <span>
+                    <span className="block font-medium text-text">{t.storageCleanupKeepSettings}</span>
+                    <span className="block text-[10px] text-faint">{t.storageCleanupKeepSettingsHint}</span>
+                  </span>
+                </label>
+
+                {cleanupSummary.has_active_work && (
+                  <div className="rounded-md border border-danger/40 bg-danger/10 px-2.5 py-2 text-[11px] text-danger">
+                    {t.storageCleanupActiveBlocked}
+                  </div>
+                )}
+
+                <div>
+                  <Label>{t.storageCleanupConfirmLabel}</Label>
+                  <TextInput
+                    value={cleanupConfirmText}
+                    onChange={(e) => setCleanupConfirmText(e.target.value)}
+                    placeholder={t.storageCleanupConfirmPlaceholder}
+                    disabled={cleanupRunning || cleanupSummary.has_active_work}
+                    className="font-mono text-[13px]"
+                    autoFocus
+                  />
+                </div>
+              </div>
+            )}
+
+            {cleanupError && (
+              <div className="mt-3 rounded-md bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
+                {cleanupError}
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={cleanupRunning}
+                onClick={() => setCleanupOpen(false)}
+              >
+                {t.cancel}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={
+                  cleanupRunning ||
+                  cleanupLoading ||
+                  !cleanupSummary ||
+                  cleanupSummary.has_active_work ||
+                  cleanupConfirmText.trim() !== "YES"
+                }
+                onClick={() => void runStorageCleanup()}
+              >
+                {cleanupRunning ? t.storageCleanupRunning : t.storageCleanupConfirmButton}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
