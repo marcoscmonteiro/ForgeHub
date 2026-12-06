@@ -148,6 +148,11 @@ export interface Translations {
   s3AccessSecret: string;
   s3Volume: string;
   s3Datacenter: string;
+  s3Detect: string;
+  s3Detecting: string;
+  s3AutoFilled: string;
+  s3NoVolume: string;
+  s3EndpointNotFound: string;
   save: string;
   saving: string;
 
@@ -361,6 +366,11 @@ export const translations: Record<Language, Translations> = {
     s3AccessSecret: "S3 Access Secret",
     s3Volume: "Network volume ID",
     s3Datacenter: "Datacenter",
+    s3Detect: "Detect from endpoint",
+    s3Detecting: "Detecting…",
+    s3AutoFilled: "Auto-filled from {0}",
+    s3NoVolume: "No network volume attached to this endpoint",
+    s3EndpointNotFound: "Endpoint not found in this RunPod account",
     save: "Save",
     saving: "Saving…",
     dataDirSection: "Data storage folder",
@@ -565,6 +575,11 @@ export const translations: Record<Language, Translations> = {
     s3AccessSecret: "S3 Access Secret",
     s3Volume: "Network volume ID",
     s3Datacenter: "Datacenter",
+    s3Detect: "Rileva dall'endpoint",
+    s3Detecting: "Rilevamento…",
+    s3AutoFilled: "Compilato automaticamente da {0}",
+    s3NoVolume: "Nessun network volume collegato a questo endpoint",
+    s3EndpointNotFound: "Endpoint non trovato in questo account RunPod",
     save: "Salva",
     saving: "Salvataggio…",
     dataDirSection: "Cartella archiviazione dati",
@@ -769,6 +784,11 @@ export const translations: Record<Language, Translations> = {
     s3AccessSecret: "S3 Access Secret",
     s3Volume: "Network volume ID",
     s3Datacenter: "Datacenter",
+    s3Detect: "Detectar desde el endpoint",
+    s3Detecting: "Detectando…",
+    s3AutoFilled: "Autocompletado desde {0}",
+    s3NoVolume: "No hay ningún network volume adjunto a este endpoint",
+    s3EndpointNotFound: "Endpoint no encontrado en esta cuenta de RunPod",
     save: "Guardar",
     saving: "Guardando…",
     dataDirSection: "Carpeta de almacenamiento de datos",

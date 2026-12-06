@@ -115,10 +115,24 @@ export interface RunpodEndpoint {
   kind?: "serverless" | "pod";
   status?: string;
   port8000?: boolean;
+  networkVolumeId?: string;
+  networkVolumeName?: string;
+  datacenter?: string;
 }
 
 export interface RunpodEndpointsResponse {
   endpoints: RunpodEndpoint[];
+  warnings?: string[];
+}
+
+export interface RunpodStorageDetection {
+  found: boolean;
+  endpointId: string;
+  endpointName?: string;
+  kind?: "serverless" | "pod" | "";
+  networkVolumeId: string;
+  networkVolumeName?: string;
+  datacenter: string;
   warnings?: string[];
 }
 
@@ -391,6 +405,14 @@ export class ForgeHubClient {
     const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
     const data = await this.request<RunpodEndpointsResponse>(`/runpod/endpoints${qs}`);
     return { endpoints: data.endpoints ?? [], warnings: data.warnings };
+  }
+
+  async detectRunpodStorage(endpointId?: string, apiKey?: string): Promise<RunpodStorageDetection> {
+    const params = new URLSearchParams();
+    if (endpointId) params.set("endpoint_id", endpointId);
+    if (apiKey) params.set("api_key", apiKey);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return this.request<RunpodStorageDetection>(`/runpod/endpoint-storage${qs}`);
   }
 
   async listWildcards(): Promise<string[]> {

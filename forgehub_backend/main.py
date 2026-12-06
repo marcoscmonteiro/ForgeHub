@@ -426,6 +426,18 @@ async def runpod_endpoints(api_key: str = ""):
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+@app.get("/runpod/endpoint-storage")
+async def runpod_endpoint_storage(endpoint_id: str = "", api_key: str = ""):
+    from forgehub_backend.runpod_client import detect_endpoint_storage
+    target = (endpoint_id or SETTINGS.runpod_endpoint_id or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Endpoint ID or Pod URL not set")
+    try:
+        return await detect_endpoint_storage(target, api_key or None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
 @app.get("/workflows")
 async def list_workflows() -> WorkflowListResponse:
     catalog = _get_catalog()

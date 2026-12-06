@@ -88,6 +88,8 @@ export default function SettingsDialog({
   const [s3SecretSet, setS3SecretSet] = useState(false);
   const [s3Bucket, setS3Bucket] = useState("");
   const [s3Datacenter, setS3Datacenter] = useState("");
+  const [s3Detecting, setS3Detecting] = useState(false);
+  const [s3DetectMsg, setS3DetectMsg] = useState("");
   const [batchConcurrency, setBatchConcurrency] = useState(1);
   const [dataDirInfo, setDataDirInfo] = useState<{
     active: string;
@@ -116,6 +118,39 @@ export default function SettingsDialog({
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [updChecking, setUpdChecking] = useState(false);
 
+  const applyEndpointStorage = (ep: RunpodEndpoint) => {
+    if (ep.networkVolumeId || ep.datacenter) {
+      if (ep.networkVolumeId) setS3Bucket(ep.networkVolumeId);
+      if (ep.datacenter) setS3Datacenter(ep.datacenter.toLowerCase());
+      setS3DetectMsg(format(t.s3AutoFilled, ep.name || ep.id));
+    } else {
+      setS3DetectMsg(t.s3NoVolume);
+    }
+  };
+
+  const detectStorage = async () => {
+    const target = endpointId.trim();
+    if (!target) return;
+    setS3Detecting(true);
+    setS3DetectMsg("");
+    try {
+      const res = await client.detectRunpodStorage(target, apiKey || undefined);
+      if (!res.found) {
+        setS3DetectMsg(t.s3EndpointNotFound);
+      } else if (res.networkVolumeId || res.datacenter) {
+        if (res.networkVolumeId) setS3Bucket(res.networkVolumeId);
+        if (res.datacenter) setS3Datacenter(res.datacenter.toLowerCase());
+        setS3DetectMsg(format(t.s3AutoFilled, res.endpointName || res.endpointId));
+      } else {
+        setS3DetectMsg(t.s3NoVolume);
+      }
+    } catch (e) {
+      setS3DetectMsg(String(e).replace(/^Error:\s*/, "").slice(0, 160));
+    } finally {
+      setS3Detecting(false);
+    }
+  };
+
   const detect = async (key = apiKey) => {
     setDetecting(true);
     setDetectMsg("");
@@ -127,12 +162,18 @@ export default function SettingsDialog({
         setDetectMsg(`${t.noEndpoints}${warnSuffix}`);
       } else if (eps.length === 1) {
         setEndpointId(eps[0].id);
+        applyEndpointStorage(eps[0]);
         const tag = eps[0].kind === "pod" ? "[Pod] " : eps[0].kind === "serverless" ? "[Serverless] " : "";
         setDetectMsg(`Selected ${tag}${eps[0].name || eps[0].id}${warnSuffix}`);
       } else {
         const podsCount = eps.filter((e) => e.kind === "pod").length;
         const svCount = eps.filter((e) => e.kind !== "pod").length;
         setDetectMsg(`${eps.length} detected (${podsCount} Pod, ${svCount} Serverless) — pick one below${warnSuffix}`);
+        const currentTarget = endpointId.trim().replace(/\/+$/, "");
+        if (currentTarget && !s3Bucket.trim() && !s3Datacenter.trim()) {
+          const matched = eps.find((ep) => ep.id.replace(/\/+$/, "") === currentTarget);
+          if (matched) applyEndpointStorage(matched);
+        }
       }
     } catch (e) {
       setEndpoints([]);
@@ -181,6 +222,7 @@ export default function SettingsDialog({
     setS3AccessSecret("");
     setEndpoints([]);
     setDetectMsg("");
+    setS3DetectMsg("");
 
     if (s.data_dir !== undefined) {
       const info = {
@@ -638,7 +680,12 @@ export default function SettingsDialog({
           return (
             <Select
               value={endpointId}
-              onChange={(e) => setEndpointId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setEndpointId(nextId);
+                const picked = endpoints.find((ep) => ep.id === nextId);
+                if (picked) applyEndpointStorage(picked);
+              }}
               className="mb-2 font-mono"
             >
               <option value="">{t.pickEndpoint}</option>
@@ -696,7 +743,18 @@ export default function SettingsDialog({
           placeholder="rps_…"
           className="mb-3 font-mono"
         />
-        <Label>{t.s3Volume}</Label>
+        <div className="flex items-center justify-between">
+          <Label>{t.s3Volume}</Label>
+          <button
+            type="button"
+            onClick={detectStorage}
+            disabled={s3Detecting || !endpointId.trim()}
+            className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline disabled:opacity-50"
+          >
+            <RefreshCw size={10} className={s3Detecting ? "animate-spin" : ""} />
+            {s3Detecting ? t.s3Detecting : t.s3Detect}
+          </button>
+        </div>
         <TextInput
           value={s3Bucket}
           onChange={(e) => setS3Bucket(e.target.value.trim())}
@@ -710,6 +768,7 @@ export default function SettingsDialog({
           placeholder="us-ne-1"
           className="mb-4 font-mono"
         />
+        {s3DetectMsg && <div className="-mt-2 mb-3 text-[10px] text-muted">{s3DetectMsg}</div>}
 
         <div className="mb-3 mt-5 flex items-center gap-2 border-b border-border pb-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
           <span className="flex h-5 w-5 items-center justify-center rounded-md border border-accent/40 bg-accent/15 text-accent">

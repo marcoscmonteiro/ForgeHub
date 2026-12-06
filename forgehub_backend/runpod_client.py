@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import aiohttp
@@ -40,6 +41,73 @@ def _pod_gpu_label(pod: dict[str, Any]) -> str:
     return ""
 
 
+_POD_URL_RE = re.compile(r"^https?://([a-zA-Z0-9]+)-\d+\.proxy\.runpod\.net$", re.IGNORECASE)
+
+
+def _extract_network_volume_id(obj: dict[str, Any]) -> str:
+    mounts = obj.get("mounts")
+    if isinstance(mounts, dict):
+        network = mounts.get("network")
+        if isinstance(network, list):
+            fallback_id = ""
+            for entry in network:
+                if not isinstance(entry, dict):
+                    continue
+                vid = str(entry.get("volumeId") or entry.get("id") or "").strip()
+                if not vid:
+                    continue
+                if entry.get("path") == "/workspace":
+                    return vid
+                if not fallback_id:
+                    fallback_id = vid
+            if fallback_id:
+                return fallback_id
+
+    net_vols = obj.get("networkVolumes")
+    if isinstance(net_vols, list):
+        for entry in net_vols:
+            if isinstance(entry, str) and entry.strip():
+                return entry.strip()
+            if isinstance(entry, dict):
+                vid = str(entry.get("id") or entry.get("volumeId") or "").strip()
+                if vid:
+                    return vid
+
+    direct = obj.get("networkVolumeId")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    return ""
+
+
+async def _fetch_network_volumes(session: aiohttp.ClientSession) -> dict[str, dict[str, str]]:
+    async with session.get("https://api.runpod.io/v2/network-volumes") as resp:
+        body = await resp.text()
+        if not resp.ok:
+            raise RuntimeError(f"NetworkVolumes HTTP {resp.status}: {body[:200]}")
+        data = json.loads(body)
+
+    items = data if isinstance(data, list) else (
+        data.get("networkVolumes")
+        if isinstance(data, dict) and isinstance(data.get("networkVolumes"), list)
+        else next((v for v in data.values() if isinstance(v, list)), [])
+        if isinstance(data, dict) else []
+    )
+    volumes: dict[str, dict[str, str]] = {}
+    for vol in items:
+        if not isinstance(vol, dict):
+            continue
+        vol_id = str(vol.get("id") or "").strip()
+        if not vol_id:
+            continue
+        dc = str(vol.get("dataCenter") or vol.get("dataCenterId") or "").strip().lower()
+        volumes[vol_id] = {
+            "id": vol_id,
+            "name": str(vol.get("name") or "").strip(),
+            "datacenter": dc,
+        }
+    return volumes
+
+
 async def _fetch_serverless(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
     async with session.get("https://api.runpod.io/v2/serverless") as resp:
         body = await resp.text()
@@ -48,18 +116,27 @@ async def _fetch_serverless(session: aiohttp.ClientSession) -> list[dict[str, An
         data = json.loads(body)
     items = data if isinstance(data, list) else next(
         (v for v in data.values() if isinstance(v, list)), [])
-    return [
-        {
+    endpoints: list[dict[str, Any]] = []
+    for ep in items:
+        if not isinstance(ep, dict) or not ep.get("id"):
+            continue
+        dc_ids = ep.get("dataCenterIds")
+        dc = (
+            str(dc_ids[0]).strip().lower()
+            if isinstance(dc_ids, list) and dc_ids and isinstance(dc_ids[0], str)
+            else ""
+        )
+        endpoints.append({
             "id": ep.get("id", ""),
             "name": ep.get("name", ""),
             "gpus": ",".join(ep.get("gpu", {}).get("pools") or []),
             "workers": (ep.get("workers") or {}).get("max"),
             "createdAt": ep.get("createdAt", ""),
             "kind": "serverless",
-        }
-        for ep in items
-        if isinstance(ep, dict) and ep.get("id")
-    ]
+            "networkVolumeId": _extract_network_volume_id(ep),
+            "datacenter": dc,
+        })
+    return endpoints
 
 
 async def _fetch_pods(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
@@ -96,6 +173,8 @@ async def _fetch_pods(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
             "kind": "pod",
             "status": status or "RUNNING",
             "port8000": has_port_8000,
+            "networkVolumeId": _extract_network_volume_id(pod),
+            "datacenter": str(pod.get("dataCenterId") or "").strip().lower(),
         })
     return pods
 
@@ -111,9 +190,10 @@ async def list_endpoints_with_warnings(
         timeout=aiohttp.ClientTimeout(total=20),
         headers={"Authorization": f"Bearer {key}"},
     ) as session:
-        sv_res, pod_res = await asyncio.gather(
+        sv_res, pod_res, vol_res = await asyncio.gather(
             _fetch_serverless(session),
             _fetch_pods(session),
+            _fetch_network_volumes(session),
             return_exceptions=True,
         )
 
@@ -133,7 +213,64 @@ async def list_endpoints_with_warnings(
     if isinstance(sv_res, BaseException) and isinstance(pod_res, BaseException):
         raise RuntimeError(f"RunPod lookup failed ({sv_res}; {pod_res})")
 
+    if isinstance(vol_res, dict):
+        for ep in endpoints:
+            vol_id = ep.get("networkVolumeId") or ""
+            vol = vol_res.get(vol_id)
+            if vol:
+                if vol.get("datacenter"):
+                    ep["datacenter"] = vol["datacenter"]
+                if vol.get("name"):
+                    ep["networkVolumeName"] = vol["name"]
+
     return endpoints, warnings
+
+
+def _extract_pod_id(value: str) -> str:
+    m = _POD_URL_RE.match(value.strip().rstrip("/"))
+    return m.group(1).lower() if m else ""
+
+
+async def detect_endpoint_storage(
+    endpoint_id: str,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Resolve network volume ID and datacenter for the given Endpoint ID or Pod URL."""
+    target = endpoint_id.strip().rstrip("/")
+    endpoints, warnings = await list_endpoints_with_warnings(api_key)
+    target_pod_id = _extract_pod_id(target) or target.lower()
+
+    matched: dict[str, Any] | None = None
+    for ep in endpoints:
+        ep_id = str(ep.get("id") or "").strip().rstrip("/")
+        if ep_id == target:
+            matched = ep
+            break
+        ep_pod_id = _extract_pod_id(ep_id)
+        if ep_pod_id and ep_pod_id == target_pod_id:
+            matched = ep
+            break
+
+    if matched is None:
+        return {
+            "found": False,
+            "endpointId": target,
+            "networkVolumeId": "",
+            "networkVolumeName": "",
+            "datacenter": "",
+            "warnings": warnings,
+        }
+
+    return {
+        "found": True,
+        "endpointId": matched["id"],
+        "endpointName": matched.get("name", ""),
+        "kind": matched.get("kind", ""),
+        "networkVolumeId": matched.get("networkVolumeId", ""),
+        "networkVolumeName": matched.get("networkVolumeName", ""),
+        "datacenter": matched.get("datacenter", ""),
+        "warnings": warnings,
+    }
 
 
 async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:

@@ -437,8 +437,12 @@ async def test_list_endpoints_with_warnings_partial_failure(monkeypatch):
             "port8000": True,
         }]
 
+    async def ok_vols(session):
+        return {}
+
     monkeypatch.setattr(runpod_client, "_fetch_serverless", fail_serverless)
     monkeypatch.setattr(runpod_client, "_fetch_pods", ok_pods)
+    monkeypatch.setattr(runpod_client, "_fetch_network_volumes", ok_vols)
 
     endpoints, warnings = await runpod_client.list_endpoints_with_warnings("rpa_test")
     assert len(endpoints) == 1
@@ -456,8 +460,12 @@ async def test_list_endpoints_with_warnings_both_fail(monkeypatch):
     async def fail_pods(session):
         raise RuntimeError("Pods HTTP 401")
 
+    async def ok_vols(session):
+        return {}
+
     monkeypatch.setattr(runpod_client, "_fetch_serverless", fail_serverless)
     monkeypatch.setattr(runpod_client, "_fetch_pods", fail_pods)
+    monkeypatch.setattr(runpod_client, "_fetch_network_volumes", ok_vols)
 
     with pytest.raises(RuntimeError, match="RunPod lookup failed"):
         await runpod_client.list_endpoints_with_warnings("rpa_test")
@@ -474,8 +482,10 @@ async def test_fetch_pods_parses_v2_pods_schema():
                 "id": "scmm08mwlkrq5k",
                 "name": "remote_bronze_viper",
                 "status": "RUNNING",
+                "dataCenterId": "EU-RO-1",
                 "ports": ["8188/http", "8000/http", "22/tcp"],
                 "gpu": {"count": 1, "id": "NVIDIA GeForce RTX 5090"},
+                "mounts": {"network": [{"path": "/workspace", "volumeId": "2o6am3asrt"}]},
                 "createdAt": "2026-12-05T21:51:58.546Z",
             },
             {
@@ -508,3 +518,126 @@ async def test_fetch_pods_parses_v2_pods_schema():
     assert pods[0]["gpus"] == "NVIDIA GeForce RTX 5090"
     assert pods[0]["kind"] == "pod"
     assert pods[0]["port8000"] is True
+    assert pods[0]["networkVolumeId"] == "2o6am3asrt"
+    assert pods[0]["datacenter"] == "eu-ro-1"
+
+
+@pytest.mark.asyncio
+async def test_fetch_serverless_extracts_storage_metadata():
+    from forgehub_backend import runpod_client
+
+    sample_sv = {
+        "endpoints": [
+            {
+                "id": "wr4jxv5sl73i31",
+                "name": "Minimax H3 Serverless",
+                "dataCenterIds": ["EUR-IS-1"],
+                "networkVolumes": ["qz5atm8f7d"],
+                "gpu": {"pools": ["BLACKWELL_96"]},
+                "workers": {"max": 1},
+                "createdAt": "2026-12-06T01:31:16.192Z",
+            }
+        ]
+    }
+
+    class FakeResp:
+        ok = True
+        status = 200
+        async def text(self):
+            import json
+            return json.dumps(sample_sv)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class FakeSession:
+        def get(self, url):
+            assert url == "https://api.runpod.io/v2/serverless"
+            return FakeResp()
+
+    eps = await runpod_client._fetch_serverless(FakeSession())
+    assert len(eps) == 1
+    assert eps[0]["networkVolumeId"] == "qz5atm8f7d"
+    assert eps[0]["datacenter"] == "eur-is-1"
+
+
+@pytest.mark.asyncio
+async def test_list_endpoints_with_warnings_enriches_from_network_volumes(monkeypatch):
+    from forgehub_backend import runpod_client
+
+    async def ok_serverless(session):
+        return [{
+            "id": "ep_multi_dc",
+            "name": "Multi DC Endpoint",
+            "gpus": "ADA_48_PRO",
+            "workers": 1,
+            "createdAt": "",
+            "kind": "serverless",
+            "networkVolumeId": "vol123",
+            "datacenter": "us-ca-1",
+        }]
+
+    async def ok_pods(session):
+        return []
+
+    async def ok_vols(session):
+        return {
+            "vol123": {
+                "id": "vol123",
+                "name": "Exact EU Volume",
+                "datacenter": "eu-ro-1",
+            }
+        }
+
+    monkeypatch.setattr(runpod_client, "_fetch_serverless", ok_serverless)
+    monkeypatch.setattr(runpod_client, "_fetch_pods", ok_pods)
+    monkeypatch.setattr(runpod_client, "_fetch_network_volumes", ok_vols)
+
+    endpoints, warnings = await runpod_client.list_endpoints_with_warnings("rpa_test")
+    assert warnings == []
+    assert endpoints[0]["datacenter"] == "eu-ro-1"
+    assert endpoints[0]["networkVolumeName"] == "Exact EU Volume"
+
+
+@pytest.mark.asyncio
+async def test_detect_endpoint_storage_matches_serverless_and_pod(monkeypatch):
+    from forgehub_backend import runpod_client
+
+    async def fake_list(api_key=None):
+        return (
+            [
+                {
+                    "id": "wr4jxv5sl73i31",
+                    "name": "Minimax H3 Serverless",
+                    "kind": "serverless",
+                    "networkVolumeId": "qz5atm8f7d",
+                    "networkVolumeName": "Minimax H3 - eur-is-1",
+                    "datacenter": "eur-is-1",
+                },
+                {
+                    "id": "https://scmm08mwlkrq5k-8000.proxy.runpod.net",
+                    "name": "remote_bronze_viper",
+                    "kind": "pod",
+                    "networkVolumeId": "2o6am3asrt",
+                    "networkVolumeName": "Minimax H3 models",
+                    "datacenter": "eu-ro-1",
+                },
+            ],
+            [],
+        )
+
+    monkeypatch.setattr(runpod_client, "list_endpoints_with_warnings", fake_list)
+
+    sv = await runpod_client.detect_endpoint_storage("wr4jxv5sl73i31", "rpa_test")
+    assert sv["found"] is True
+    assert sv["networkVolumeId"] == "qz5atm8f7d"
+    assert sv["datacenter"] == "eur-is-1"
+
+    pod = await runpod_client.detect_endpoint_storage("https://scmm08mwlkrq5k-8000.proxy.runpod.net/", "rpa_test")
+    assert pod["found"] is True
+    assert pod["networkVolumeId"] == "2o6am3asrt"
+    assert pod["datacenter"] == "eu-ro-1"
+
+    missing = await runpod_client.detect_endpoint_storage("doesnotexist", "rpa_test")
+    assert missing["found"] is False
+    assert missing["networkVolumeId"] == ""
+    assert missing["datacenter"] == ""
