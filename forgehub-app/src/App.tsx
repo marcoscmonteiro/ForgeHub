@@ -7,6 +7,8 @@ import {
   ForgeHubSettings,
   ForgehubBridge,
   JobRecord,
+  LibraryFacetsResponse,
+  LibraryItem,
   OutputFile,
   UpdateInfo,
   Workflow,
@@ -14,9 +16,12 @@ import {
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
+import LibrarySidebar, { DEFAULT_LIBRARY_FILTERS, LibraryFilters } from "./components/LibrarySidebar";
+import type { AppMode } from "./components/ModeSwitcher";
 import OnboardingWizard from "./components/OnboardingWizard";
 import OutputsGallery, { GALLERY_PAGE_SIZES, GalleryPaginationMode } from "./components/OutputsGallery";
 import OutputLightbox from "./components/OutputLightbox";
+import OutputsLibraryView from "./components/OutputsLibraryView";
 import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb";
 import RecipeForm from "./components/RecipeForm";
 import SettingsDialog, { SettingsSection } from "./components/SettingsDialog";
@@ -492,6 +497,24 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [appMode, setAppModeState] = useState<AppMode>("workflows");
+  const appModeRef = useRef<AppMode>("workflows");
+  appModeRef.current = appMode;
+  const setAppMode = useCallback((next: AppMode) => {
+    if (next === "outputs") setGalleryOpen(false);
+    setAppModeState(next);
+  }, []);
+  const [libraryFilters, setLibraryFilters] = useState<LibraryFilters>(DEFAULT_LIBRARY_FILTERS);
+  const [libraryFacets, setLibraryFacets] = useState<LibraryFacetsResponse | null>(null);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexNotice, setReindexNotice] = useState<string | null>(null);
+  const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+  const updateLibraryFilters = useCallback((patch: Partial<LibraryFilters>) => {
+    setLibraryFilters((prev) => ({ ...prev, ...patch }));
+  }, []);
+  const clearLibraryFilters = useCallback(() => {
+    setLibraryFilters((prev) => ({ ...DEFAULT_LIBRARY_FILTERS, sort: prev.sort }));
+  }, []);
   const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
   const [historyExternalQuery, setHistoryExternalQuery] = useState<{ q: string; seq: number } | null>(null);
   const historyQuerySeqRef = useRef(0);
@@ -745,18 +768,19 @@ export default function App() {
       } else {
         setError(`Backend unreachable: ${wfRes.reason}`);
       }
-      // Backend may still be starting up (electron cold start): retry listOutputs + active jobs briefly.
       (async () => {
         for (let i = 0; i < 6; i++) {
           try {
-            const [outsRes, activeRes, batchRes] = await Promise.all([
+            const [outsRes, activeRes, batchRes, facetsRes] = await Promise.all([
               client.listOutputsPage({ limit: 50, offset: 0 }),
               client.listJobs({ status: "active", limit: 100 }),
               client.listBatches({ status: "active", limit: 50 }).catch(() => ({ batches: [], total: 0 })),
+              client.getLibraryFacets().catch(() => null),
             ]);
             if (!mountedRef.current) return;
             setOutputs(outsRes.outputs);
             setOutputsTotal(outsRes.total);
+            if (facetsRes) setLibraryFacets(facetsRes);
             prevActiveIdsRef.current = new Set(activeRes.jobs.map((j) => j.job_id));
             setActiveJobs(activeRes.jobs);
             setActiveBatches(batchRes.batches);
@@ -906,6 +930,7 @@ export default function App() {
     setError("");
     setDataDirVersion((n) => n + 1);
     setOutputsRefreshToken((n) => n + 1);
+    setLibraryRefreshToken((n) => n + 1);
     setHistoryRefreshToken((n) => n + 1);
 
     try {
@@ -988,9 +1013,121 @@ export default function App() {
     prevActiveIdsRef.current = new Set();
     setError("");
     setOutputsRefreshToken((n) => n + 1);
+    setLibraryRefreshToken((n) => n + 1);
+    setLibraryFacets(null);
     setHistoryRefreshToken((n) => n + 1);
     setDataDirVersion((n) => n + 1);
   }, [applyUiPrefsFromSettings, workflow]);
+
+  const refreshLibraryFacets = useCallback(async () => {
+    try {
+      const f = await client.getLibraryFacets();
+      if (mountedRef.current) setLibraryFacets(f);
+    } catch {
+      /* ignore */
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void refreshLibraryFacets();
+  }, [appMode, outputsRefreshToken, libraryRefreshToken, dataDirVersion, refreshLibraryFacets]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        if (e.key === "1") {
+          e.preventDefault();
+          setAppMode("workflows");
+        } else if (e.key === "2") {
+          e.preventDefault();
+          setAppMode("outputs");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setAppMode]);
+
+  const handleReindexLibrary = useCallback(async () => {
+    if (reindexing) return;
+    setReindexing(true);
+    setReindexNotice(null);
+    try {
+      const res = await client.reindexLibrary(false);
+      if (!mountedRef.current) return;
+      setLibraryRefreshToken((n) => n + 1);
+      await Promise.all([refreshLibraryFacets(), refreshHeroOutputs()]);
+      setReindexNotice(format(t.libraryReindexDone, res.total, res.indexed));
+      window.setTimeout(() => {
+        if (mountedRef.current) setReindexNotice(null);
+      }, 4000);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      if (mountedRef.current) setReindexing(false);
+    }
+  }, [client, reindexing, refreshHeroOutputs, refreshLibraryFacets, t.libraryReindexDone]);
+
+  const toggleOutputFavorite = useCallback(
+    async (o: OutputFile): Promise<LibraryItem | null> => {
+      const nextFav = !o.is_favorite;
+      try {
+        const updated = await client.setOutputFavorite(o, nextFav);
+        const targetKey = `${o.subfolder}/${o.filename}`;
+        setOutputs((prev) =>
+          prev.map((it) => (`${it.subfolder}/${it.filename}` === targetKey ? { ...it, is_favorite: updated.is_favorite } : it))
+        );
+        setLightboxState((prev) => {
+          if (!prev) return null;
+          const nextOut =
+            `${prev.output.subfolder}/${prev.output.filename}` === targetKey
+              ? { ...prev.output, is_favorite: updated.is_favorite }
+              : prev.output;
+          const nextList = prev.list.map((it) =>
+            `${it.subfolder}/${it.filename}` === targetKey ? { ...it, is_favorite: updated.is_favorite } : it
+          );
+          return { ...prev, output: nextOut, list: nextList };
+        });
+        setOutputsRefreshToken((n) => n + 1);
+        setLibraryRefreshToken((n) => n + 1);
+        void refreshLibraryFacets();
+        return updated;
+      } catch (e) {
+        setError(String(e));
+        return null;
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const batchFavoriteOutputs = useCallback(
+    async (targetItems: OutputFile[], favorite: boolean) => {
+      if (!targetItems.length) return;
+      try {
+        await client.batchSetFavorite(targetItems, favorite);
+        const keySet = new Set(targetItems.map((it) => `${it.subfolder}/${it.filename}`));
+        setOutputs((prev) =>
+          prev.map((it) => (keySet.has(`${it.subfolder}/${it.filename}`) ? { ...it, is_favorite: favorite } : it))
+        );
+        setLightboxState((prev) => {
+          if (!prev) return null;
+          const nextOut = keySet.has(`${prev.output.subfolder}/${prev.output.filename}`)
+            ? { ...prev.output, is_favorite: favorite }
+            : prev.output;
+          const nextList = prev.list.map((it) =>
+            keySet.has(`${it.subfolder}/${it.filename}`) ? { ...it, is_favorite: favorite } : it
+          );
+          return { ...prev, output: nextOut, list: nextList };
+        });
+        setOutputsRefreshToken((n) => n + 1);
+        setLibraryRefreshToken((n) => n + 1);
+        void refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
 
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
   const audioParam = (workflow?.parameters || []).find((p) => p.type === "audio");
@@ -1010,6 +1147,10 @@ export default function App() {
         } else {
           setValue(target.key, remoteUrl);
         }
+        if (appModeRef.current === "outputs") {
+          setLightboxState(null);
+          setAppMode("workflows");
+        }
         return;
       }
       const res = await client.uploadImage(file);
@@ -1020,6 +1161,10 @@ export default function App() {
         }));
       } else {
         setValue(target.key, res.filename);
+      }
+      if (appModeRef.current === "outputs") {
+        setLightboxState(null);
+        setAppMode("workflows");
       }
     } catch (e) {
       setError(String(e));
@@ -1142,6 +1287,7 @@ export default function App() {
     const restoredTexts = job.texts || {};
 
     setHistoryOpen(false);
+    setAppMode("workflows");
     if (targetWf.id === selectedIdRef.current) {
       writeDraft(targetWf.id, {
         values: merged,
@@ -1222,22 +1368,114 @@ export default function App() {
     }
   };
 
+  const activeJobsBarNode = (
+    <ActiveJobsBar
+      jobs={activeJobs}
+      batches={activeBatches}
+      now={now}
+      cancellingIds={cancellingIds}
+      cancellingBatchIds={cancellingBatchIds}
+      onCancelJob={(id) => void cancelJob(id)}
+      onCancelBatch={(id) => void cancelBatch(id)}
+      onCancelAll={() => void cancelAllJobs()}
+      onOpenHistory={() => setHistoryOpen(true)}
+    />
+  );
+
   return (
     <LangContext.Provider value={{ lang, setLang }}>
     <div className="flex h-full text-text">
-      <Sidebar
-        workflows={workflows}
-        selectedId={selectedId}
-        onSelect={selectWorkflow}
-        endpointId={endpointId}
-        favoriteIds={favoriteIds}
-        onToggleFavorite={toggleFavorite}
-        favoritesOnly={favoritesOnly}
-        onFavoritesOnlyChange={setFavoritesOnly}
-        collapsedGroups={collapsedGroups}
-        onToggleGroup={toggleCollapsedGroup}
-      />
+      {appMode === "workflows" ? (
+        <Sidebar
+          mode={appMode}
+          onModeChange={setAppMode}
+          favoritesCount={libraryFacets?.favorites}
+          workflows={workflows}
+          selectedId={selectedId}
+          onSelect={selectWorkflow}
+          endpointId={endpointId}
+          favoriteIds={favoriteIds}
+          onToggleFavorite={toggleFavorite}
+          favoritesOnly={favoritesOnly}
+          onFavoritesOnlyChange={setFavoritesOnly}
+          collapsedGroups={collapsedGroups}
+          onToggleGroup={toggleCollapsedGroup}
+        />
+      ) : (
+        <LibrarySidebar
+          mode={appMode}
+          onModeChange={setAppMode}
+          endpointId={endpointId}
+          facets={libraryFacets}
+          filters={libraryFilters}
+          onUpdateFilters={updateLibraryFilters}
+          reindexing={reindexing}
+          reindexNotice={reindexNotice}
+          onReindex={() => void handleReindexLibrary()}
+        />
+      )}
 
+      {appMode === "outputs" ? (
+        <OutputsLibraryView
+          client={client}
+          facets={libraryFacets}
+          filters={libraryFilters}
+          onUpdateFilters={updateLibraryFilters}
+          onClearFilters={clearLibraryFilters}
+          paginationMode={galleryMode}
+          pageSize={galleryPageSize}
+          refreshToken={outputsRefreshToken + libraryRefreshToken}
+          cacheVersion={historyRefreshToken + dataDirVersion * 10000}
+          mediaHidden={outputsHidden}
+          onToggleMediaHidden={toggleOutputsHidden}
+          activeJobsCount={activeJobs.length}
+          historyOpen={historyOpen}
+          onToggleHistory={() => setHistoryOpen((o) => !o)}
+          settingsOpen={settingsOpen}
+          onOpenSettings={() => { setSettingsInitialSection(null); setSettingsOpen(true); }}
+          lightboxOpen={!!lightboxState}
+          canReference={!!(imageParam || audioParam || videoParam)}
+          referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
+          canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
+          onUseAsInput={useAsInput}
+          onImportJob={(job) => void importJobToForm(job)}
+          onUsePromptOnly={(text) => {
+            setValue("prompt", text);
+            setLightboxState(null);
+            setAppMode("workflows");
+          }}
+          onPreviewOutput={(output, list, job) => openLightbox(output, list, job)}
+          onToggleFavorite={toggleOutputFavorite}
+          onBatchFavorite={batchFavoriteOutputs}
+          onDelete={async (o) => {
+            await client.deleteOutput(o);
+            const k = `${o.subfolder}/${o.filename}`;
+            setOutputs((prev) => prev.filter((item) => `${item.subfolder}/${item.filename}` !== k));
+            setLightboxState((prev) =>
+              prev ? { ...prev, list: prev.list.filter((item) => `${item.subfolder}/${item.filename}` !== k) } : null
+            );
+          }}
+          onDeleteJob={async (jobId) => {
+            await client.deleteJob(jobId, false);
+            setHistoryRefreshToken((n) => n + 1);
+          }}
+          onCancelJob={cancelJob}
+          onOpenInHistory={(jobId) => {
+            setLightboxState(null);
+            historyQuerySeqRef.current += 1;
+            setHistoryExternalQuery({ q: jobId ?? "", seq: historyQuerySeqRef.current });
+            setHistoryOpen(true);
+          }}
+          onChanged={() => {
+            void refreshHeroOutputs();
+            void refreshLibraryFacets();
+            setOutputsRefreshToken((n) => n + 1);
+            setLibraryRefreshToken((n) => n + 1);
+            setHistoryRefreshToken((n) => n + 1);
+          }}
+          activeJobsBar={activeJobsBarNode}
+        />
+      ) : (
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
         <header className="flex items-center justify-between border-b border-border bg-panel/70 px-6 py-3.5 backdrop-blur-md">
@@ -1428,17 +1666,7 @@ export default function App() {
         )}
 
         {/* Active jobs & batches — individual rows with phase, progress & per-job cancellation */}
-        <ActiveJobsBar
-          jobs={activeJobs}
-          batches={activeBatches}
-          now={now}
-          cancellingIds={cancellingIds}
-          cancellingBatchIds={cancellingBatchIds}
-          onCancelJob={(id) => void cancelJob(id)}
-          onCancelBatch={(id) => void cancelBatch(id)}
-          onCancelAll={() => void cancelAllJobs()}
-          onOpenHistory={() => setHistoryOpen(true)}
-        />
+        {activeJobsBarNode}
 
         {/* Main */}
         <main className="flex-1 overflow-y-auto p-6">
@@ -1612,7 +1840,8 @@ export default function App() {
             </div>
           </div>
         </main>
-      </div>
+        </div>
+      )}
 
       <JobsHistoryDrawer
         client={client}
@@ -1642,9 +1871,15 @@ export default function App() {
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}
         onPreviewOutput={(output, list) => openLightbox(output, list)}
+        onExpandToLibrary={() => {
+          setGalleryOpen(false);
+          setAppMode("outputs");
+        }}
         onDelete={(o) => client.deleteOutput(o)}
         onChanged={() => {
           void refreshHeroOutputs();
+          void refreshLibraryFacets();
+          setLibraryRefreshToken((n) => n + 1);
           setHistoryRefreshToken((n) => n + 1);
         }}
       />
@@ -1676,8 +1911,17 @@ export default function App() {
           setGalleryOpen(false);
           await importJobToForm(job);
         }}
-        onUsePromptOnly={(text) => setValue("prompt", text)}
+        onUsePromptOnly={(text) => {
+          setValue("prompt", text);
+          if (appModeRef.current === "outputs") {
+            setLightboxState(null);
+            setAppMode("workflows");
+          }
+        }}
         onCancelJob={cancelJob}
+        onToggleFavorite={async (o) => {
+          await toggleOutputFavorite(o);
+        }}
         onDelete={async (o) => {
           await client.deleteOutput(o);
           const k = `${o.subfolder}/${o.filename}`;
@@ -1699,7 +1943,9 @@ export default function App() {
         }}
         onChanged={() => {
           void refreshHeroOutputs();
+          void refreshLibraryFacets();
           setOutputsRefreshToken((n) => n + 1);
+          setLibraryRefreshToken((n) => n + 1);
           setHistoryRefreshToken((n) => n + 1);
         }}
         cacheVersion={historyRefreshToken + dataDirVersion * 10000}

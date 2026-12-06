@@ -308,6 +308,42 @@ export interface Translations {
   output: string;
   thinkingStatus: string;
   errorPrefix: string;
+
+  // Library & mode switcher (Phase 1)
+  modeWorkflows: string;
+  modeOutputs: string;
+  expandToLibrary: string;
+  librarySearchPlaceholder: string;
+  libraryFavorites: string;
+  libraryAllMedia: string;
+  libraryWorkflowsFilter: string;
+  libraryUnlinkedOutputs: string;
+  librarySubfoldersFilter: string;
+  libraryRootFolder: string;
+  libraryDateFilter: string;
+  libraryDateAll: string;
+  libraryDateToday: string;
+  libraryDate7d: string;
+  libraryDate30d: string;
+  librarySortNewest: string;
+  librarySortOldest: string;
+  librarySortLargest: string;
+  librarySortName: string;
+  librarySortFavorites: string;
+  libraryReindex: string;
+  libraryReindexing: string;
+  libraryReindexDone: string;
+  libraryClearFilters: string;
+  libraryNoResults: string;
+  libraryStorageUsage: string;
+  librarySelectHint: string;
+  libraryInspectorToggle: string;
+  libraryFavoriteAdd: string;
+  libraryFavoriteRemove: string;
+  libraryBatchFavorite: string;
+  libraryBatchUnfavorite: string;
+  libraryDeleteFavoritesConfirm: string;
+  libraryOpenFullscreen: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -585,6 +621,41 @@ export const translations: Record<Language, Translations> = {
     output: "Output",
     thinkingStatus: "Qwen is thinking…",
     errorPrefix: "Error: {0}",
+
+    modeWorkflows: "Workflows",
+    modeOutputs: "Outputs",
+    expandToLibrary: "Expand to Library",
+    librarySearchPlaceholder: "Search prompts, metadata, parameters, workflows… (/)",
+    libraryFavorites: "Favorites",
+    libraryAllMedia: "All Media",
+    libraryWorkflowsFilter: "Workflows",
+    libraryUnlinkedOutputs: "External / Other",
+    librarySubfoldersFilter: "Folders",
+    libraryRootFolder: "Root",
+    libraryDateFilter: "Period",
+    libraryDateAll: "All",
+    libraryDateToday: "Today",
+    libraryDate7d: "7d",
+    libraryDate30d: "30d",
+    librarySortNewest: "Newest first",
+    librarySortOldest: "Oldest first",
+    librarySortLargest: "Largest size",
+    librarySortName: "Name A–Z",
+    librarySortFavorites: "Favorites first",
+    libraryReindex: "Sync folder",
+    libraryReindexing: "Syncing…",
+    libraryReindexDone: "Synced ({0} files, +{1} new)",
+    libraryClearFilters: "Clear filters",
+    libraryNoResults: "No outputs match the current search or filters.",
+    libraryStorageUsage: "{0} files · {1}",
+    librarySelectHint: "Select an image, video, or audio item to inspect its prompt and generation metadata.",
+    libraryInspectorToggle: "Toggle inspector",
+    libraryFavoriteAdd: "Add to favorites (F)",
+    libraryFavoriteRemove: "Remove from favorites (F)",
+    libraryBatchFavorite: "Favorite",
+    libraryBatchUnfavorite: "Unfavorite",
+    libraryDeleteFavoritesConfirm: "Warning: {0} selected item(s) are marked as Favorites. Delete permanently?",
+    libraryOpenFullscreen: "Open fullscreen",
   },
 
   it: {
@@ -861,6 +932,41 @@ export const translations: Record<Language, Translations> = {
     output: "Output",
     thinkingStatus: "Qwen sta pensando…",
     errorPrefix: "Errore: {0}",
+
+    modeWorkflows: "Workflow",
+    modeOutputs: "Output",
+    expandToLibrary: "Espandi in Libreria",
+    librarySearchPlaceholder: "Cerca prompt, metadati, parametri, workflow… (/)",
+    libraryFavorites: "Preferiti",
+    libraryAllMedia: "Tutti i media",
+    libraryWorkflowsFilter: "Workflow",
+    libraryUnlinkedOutputs: "Esterni / Altro",
+    librarySubfoldersFilter: "Cartelle",
+    libraryRootFolder: "Principale",
+    libraryDateFilter: "Periodo",
+    libraryDateAll: "Tutti",
+    libraryDateToday: "Oggi",
+    libraryDate7d: "7g",
+    libraryDate30d: "30g",
+    librarySortNewest: "Più recenti",
+    librarySortOldest: "Meno recenti",
+    librarySortLargest: "Più grandi",
+    librarySortName: "Nome A–Z",
+    librarySortFavorites: "Preferiti prima",
+    libraryReindex: "Sincronizza cartella",
+    libraryReindexing: "Sincronizzazione…",
+    libraryReindexDone: "Sincronizzato ({0} file, +{1} nuovi)",
+    libraryClearFilters: "Cancella filtri",
+    libraryNoResults: "Nessun output corrisponde alla ricerca o ai filtri.",
+    libraryStorageUsage: "{0} file · {1}",
+    librarySelectHint: "Seleziona un'immagine, un video o un audio per vedere prompt e metadati.",
+    libraryInspectorToggle: "Mostra/nascondi dettagli",
+    libraryFavoriteAdd: "Aggiungi ai preferiti (F)",
+    libraryFavoriteRemove: "Rimuovi dai preferiti (F)",
+    libraryBatchFavorite: "Preferito",
+    libraryBatchUnfavorite: "Togli preferito",
+    libraryDeleteFavoritesConfirm: "Attenzione: {0} elementi selezionati sono tra i Preferiti. Eliminare definitivamente?",
+    libraryOpenFullscreen: "Apri a schermo intero",
   },
 
   es: {
@@ -1137,6 +1243,41 @@ export const translations: Record<Language, Translations> = {
     output: "Salida",
     thinkingStatus: "Qwen está pensando…",
     errorPrefix: "Error: {0}",
+
+    modeWorkflows: "Workflows",
+    modeOutputs: "Salidas",
+    expandToLibrary: "Expandir a Biblioteca",
+    librarySearchPlaceholder: "Buscar prompts, metadatos, parámetros, workflows… (/)",
+    libraryFavorites: "Favoritos",
+    libraryAllMedia: "Todos los medios",
+    libraryWorkflowsFilter: "Workflows",
+    libraryUnlinkedOutputs: "Externos / Otros",
+    librarySubfoldersFilter: "Carpetas",
+    libraryRootFolder: "Raíz",
+    libraryDateFilter: "Período",
+    libraryDateAll: "Todo",
+    libraryDateToday: "Hoy",
+    libraryDate7d: "7d",
+    libraryDate30d: "30d",
+    librarySortNewest: "Más recientes",
+    librarySortOldest: "Más antiguos",
+    librarySortLargest: "Mayor tamaño",
+    librarySortName: "Nombre A–Z",
+    librarySortFavorites: "Favoritos primero",
+    libraryReindex: "Sincronizar carpeta",
+    libraryReindexing: "Sincronizando…",
+    libraryReindexDone: "Sincronizado ({0} archivos, +{1} nuevos)",
+    libraryClearFilters: "Limpiar filtros",
+    libraryNoResults: "Ninguna salida coincide con la búsqueda o filtros actuales.",
+    libraryStorageUsage: "{0} archivos · {1}",
+    librarySelectHint: "Selecciona una imagen, vídeo o audio para inspeccionar su prompt y metadatos.",
+    libraryInspectorToggle: "Alternar inspector",
+    libraryFavoriteAdd: "Añadir a favoritos (F)",
+    libraryFavoriteRemove: "Quitar de favoritos (F)",
+    libraryBatchFavorite: "Favorito",
+    libraryBatchUnfavorite: "Quitar favorito",
+    libraryDeleteFavoritesConfirm: "Atención: {0} elemento(s) seleccionado(s) están marcados como Favoritos. ¿Eliminar definitivamente?",
+    libraryOpenFullscreen: "Abrir en pantalla completa",
   },
 };
 

@@ -112,6 +112,74 @@ class OutputFile(BaseModel):
     thumb: str | None = None
     size: int | None = None
     mtime: float | None = None
+    is_favorite: bool = False
+    favorited_at: float | None = None
+    media_type: str | None = None
+    job_id: str | None = None
+    workflow_id: str | None = None
+    workflow_name: str | None = None
+    prompt_snippet: str | None = None
+    meta_source: str | None = None
+
+
+class LibraryItem(OutputFile):
+    media_type: str = "image"
+    is_favorite: bool = False
+    workflow_id: str = ""
+    workflow_name: str = ""
+    prompt_snippet: str = ""
+    meta_source: str = "none"
+
+
+class LibraryListResponse(BaseModel):
+    items: list[LibraryItem] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 100
+    offset: int = 0
+    has_more: bool = False
+
+
+class LibraryWorkflowFacet(BaseModel):
+    workflow_id: str
+    workflow_name: str
+    count: int
+
+
+class LibrarySubfolderFacet(BaseModel):
+    subfolder: str
+    count: int
+
+
+class LibraryFacetsResponse(BaseModel):
+    total: int = 0
+    total_bytes: int = 0
+    favorites: int = 0
+    by_kind: dict[str, int] = Field(default_factory=dict)
+    workflows: list[LibraryWorkflowFacet] = Field(default_factory=list)
+    subfolders: list[LibrarySubfolderFacet] = Field(default_factory=list)
+    unlinked_count: int = 0
+
+
+class FavoriteToggleRequest(BaseModel):
+    favorite: bool
+
+
+class BatchFavoriteItem(BaseModel):
+    filename: str
+    subfolder: str = ""
+
+
+class BatchFavoriteRequest(BaseModel):
+    items: list[BatchFavoriteItem] = Field(default_factory=list)
+    favorite: bool
+
+
+class ReindexResponse(BaseModel):
+    scanned: int = 0
+    indexed: int = 0
+    updated: int = 0
+    removed: int = 0
+    total: int = 0
 
 
 class ExecutionStatus(BaseModel):

@@ -735,6 +735,10 @@ class RunPodServerlessBackend:
             outputs=job_outputs,
             error=None,
         )
+        try:
+            self.store.index_job_outputs(job_id)
+        except Exception as exc:
+            print(f"[executor] failed to index job outputs for {job_id}: {exc}", flush=True)
         self._cleanup_job_runtime(job_id)
         return ExecutionStatus(
             prompt_id=job_id,

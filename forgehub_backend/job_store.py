@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -94,6 +95,84 @@ CREATE TABLE IF NOT EXISTS job_outputs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_outputs_lookup ON job_outputs(subfolder, filename);
+
+CREATE TABLE IF NOT EXISTS media_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subfolder TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    media_type TEXT NOT NULL DEFAULT 'image',
+    size INTEGER NOT NULL DEFAULT 0,
+    mtime REAL NOT NULL DEFAULT 0,
+    indexed_mtime REAL NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    favorited_at REAL,
+    job_id TEXT,
+    workflow_id TEXT NOT NULL DEFAULT '',
+    workflow_name TEXT NOT NULL DEFAULT '',
+    prompt TEXT NOT NULL DEFAULT '',
+    prompt_expanded TEXT NOT NULL DEFAULT '',
+    parameters_text TEXT NOT NULL DEFAULT '',
+    texts_text TEXT NOT NULL DEFAULT '',
+    meta_source TEXT NOT NULL DEFAULT 'none',
+    UNIQUE(subfolder, filename)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_items_mtime ON media_items(mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_media_items_fav ON media_items(is_favorite, mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type, mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_media_items_wf ON media_items(workflow_id, mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_media_items_sub ON media_items(subfolder, mtime DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
+    filename,
+    subfolder,
+    workflow_id,
+    workflow_name,
+    prompt,
+    prompt_expanded,
+    parameters_text,
+    texts_text,
+    content='media_items',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS media_items_ai AFTER INSERT ON media_items BEGIN
+    INSERT INTO media_fts(
+        rowid, filename, subfolder, workflow_id, workflow_name,
+        prompt, prompt_expanded, parameters_text, texts_text
+    ) VALUES (
+        new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
+        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS media_items_ad AFTER DELETE ON media_items BEGIN
+    INSERT INTO media_fts(
+        media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
+        prompt, prompt_expanded, parameters_text, texts_text
+    ) VALUES (
+        'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
+        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS media_items_au AFTER UPDATE ON media_items BEGIN
+    INSERT INTO media_fts(
+        media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
+        prompt, prompt_expanded, parameters_text, texts_text
+    ) VALUES (
+        'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
+        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text
+    );
+    INSERT INTO media_fts(
+        rowid, filename, subfolder, workflow_id, workflow_name,
+        prompt, prompt_expanded, parameters_text, texts_text
+    ) VALUES (
+        new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
+        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text
+    );
+END;
 """
 
 _BATCH_SCALAR_FIELDS = {
@@ -210,6 +289,228 @@ def _check_output_exists(filename: str, subfolder: str = "") -> bool:
         return output_path(filename, subfolder, "output").is_file()
     except Exception:
         return False
+
+
+def _flatten_searchable_dict(
+    data: dict[str, Any] | None,
+    *,
+    exclude_keys: set[str] | None = None,
+) -> str:
+    if not isinstance(data, dict):
+        return ""
+    parts: list[str] = []
+    excluded = exclude_keys or set()
+    for k, v in data.items():
+        ks = str(k)
+        if ks in excluded or v is None or v == "":
+            continue
+        if isinstance(v, (dict, list)):
+            vs = json.dumps(v, ensure_ascii=False)
+        else:
+            vs = str(v)
+        if vs.startswith("data:") or (len(vs) > 2000 and " " not in vs):
+            continue
+        parts.append(f"{ks}: {vs}")
+    return "\n".join(parts)
+
+
+def _build_fts_query(raw: str) -> str:
+    tokens: list[str] = []
+    for phrase, bare in re.findall(r'"([^"]*)"|(\S+)', raw):
+        if phrase:
+            cleaned = phrase.replace('"', "").strip()
+            if cleaned and any(ch.isalnum() for ch in cleaned):
+                tokens.append(f'"{cleaned}"')
+        elif bare:
+            cleaned = bare.replace('"', "").strip()
+            if cleaned and any(ch.isalnum() for ch in cleaned):
+                tokens.append(f'"{cleaned}"*')
+    return " AND ".join(tokens)
+
+
+def _prompt_snippet(prompt: str, expanded: str, max_len: int = 160) -> str:
+    text = (prompt or expanded or "").strip()
+    if not text:
+        return ""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 1].rstrip() + "…"
+
+
+def _media_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    fname = str(row["filename"])
+    sub = str(row["subfolder"] or "")
+    qs = f"?subfolder={urllib.parse.quote(sub)}" if sub else ""
+    url = f"/outputs/{urllib.parse.quote(fname)}{qs}"
+    t_url = thumb_url(fname, sub)
+    return {
+        "filename": fname,
+        "subfolder": sub,
+        "type": "output",
+        "url": url,
+        "remote_url": None,
+        "thumb": t_url,
+        "size": int(row["size"] or 0),
+        "mtime": float(row["mtime"] or 0),
+        "media_type": str(row["media_type"] or media_type_for(fname)),
+        "is_favorite": bool(row["is_favorite"]),
+        "favorited_at": row["favorited_at"],
+        "job_id": row["job_id"],
+        "workflow_id": str(row["workflow_id"] or ""),
+        "workflow_name": str(row["workflow_name"] or ""),
+        "prompt_snippet": _prompt_snippet(
+            str(row["prompt"] or ""),
+            str(row["prompt_expanded"] or ""),
+        ),
+        "meta_source": str(row["meta_source"] or "none"),
+    }
+
+
+def _extract_media_metadata(
+    conn: sqlite3.Connection,
+    path: Path,
+    sub: str,
+    filename: str,
+    workflow_names: dict[str, str],
+    job_row: sqlite3.Row | None = None,
+) -> dict[str, Any]:
+    if job_row is None:
+        job_row = conn.execute(
+            """
+            SELECT j.*
+            FROM jobs j
+            JOIN job_outputs jo ON j.job_id = jo.job_id
+            WHERE jo.subfolder = ? AND jo.filename = ?
+            ORDER BY j.created_at DESC
+            LIMIT 1
+            """,
+            (sub, filename),
+        ).fetchone()
+
+    if job_row is not None:
+        try:
+            params = json.loads(job_row["parameters_json"] or "{}")
+        except Exception:
+            params = {}
+        try:
+            params_exp = json.loads(job_row["parameters_expanded_json"] or "{}")
+        except Exception:
+            params_exp = {}
+        try:
+            texts = json.loads(job_row["texts_json"] or "{}")
+        except Exception:
+            texts = {}
+        if not isinstance(params, dict):
+            params = {}
+        if not isinstance(params_exp, dict):
+            params_exp = {}
+        if not isinstance(texts, dict):
+            texts = {}
+        wf_id = str(job_row["workflow_id"] or "")
+        wf_name = str(job_row["workflow_name"] or workflow_names.get(wf_id) or wf_id)
+        return {
+            "job_id": str(job_row["job_id"]),
+            "workflow_id": wf_id,
+            "workflow_name": wf_name,
+            "prompt": str(params.get("prompt") or ""),
+            "prompt_expanded": str(params_exp.get("prompt") or ""),
+            "parameters_text": _flatten_searchable_dict(params, exclude_keys={"prompt"}),
+            "texts_text": _flatten_searchable_dict(texts),
+            "meta_source": "job_store",
+        }
+
+    meta = read_output_meta(path)
+    if meta:
+        sidecar = path.parent / f"{path.name}.meta.json"
+        meta_source = "sidecar" if sidecar.is_file() else "embedded"
+        params = meta.get("parameters") if isinstance(meta.get("parameters"), dict) else {}
+        texts = meta.get("texts") if isinstance(meta.get("texts"), dict) else {}
+        wf_id = str(meta.get("workflow") or "")
+        wf_name = str(workflow_names.get(wf_id) or wf_id)
+        return {
+            "job_id": None,
+            "workflow_id": wf_id,
+            "workflow_name": wf_name,
+            "prompt": str(params.get("prompt") or ""),
+            "prompt_expanded": str(meta.get("prompt_expanded") or ""),
+            "parameters_text": _flatten_searchable_dict(params, exclude_keys={"prompt"}),
+            "texts_text": _flatten_searchable_dict(texts),
+            "meta_source": meta_source,
+        }
+
+    return {
+        "job_id": None,
+        "workflow_id": "",
+        "workflow_name": "",
+        "prompt": "",
+        "prompt_expanded": "",
+        "parameters_text": "",
+        "texts_text": "",
+        "meta_source": "none",
+    }
+
+
+def _upsert_media_file_in_conn(
+    conn: sqlite3.Connection,
+    path: Path,
+    sub: str,
+    filename: str,
+    workflow_names: dict[str, str],
+    *,
+    job_row: sqlite3.Row | None = None,
+    stat: Any = None,
+) -> None:
+    st = stat if stat is not None else path.stat()
+    info = _extract_media_metadata(conn, path, sub, filename, workflow_names, job_row=job_row)
+    mtype = media_type_for(filename)
+    conn.execute(
+        """
+        INSERT INTO media_items (
+            subfolder, filename, media_type, size, mtime, indexed_mtime,
+            job_id, workflow_id, workflow_name,
+            prompt, prompt_expanded, parameters_text, texts_text, meta_source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(subfolder, filename) DO UPDATE SET
+            media_type = excluded.media_type,
+            size = excluded.size,
+            mtime = excluded.mtime,
+            indexed_mtime = excluded.indexed_mtime,
+            job_id = excluded.job_id,
+            workflow_id = excluded.workflow_id,
+            workflow_name = excluded.workflow_name,
+            prompt = excluded.prompt,
+            prompt_expanded = excluded.prompt_expanded,
+            parameters_text = excluded.parameters_text,
+            texts_text = excluded.texts_text,
+            meta_source = excluded.meta_source
+        """,
+        (
+            sub,
+            filename,
+            mtype,
+            int(st.st_size),
+            float(st.st_mtime),
+            float(st.st_mtime),
+            info["job_id"],
+            info["workflow_id"],
+            info["workflow_name"],
+            info["prompt"],
+            info["prompt_expanded"],
+            info["parameters_text"],
+            info["texts_text"],
+            info["meta_source"],
+        ),
+    )
+
+
+_MEDIA_SORT_MAP = {
+    "mtime_desc": "m.mtime DESC, m.id DESC",
+    "mtime_asc": "m.mtime ASC, m.id ASC",
+    "size_desc": "m.size DESC, m.mtime DESC",
+    "name_asc": "LOWER(m.filename) ASC, m.mtime DESC",
+    "favorited_desc": "m.is_favorite DESC, COALESCE(m.favorited_at, 0) DESC, m.mtime DESC",
+}
 
 
 def _row_to_record(row: sqlite3.Row, check_files: bool = True) -> JobRecord:
@@ -584,7 +885,7 @@ class JobStore:
                 conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
                 try:
                     conn.executescript(
-                        "DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
+                        "DELETE FROM media_items; DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
                     )
                     conn.commit()
                     conn.execute("VACUUM")
@@ -864,5 +1165,450 @@ class JobStore:
                     [batch_id, *ACTIVE_STATUSES],
                 ).fetchall()
                 return [r["job_id"] for r in rows]
+            finally:
+                conn.close()
+
+    # --- Media library index, FTS5 search & favorites -------------------------
+
+    def sync_media_index(
+        self,
+        workflow_names: dict[str, str] | None = None,
+        *,
+        force: bool = False,
+    ) -> dict[str, int]:
+        wf_names = workflow_names or {}
+        base = (SETTINGS.storage_dir / "outputs").resolve()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing: dict[tuple[str, str], tuple[int, float, str | None, str]] = {}
+                for row in conn.execute(
+                    "SELECT subfolder, filename, size, indexed_mtime, job_id, meta_source FROM media_items"
+                ).fetchall():
+                    existing[(str(row["subfolder"] or ""), str(row["filename"]))] = (
+                        int(row["size"] or 0),
+                        float(row["indexed_mtime"] or 0.0),
+                        row["job_id"],
+                        str(row["meta_source"] or "none"),
+                    )
+
+                if not base.is_dir():
+                    removed = 0
+                    if existing:
+                        cur = conn.execute("DELETE FROM media_items")
+                        removed = int(cur.rowcount or 0)
+                        conn.commit()
+                    return {"scanned": 0, "indexed": 0, "updated": 0, "removed": removed, "total": 0}
+
+                latest_jobs: dict[tuple[str, str], str] = {}
+                for jrow in conn.execute(
+                    """
+                    SELECT jo.subfolder, jo.filename, jo.job_id
+                    FROM job_outputs jo
+                    JOIN jobs j ON j.job_id = jo.job_id
+                    ORDER BY j.created_at ASC
+                    """
+                ).fetchall():
+                    latest_jobs[(str(jrow["subfolder"] or ""), str(jrow["filename"]))] = str(jrow["job_id"])
+
+                scanned = 0
+                indexed = 0
+                updated = 0
+                seen: set[tuple[str, str]] = set()
+
+                for p in base.rglob("*"):
+                    if not p.is_file() or p.name.startswith(".") or p.name.endswith(".meta.json"):
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    rel = p.relative_to(base)
+                    sub = _normalize_subfolder(rel.parent.as_posix() if str(rel.parent) != "." else "")
+                    fname = p.name
+                    key = (sub, fname)
+                    seen.add(key)
+                    scanned += 1
+
+                    prev = existing.get(key)
+                    expected_job_id = latest_jobs.get(key)
+                    if not force and prev is not None:
+                        prev_size, prev_mtime, prev_job_id, _prev_src = prev
+                        if (
+                            prev_size == int(st.st_size)
+                            and abs(prev_mtime - float(st.st_mtime)) < 1e-3
+                            and (expected_job_id is None or prev_job_id == expected_job_id)
+                        ):
+                            continue
+
+                    _upsert_media_file_in_conn(conn, p, sub, fname, wf_names, stat=st)
+                    if prev is None:
+                        indexed += 1
+                    else:
+                        updated += 1
+
+                removed = 0
+                for key in existing:
+                    if key not in seen:
+                        conn.execute(
+                            "DELETE FROM media_items WHERE subfolder = ? AND filename = ?",
+                            key,
+                        )
+                        removed += 1
+
+                conn.commit()
+                total = int(conn.execute("SELECT COUNT(*) FROM media_items").fetchone()[0])
+                return {
+                    "scanned": scanned,
+                    "indexed": indexed,
+                    "updated": updated,
+                    "removed": removed,
+                    "total": total,
+                }
+            finally:
+                conn.close()
+
+    def upsert_media_file(
+        self,
+        filename: str,
+        subfolder: str = "",
+        *,
+        workflow_names: dict[str, str] | None = None,
+    ) -> bool:
+        if not filename:
+            return False
+        sub = _normalize_subfolder(subfolder)
+        try:
+            path = output_path(filename, sub, "output")
+        except (FileNotFoundError, ValueError):
+            return False
+        if not path.is_file():
+            return False
+        wf_names = workflow_names or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def index_job_outputs(
+        self,
+        job_id: str,
+        workflow_names: dict[str, str] | None = None,
+    ) -> int:
+        wf_names = workflow_names or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                job_row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+                if job_row is None:
+                    return 0
+                try:
+                    raw_outputs = json.loads(job_row["outputs_json"] or "[]")
+                except Exception:
+                    raw_outputs = []
+                count = 0
+                for item in raw_outputs:
+                    if not isinstance(item, dict):
+                        continue
+                    fname = str(item.get("filename") or "")
+                    sub = _normalize_subfolder(str(item.get("subfolder") or ""))
+                    if not fname:
+                        continue
+                    try:
+                        path = output_path(fname, sub, "output")
+                    except (FileNotFoundError, ValueError):
+                        continue
+                    if not path.is_file():
+                        continue
+                    _upsert_media_file_in_conn(conn, path, sub, fname, wf_names, job_row=job_row)
+                    count += 1
+                conn.commit()
+                return count
+            finally:
+                conn.close()
+
+    def delete_media_item(self, filename: str, subfolder: str = "") -> bool:
+        sub = _normalize_subfolder(subfolder)
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def get_favorite_keys(self) -> set[tuple[str, str]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT subfolder, filename FROM media_items WHERE is_favorite = 1"
+                ).fetchall()
+                return {(str(r["subfolder"] or ""), str(r["filename"])) for r in rows}
+            finally:
+                conn.close()
+
+    def set_media_favorite(
+        self,
+        filename: str,
+        subfolder: str = "",
+        favorite: bool = True,
+        workflow_names: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        if not filename:
+            return None
+        sub = _normalize_subfolder(subfolder)
+        wf_names = workflow_names or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                ).fetchone()
+                if row is None:
+                    try:
+                        path = output_path(filename, sub, "output")
+                    except (FileNotFoundError, ValueError):
+                        return None
+                    if not path.is_file():
+                        return None
+                    _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+
+                fav_val = 1 if favorite else 0
+                fav_ts = time.time() if favorite else None
+                conn.execute(
+                    """
+                    UPDATE media_items
+                    SET is_favorite = ?, favorited_at = ?
+                    WHERE subfolder = ? AND filename = ?
+                    """,
+                    (fav_val, fav_ts, sub, filename),
+                )
+                conn.commit()
+                updated = conn.execute(
+                    "SELECT * FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                ).fetchone()
+                return _media_row_to_dict(updated) if updated else None
+            finally:
+                conn.close()
+
+    def batch_set_media_favorite(
+        self,
+        items: list[tuple[str, str]],
+        favorite: bool,
+        workflow_names: dict[str, str] | None = None,
+    ) -> int:
+        if not items:
+            return 0
+        wf_names = workflow_names or {}
+        fav_val = 1 if favorite else 0
+        fav_ts = time.time() if favorite else None
+        updated = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                for filename, subfolder in items:
+                    if not filename:
+                        continue
+                    sub = _normalize_subfolder(subfolder)
+                    row = conn.execute(
+                        "SELECT id FROM media_items WHERE subfolder = ? AND filename = ?",
+                        (sub, filename),
+                    ).fetchone()
+                    if row is None:
+                        try:
+                            path = output_path(filename, sub, "output")
+                        except (FileNotFoundError, ValueError):
+                            continue
+                        if not path.is_file():
+                            continue
+                        _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+                    cur = conn.execute(
+                        """
+                        UPDATE media_items
+                        SET is_favorite = ?, favorited_at = ?
+                        WHERE subfolder = ? AND filename = ?
+                        """,
+                        (fav_val, fav_ts, sub, filename),
+                    )
+                    updated += int(cur.rowcount or 0)
+                conn.commit()
+                return updated
+            finally:
+                conn.close()
+
+    def list_media_items(
+        self,
+        *,
+        q: str | None = None,
+        kind: str | None = None,
+        favorite_only: bool = False,
+        workflow_id: str | None = None,
+        subfolder: str | None = None,
+        date_from: float | None = None,
+        date_to: float | None = None,
+        sort: str = "mtime_desc",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        max_lim = max(500, int(SETTINGS.max_outputs_limit))
+        limit = max(1, min(int(limit), max_lim))
+        offset = max(0, int(offset))
+        order_sql = _MEDIA_SORT_MAP.get(sort, _MEDIA_SORT_MAP["mtime_desc"])
+
+        base_where: list[str] = []
+        base_params: list[Any] = []
+        kind_norm = (kind or "").strip().lower()
+        if kind_norm in ("image", "video", "audio", "file"):
+            base_where.append("m.media_type = ?")
+            base_params.append(kind_norm)
+        if favorite_only:
+            base_where.append("m.is_favorite = 1")
+        if workflow_id is not None and workflow_id != "":
+            if workflow_id == "__none__":
+                base_where.append("m.workflow_id = ''")
+            else:
+                base_where.append("m.workflow_id = ?")
+                base_params.append(workflow_id)
+        if subfolder is not None and subfolder != "":
+            if subfolder == "__root__":
+                base_where.append("m.subfolder = ''")
+            else:
+                base_where.append("m.subfolder = ?")
+                base_params.append(_normalize_subfolder(subfolder))
+        if date_from is not None:
+            base_where.append("m.mtime >= ?")
+            base_params.append(float(date_from))
+        if date_to is not None:
+            base_where.append("m.mtime <= ?")
+            base_params.append(float(date_to))
+
+        raw_q = (q or "").strip()
+        fts_q = _build_fts_query(raw_q) if raw_q else ""
+
+        def _run_query(use_fts: bool) -> tuple[list[dict[str, Any]], int]:
+            where = list(base_where)
+            params = list(base_params)
+            join_sql = ""
+            if raw_q:
+                if use_fts and fts_q:
+                    join_sql = "JOIN media_fts ON media_fts.rowid = m.id"
+                    where.append("media_fts MATCH ?")
+                    params.append(fts_q)
+                else:
+                    like = f"%{raw_q.lower()}%"
+                    where.append(
+                        "("
+                        "LOWER(m.filename) LIKE ? OR "
+                        "LOWER(m.subfolder) LIKE ? OR "
+                        "LOWER(m.workflow_id) LIKE ? OR "
+                        "LOWER(m.workflow_name) LIKE ? OR "
+                        "LOWER(m.prompt) LIKE ? OR "
+                        "LOWER(m.prompt_expanded) LIKE ? OR "
+                        "LOWER(m.parameters_text) LIKE ? OR "
+                        "LOWER(m.texts_text) LIKE ?"
+                        ")"
+                    )
+                    params.extend([like] * 8)
+
+            clause = f"WHERE {' AND '.join(where)}" if where else ""
+            with self._lock:
+                conn = self._connect()
+                try:
+                    total = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM media_items m {join_sql} {clause}",
+                            params,
+                        ).fetchone()[0]
+                    )
+                    rows = conn.execute(
+                        f"SELECT m.* FROM media_items m {join_sql} {clause} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                        [*params, limit, offset],
+                    ).fetchall()
+                    return [_media_row_to_dict(r) for r in rows], total
+                finally:
+                    conn.close()
+
+        if raw_q and fts_q:
+            try:
+                return _run_query(use_fts=True)
+            except sqlite3.OperationalError:
+                return _run_query(use_fts=False)
+        return _run_query(use_fts=False)
+
+    def get_media_facets(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                agg = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        COALESCE(SUM(size), 0) AS total_bytes,
+                        COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) AS favorites,
+                        COALESCE(SUM(CASE WHEN workflow_id = '' THEN 1 ELSE 0 END), 0) AS unlinked_count
+                    FROM media_items
+                    """
+                ).fetchone()
+
+                by_kind: dict[str, int] = {"image": 0, "video": 0, "audio": 0, "file": 0}
+                for row in conn.execute(
+                    "SELECT media_type, COUNT(*) AS cnt FROM media_items GROUP BY media_type"
+                ).fetchall():
+                    mt = str(row["media_type"] or "file")
+                    by_kind[mt] = int(row["cnt"] or 0)
+
+                workflows = [
+                    {
+                        "workflow_id": str(r["workflow_id"]),
+                        "workflow_name": str(r["workflow_name"] or r["workflow_id"]),
+                        "count": int(r["cnt"] or 0),
+                    }
+                    for r in conn.execute(
+                        """
+                        SELECT workflow_id, MAX(workflow_name) AS workflow_name, COUNT(*) AS cnt
+                        FROM media_items
+                        WHERE workflow_id != ''
+                        GROUP BY workflow_id
+                        ORDER BY cnt DESC, workflow_name ASC
+                        """
+                    ).fetchall()
+                ]
+
+                subfolders = [
+                    {
+                        "subfolder": str(r["subfolder"]),
+                        "count": int(r["cnt"] or 0),
+                    }
+                    for r in conn.execute(
+                        """
+                        SELECT subfolder, COUNT(*) AS cnt
+                        FROM media_items
+                        WHERE subfolder != ''
+                        GROUP BY subfolder
+                        ORDER BY subfolder ASC
+                        """
+                    ).fetchall()
+                ]
+
+                return {
+                    "total": int(agg["total"] or 0),
+                    "total_bytes": int(agg["total_bytes"] or 0),
+                    "favorites": int(agg["favorites"] or 0),
+                    "by_kind": by_kind,
+                    "workflows": workflows,
+                    "subfolders": subfolders,
+                    "unlinked_count": int(agg["unlinked_count"] or 0),
+                }
             finally:
                 conn.close()

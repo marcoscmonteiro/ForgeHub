@@ -10,7 +10,9 @@ import {
   Images,
   ListChecks,
   Loader2,
+  Maximize2,
   Music,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -35,6 +37,7 @@ interface Props {
   referenceKinds?: { image?: boolean; audio?: boolean; video?: boolean };
   onUseAsInput?: (file: File, remoteUrl?: string) => Promise<void>;
   onPreviewOutput?: (output: OutputFile, list: OutputFile[]) => void;
+  onExpandToLibrary?: () => void;
   onDelete?: (o: OutputFile) => Promise<void>;
   onChanged?: () => void;
 }
@@ -65,6 +68,7 @@ export default function OutputsGallery({
   referenceKinds,
   onUseAsInput,
   onPreviewOutput,
+  onExpandToLibrary,
   onDelete,
   onChanged,
 }: Props) {
@@ -297,6 +301,16 @@ export default function OutputsGallery({
           </span>
         </div>
         <div className="flex items-center gap-1">
+          {onExpandToLibrary && (
+            <button
+              onClick={onExpandToLibrary}
+              title={t.expandToLibrary}
+              aria-label={t.expandToLibrary}
+              className="rounded-md p-1.5 text-muted transition-all duration-150 hover:bg-panel-hover hover:text-accent"
+            >
+              <Maximize2 size={15} />
+            </button>
+          )}
           <button
             onClick={() => (selecting ? exitSelect() : setSelecting(true))}
             title={selecting ? t.exitSelection : t.selectMultiple}
@@ -371,6 +385,14 @@ export default function OutputsGallery({
                     />
                   )}
                 </button>
+                {o.is_favorite && !mediaHidden && (
+                  <span
+                    title={t.libraryFavorites}
+                    className="pointer-events-none absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-amber-400 backdrop-blur-sm"
+                  >
+                    <Star size={11} className="fill-current" />
+                  </span>
+                )}
                 {selecting && (
                   <span
                     className={`absolute left-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full border transition-colors ${

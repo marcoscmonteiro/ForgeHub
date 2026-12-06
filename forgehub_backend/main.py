@@ -45,6 +45,7 @@ from forgehub_backend.files import (
     thumbnail_path,
 )
 from forgehub_backend.models import (
+    BatchFavoriteRequest,
     BatchListResponse,
     BatchRecord,
     ChatRequest,
@@ -54,10 +55,15 @@ from forgehub_backend.models import (
     ExecuteRequest,
     ExecuteResponse,
     ExecutionStatus,
+    FavoriteToggleRequest,
     JobListResponse,
     JobOutput,
     JobRecord,
+    LibraryFacetsResponse,
+    LibraryItem,
+    LibraryListResponse,
     OutputJobResponse,
+    ReindexResponse,
     UpdateEndpointWorkersRequest,
     WorkflowListResponse,
     WorkflowMeta,
@@ -68,14 +74,36 @@ from forgehub_backend.wildcard_sync import start_wildcard_sync
 from forgehub_backend.workflow_sync import start_workflow_sync
 
 
+def _workflow_names_map(catalog: WorkflowCatalog | None) -> dict[str, str]:
+    if catalog is None:
+        return {}
+    try:
+        return {w.id: w.name for w in catalog.list_workflows()}
+    except Exception:
+        return {}
+
+
+def _get_store():
+    from forgehub_backend.job_store import JobStore
+
+    backend = getattr(app.state, "backend", None)
+    if backend is not None and hasattr(backend, "store"):
+        return backend.store
+    return JobStore()
+
+
 async def _initialize_storage_runtime(catalog: WorkflowCatalog, backend) -> None:
     if backend is None:
         return
+    wf_names = _workflow_names_map(catalog)
     try:
-        wf_names = {w.id: w.name for w in catalog.list_workflows()}
         await asyncio.to_thread(backend.store.migrate_legacy_outputs, wf_names)
     except Exception as exc:
         print(f"[ForgeHub] legacy job history migration skipped: {exc}", flush=True)
+    try:
+        await asyncio.to_thread(backend.store.sync_media_index, wf_names)
+    except Exception as exc:
+        print(f"[ForgeHub] media library sync skipped: {exc}", flush=True)
     try:
         resumed = await backend.resume_active_jobs()
         if resumed:
@@ -975,6 +1003,7 @@ async def delete_job(job_id: str, delete_files: bool = False):
                 delete_output_file(o.filename, o.subfolder)
             except FileNotFoundError:
                 pass
+            store.delete_media_item(o.filename, o.subfolder)
     store.delete_job(job_id)
     return {"ok": True}
 
@@ -1060,6 +1089,11 @@ async def list_outputs(
     total = len(candidates)
     page = candidates[offset : offset + limit]
 
+    try:
+        fav_keys = _get_store().get_favorite_keys()
+    except Exception:
+        fav_keys = set()
+
     items = []
     for p, stat in page:
         rel = p.relative_to(base)
@@ -1072,6 +1106,7 @@ async def list_outputs(
             "url": f"/outputs/{quote(p.name)}{qs}",
             "size": stat.st_size,
             "mtime": stat.st_mtime,
+            "is_favorite": (sub, p.name) in fav_keys,
         }
         t_url = thumb_url(p.name, sub)
         if t_url:
@@ -1280,12 +1315,101 @@ async def output_thumb(filename: str, subfolder: str = ""):
                     headers={"Cache-Control": "private, max-age=3600"})
 
 
+@app.get("/library/items")
+async def library_items(
+    q: str | None = None,
+    kind: str | None = None,
+    favorite_only: bool = False,
+    workflow_id: str | None = None,
+    subfolder: str | None = None,
+    date_from: float | None = None,
+    date_to: float | None = None,
+    sort: str = "mtime_desc",
+    limit: int = 100,
+    offset: int = 0,
+) -> LibraryListResponse:
+    store = _get_store()
+    max_lim = max(500, SETTINGS.max_outputs_limit)
+    clamped_limit = max(1, min(int(limit), max_lim))
+    clamped_offset = max(0, int(offset))
+    items, total = await asyncio.to_thread(
+        store.list_media_items,
+        q=q,
+        kind=kind,
+        favorite_only=favorite_only,
+        workflow_id=workflow_id,
+        subfolder=subfolder,
+        date_from=date_from,
+        date_to=date_to,
+        sort=sort,
+        limit=clamped_limit,
+        offset=clamped_offset,
+    )
+    return LibraryListResponse(
+        items=[LibraryItem(**it) for it in items],
+        total=total,
+        limit=clamped_limit,
+        offset=clamped_offset,
+        has_more=(clamped_offset + len(items)) < total,
+    )
+
+
+@app.get("/library/facets")
+async def library_facets() -> LibraryFacetsResponse:
+    store = _get_store()
+    data = await asyncio.to_thread(store.get_media_facets)
+    return LibraryFacetsResponse(**data)
+
+
+@app.post("/library/reindex")
+async def library_reindex(force: bool = False) -> ReindexResponse:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    stats = await asyncio.to_thread(store.sync_media_index, wf_names, force=force)
+    return ReindexResponse(**stats)
+
+
+@app.patch("/outputs/{filename}/favorite")
+async def toggle_output_favorite(
+    filename: str,
+    body: FavoriteToggleRequest,
+    subfolder: str = "",
+) -> LibraryItem:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    updated = await asyncio.to_thread(
+        store.set_media_favorite,
+        filename,
+        subfolder,
+        body.favorite,
+        wf_names,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Output not found")
+    return LibraryItem(**updated)
+
+
+@app.post("/library/batch-favorite")
+async def library_batch_favorite(body: BatchFavoriteRequest):
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    pairs = [(it.filename, it.subfolder) for it in body.items]
+    updated = await asyncio.to_thread(
+        store.batch_set_media_favorite,
+        pairs,
+        body.favorite,
+        wf_names,
+    )
+    return {"updated": updated, "favorite": body.favorite}
+
+
 @app.delete("/outputs/{filename}")
 async def delete_output(filename: str, subfolder: str = ""):
     try:
         delete_output_file(filename, subfolder)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Output not found")
+    _get_store().delete_media_item(filename, subfolder)
     return {"ok": True}
 
 

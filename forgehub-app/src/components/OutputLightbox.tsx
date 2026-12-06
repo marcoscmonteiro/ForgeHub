@@ -7,13 +7,14 @@ import {
   Music,
   PanelRight,
   SkipForward,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ForgeHubClient, JobRecord, OutputFile, OutputJobLookup } from "../api";
-import { useT } from "../i18n";
+import { format, useT } from "../i18n";
 import JobInspectorPanel from "./JobInspectorPanel";
 
 interface Props {
@@ -30,6 +31,7 @@ interface Props {
   onImportJob?: (job: JobRecord) => void | Promise<void>;
   onUsePromptOnly?: (prompt: string) => void;
   onCancelJob?: (jobId: string) => Promise<void>;
+  onToggleFavorite?: (o: OutputFile) => Promise<void>;
   onDelete?: (o: OutputFile) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
   onOpenInHistory?: (jobId?: string) => void;
@@ -117,6 +119,7 @@ export default function OutputLightbox({
   onImportJob,
   onUsePromptOnly,
   onCancelJob,
+  onToggleFavorite,
   onDelete,
   onDeleteJob,
   onOpenInHistory,
@@ -126,6 +129,7 @@ export default function OutputLightbox({
   const t = useT();
   const [capturing, setCapturing] = useState<"current" | "last" | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [togglingFav, setTogglingFav] = useState(false);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [infoOpen, setInfoOpen] = useState<boolean>(loadInfoOpenPref);
   const [lookup, setLookup] = useState<OutputJobLookup | null>(null);
@@ -238,6 +242,16 @@ export default function OutputLightbox({
     [output, outputs, onNavigate]
   );
 
+  const handleToggleFavorite = useCallback(async () => {
+    if (!output || !onToggleFavorite || togglingFav) return;
+    setTogglingFav(true);
+    try {
+      await onToggleFavorite(output);
+    } finally {
+      setTogglingFav(false);
+    }
+  }, [output, onToggleFavorite, togglingFav]);
+
   useEffect(() => {
     if (!output) return;
     const onKey = (e: KeyboardEvent) => {
@@ -258,11 +272,14 @@ export default function OutputLightbox({
       } else if (e.key === "i" || e.key === "I") {
         e.preventDefault();
         toggleInfoOpen();
+      } else if ((e.key === "f" || e.key === "F") && onToggleFavorite) {
+        e.preventDefault();
+        void handleToggleFavorite();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [output, onClose, step, toggleInfoOpen]);
+  }, [output, onClose, step, toggleInfoOpen, onToggleFavorite, handleToggleFavorite]);
 
   async function useAsInput(e: React.MouseEvent | null, o: OutputFile) {
     e?.stopPropagation();
@@ -276,7 +293,10 @@ export default function OutputLightbox({
 
   async function remove() {
     if (!output || !onDelete) return;
-    if (!window.confirm(`Delete ${output.filename}?`)) return;
+    const msg = output.is_favorite
+      ? format(t.libraryDeleteFavoritesConfirm, 1)
+      : `Delete ${output.filename}?`;
+    if (!window.confirm(msg)) return;
     setDeleting(true);
     const currentKey = keyOf(output);
     const remaining = outputs.filter((o) => keyOf(o) !== currentKey);
@@ -491,6 +511,22 @@ export default function OutputLightbox({
                   {t.useAsRef}
                 </button>
               )}
+            {onToggleFavorite && (
+              <button
+                type="button"
+                onClick={() => void handleToggleFavorite()}
+                disabled={togglingFav}
+                title={output.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
+                aria-pressed={!!output.is_favorite}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors disabled:opacity-50 ${
+                  output.is_favorite
+                    ? "border-amber-400/50 bg-amber-400/15 text-amber-300 hover:bg-amber-400/25"
+                    : "border-border bg-bg-elev text-muted hover:border-amber-400/40 hover:text-amber-300"
+                }`}
+              >
+                <Star size={15} className={output.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
+              </button>
+            )}
             <a
               href={output.url}
               download={output.filename}

@@ -108,6 +108,62 @@ export interface OutputFile {
   thumb?: string;
   size?: number;
   mtime?: number;
+  is_favorite?: boolean;
+  favorited_at?: number | null;
+  media_type?: string | null;
+  job_id?: string | null;
+  workflow_id?: string | null;
+  workflow_name?: string | null;
+  prompt_snippet?: string | null;
+  meta_source?: string | null;
+}
+
+export type LibrarySort = "mtime_desc" | "mtime_asc" | "size_desc" | "name_asc" | "favorited_desc";
+
+export interface LibraryItem extends OutputFile {
+  media_type: "image" | "video" | "audio" | "file" | string;
+  is_favorite: boolean;
+  workflow_id: string;
+  workflow_name: string;
+  prompt_snippet: string;
+  meta_source: string;
+}
+
+export interface LibraryListResponse {
+  items: LibraryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface LibraryWorkflowFacet {
+  workflow_id: string;
+  workflow_name: string;
+  count: number;
+}
+
+export interface LibrarySubfolderFacet {
+  subfolder: string;
+  count: number;
+}
+
+export interface LibraryFacetsResponse {
+  total: number;
+  total_bytes: number;
+  favorites: number;
+  by_kind: Record<string, number>;
+  workflows: LibraryWorkflowFacet[];
+  subfolders: LibrarySubfolderFacet[];
+  unlinked_count: number;
+}
+
+export interface ReindexResponse {
+  scanned: number;
+  indexed: number;
+  updated: number;
+  removed: number;
+  total: number;
 }
 
 export interface OutputListResponse {
@@ -338,20 +394,22 @@ export class ForgeHubClient {
     return `${full}${sep}g=${this.dataDirGeneration}`;
   }
 
-  private absOutputs(outputs: OutputFile[] | undefined): OutputFile[] {
-    return (outputs ?? []).map((o) => {
-      const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
-      const fallbackThumb =
-        o.type === "output" && /\.(mp4|webm|mov|png|jpg|jpeg|webp|gif)$/i.test(o.filename)
-          ? `/outputs/${encodeURIComponent(o.filename)}/thumb${qs}`
-          : undefined;
-      const rawThumb = o.thumb || fallbackThumb;
-      return {
-        ...o,
-        url: this.abs(o.url),
-        thumb: this.absThumb(rawThumb),
-      };
-    });
+  private absOutputItem<T extends OutputFile>(o: T): T {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    const fallbackThumb =
+      o.type === "output" && /\.(mp4|webm|mov|png|jpg|jpeg|webp|gif)$/i.test(o.filename)
+        ? `/outputs/${encodeURIComponent(o.filename)}/thumb${qs}`
+        : undefined;
+    const rawThumb = o.thumb || fallbackThumb;
+    return {
+      ...o,
+      url: this.abs(o.url),
+      thumb: this.absThumb(rawThumb),
+    };
+  }
+
+  private absOutputs<T extends OutputFile>(outputs: T[] | undefined): T[] {
+    return (outputs ?? []).map((o) => this.absOutputItem(o));
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -532,6 +590,76 @@ export class ForgeHubClient {
   async deleteOutput(o: OutputFile): Promise<void> {
     const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
     await this.request(`/outputs/${encodeURIComponent(o.filename)}${qs}`, { method: "DELETE" });
+  }
+
+  async listLibraryItems(opts: {
+    q?: string;
+    kind?: "all" | "image" | "video" | "audio";
+    favoriteOnly?: boolean;
+    workflowId?: string;
+    subfolder?: string;
+    dateFrom?: number;
+    dateTo?: number;
+    sort?: LibrarySort;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<LibraryListResponse> {
+    const sp = new URLSearchParams();
+    if (opts.q && opts.q.trim()) sp.set("q", opts.q.trim());
+    if (opts.kind && opts.kind !== "all") sp.set("kind", opts.kind);
+    if (opts.favoriteOnly) sp.set("favorite_only", "true");
+    if (opts.workflowId) sp.set("workflow_id", opts.workflowId);
+    if (opts.subfolder) sp.set("subfolder", opts.subfolder);
+    if (opts.dateFrom !== undefined) sp.set("date_from", String(opts.dateFrom));
+    if (opts.dateTo !== undefined) sp.set("date_to", String(opts.dateTo));
+    if (opts.sort) sp.set("sort", opts.sort);
+    if (opts.limit !== undefined) sp.set("limit", String(opts.limit));
+    if (opts.offset !== undefined) sp.set("offset", String(opts.offset));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    const data = await this.request<LibraryListResponse>(`/library/items${qs}`);
+    const items = this.absOutputs(data.items);
+    const total = typeof data.total === "number" ? data.total : items.length;
+    const limit = typeof data.limit === "number" ? data.limit : (opts.limit ?? 100);
+    const offset = typeof data.offset === "number" ? data.offset : (opts.offset ?? 0);
+    const has_more = typeof data.has_more === "boolean" ? data.has_more : (offset + items.length) < total;
+    return { items, total, limit, offset, has_more };
+  }
+
+  async getLibraryFacets(): Promise<LibraryFacetsResponse> {
+    return this.request<LibraryFacetsResponse>("/library/facets");
+  }
+
+  async reindexLibrary(force = false): Promise<ReindexResponse> {
+    const qs = force ? "?force=true" : "";
+    return this.request<ReindexResponse>(`/library/reindex${qs}`, { method: "POST" });
+  }
+
+  async setOutputFavorite(
+    o: Pick<OutputFile, "filename" | "subfolder">,
+    favorite: boolean
+  ): Promise<LibraryItem> {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    const item = await this.request<LibraryItem>(
+      `/outputs/${encodeURIComponent(o.filename)}/favorite${qs}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ favorite }),
+      }
+    );
+    return this.absOutputItem(item);
+  }
+
+  async batchSetFavorite(
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>,
+    favorite: boolean
+  ): Promise<{ updated: number; favorite: boolean }> {
+    return this.request<{ updated: number; favorite: boolean }>("/library/batch-favorite", {
+      method: "POST",
+      body: JSON.stringify({
+        items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        favorite,
+      }),
+    });
   }
 
   async listWorkflows(): Promise<Workflow[]> {

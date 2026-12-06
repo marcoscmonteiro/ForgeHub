@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Clapperboard, Image as ImageIcon, Package, S
 import { useMemo, useState } from "react";
 import type { Workflow } from "../api";
 import { useT } from "../i18n";
+import ModeSwitcher, { AppMode } from "./ModeSwitcher";
 
 const OUTPUT_ICONS: Record<string, React.ReactNode> = {
   video: <Video size={13} />,
@@ -11,6 +12,9 @@ const OUTPUT_ICONS: Record<string, React.ReactNode> = {
 };
 
 interface Props {
+  mode: AppMode;
+  onModeChange: (mode: AppMode) => void;
+  favoritesCount?: number;
   workflows: Workflow[];
   selectedId: string;
   onSelect: (id: string) => void;
@@ -24,6 +28,9 @@ interface Props {
 }
 
 export default function Sidebar({
+  mode,
+  onModeChange,
+  favoritesCount,
   workflows,
   selectedId,
   onSelect,
@@ -61,20 +68,8 @@ export default function Sidebar({
   return (
     <aside className="flex w-[290px] shrink-0 flex-col border-r border-border bg-bg-elev/70">
       <div className="border-b border-border px-4 py-4">
-        <div className="flex items-center gap-2.5">
-          <img
-            src="./logo.png"
-            alt="ForgeHub"
-            className="h-9 w-9 rounded-xl object-cover ring-1 ring-border-strong shadow-[0_0_16px_rgb(124_92_255/0.15)]"
-          />
-          <div>
-            <div className="bg-gradient-to-r from-text to-accent-hover bg-clip-text text-[15px] font-bold tracking-tight text-transparent">
-              ForgeHub
-            </div>
-            <div className="text-[11px] tracking-wide text-faint">{t.tagline}</div>
-          </div>
-        </div>
-        <div className="relative mt-4">
+        <ModeSwitcher mode={mode} onChange={onModeChange} favoritesCount={favoritesCount} />
+        <div className="relative mt-3.5">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
           <input
             value={query}
