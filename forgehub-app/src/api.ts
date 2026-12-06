@@ -107,6 +107,11 @@ export interface OutputMetaEntry {
   created: string;
 }
 
+export interface OutputJobLookup {
+  source: "job_store" | "embedded_meta" | "none";
+  job: JobRecord | null;
+}
+
 export interface RunpodEndpoint {
   id: string;
   name: string;
@@ -451,6 +456,15 @@ export class ForgeHubClient {
   async listOutputMeta(limit = 30): Promise<OutputMetaEntry[]> {
     const data = await this.request<{ entries: OutputMetaEntry[] }>(`/outputs/meta?limit=${limit}`);
     return data.entries;
+  }
+
+  async getOutputJob(o: Pick<OutputFile, "filename" | "subfolder">): Promise<OutputJobLookup> {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    const data = await this.request<OutputJobLookup>(`/outputs/${encodeURIComponent(o.filename)}/job${qs}`);
+    return {
+      source: data.source,
+      job: data.job ? this.absJob(data.job) : null,
+    };
   }
 
   async deleteOutput(o: OutputFile): Promise<void> {

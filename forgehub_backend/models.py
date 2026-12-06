@@ -1,6 +1,6 @@
 """Pydantic models for ForgeHub API."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -180,3 +180,8 @@ class BatchRecord(BaseModel):
 class BatchListResponse(BaseModel):
     batches: list[BatchRecord] = Field(default_factory=list)
     total: int = 0
+
+
+class OutputJobResponse(BaseModel):
+    source: Literal["job_store", "embedded_meta", "none"]
+    job: JobRecord | None = None

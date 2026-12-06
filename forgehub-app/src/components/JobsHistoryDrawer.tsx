@@ -30,9 +30,11 @@ interface Props {
   mediaHidden?: boolean;
   onToggleMediaHidden?: () => void;
   onImportJob: (job: JobRecord) => void;
-  onPreviewOutput: (output: OutputFile, jobOutputs: OutputFile[]) => void;
+  onPreviewOutput: (output: OutputFile, jobOutputs: OutputFile[], job: JobRecord) => void;
   onCancelJob: (jobId: string) => Promise<void>;
   refreshToken: number;
+  lightboxOpen?: boolean;
+  externalQuery?: { q: string; seq: number } | null;
 }
 
 const STATUS_TABS = ["all", "active", "success", "error", "cancelled"] as const;
@@ -62,6 +64,8 @@ export default function JobsHistoryDrawer({
   onPreviewOutput,
   onCancelJob,
   refreshToken,
+  lightboxOpen = false,
+  externalQuery = null,
 }: Props) {
   const t = useT();
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_TABS)[number]>("all");
@@ -99,13 +103,20 @@ export default function JobsHistoryDrawer({
   }, [open, load, refreshToken, query]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!externalQuery) return;
+    setStatusFilter("all");
+    setWorkflowFilter("");
+    setQuery(externalQuery.q);
+  }, [externalQuery]);
+
+  useEffect(() => {
+    if (!open || lightboxOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, lightboxOpen, onClose]);
 
   if (!open) return null;
 
@@ -185,10 +196,10 @@ export default function JobsHistoryDrawer({
     }
   };
 
-  const openThumb = (out: JobOutput, allJobOutputs: JobOutput[]) => {
+  const openThumb = (out: JobOutput, allJobOutputs: JobOutput[], job: JobRecord) => {
     if (out.exists === false) return;
     const valid = allJobOutputs.filter((o) => o.exists !== false);
-    onPreviewOutput(out, valid.length ? valid : [out]);
+    onPreviewOutput(out, valid.length ? valid : [out], job);
   };
 
   return (
@@ -427,7 +438,7 @@ export default function JobsHistoryDrawer({
                             <button
                               type="button"
                               disabled={missing || mediaHidden}
-                              onClick={() => openThumb(out, job.outputs)}
+                              onClick={() => openThumb(out, job.outputs, job)}
                               title={missing ? t.fileRemoved : out.filename}
                               className={`relative h-24 w-24 overflow-hidden bg-bg ${
                                 missing || mediaHidden

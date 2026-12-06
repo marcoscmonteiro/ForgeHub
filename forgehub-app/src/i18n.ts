@@ -106,6 +106,23 @@ export interface Translations {
   setCurrentFrame: string;
   setLastFrame: string;
   useAsRef: string;
+  openViewer: string;
+  generationDetails: string;
+  toggleDetails: string;
+  copy: string;
+  copied: string;
+  promptApplied: string;
+  noJobMetadata: string;
+  embeddedMetaBadge: string;
+  inputsUsed: string;
+  jobOutputs: string;
+  openInHistory: string;
+  removeFromHistory: string;
+  removeFromHistoryConfirm: string;
+  promptLabel: string;
+  expandedPromptLabel: string;
+  fileSizeLabel: string;
+  createdAtLabel: string;
   galleryModeLabel: string;
   galleryModeContinuous: string;
   galleryModePaged: string;
@@ -325,6 +342,23 @@ export const translations: Record<Language, Translations> = {
     setCurrentFrame: "Set current frame",
     setLastFrame: "Set last frame as reference",
     useAsRef: "Use as reference",
+    openViewer: "Open viewer",
+    generationDetails: "Generation details",
+    toggleDetails: "Toggle details (I)",
+    copy: "Copy",
+    copied: "Copied",
+    promptApplied: "Prompt applied",
+    noJobMetadata: "No generation history found for this file.",
+    embeddedMetaBadge: "File metadata",
+    inputsUsed: "Inputs used",
+    jobOutputs: "Outputs from this job",
+    openInHistory: "Open in history",
+    removeFromHistory: "Remove from history",
+    removeFromHistoryConfirm: "Remove this job record from history? The media file on disk will be kept.",
+    promptLabel: "Prompt",
+    expandedPromptLabel: "Expanded prompt",
+    fileSizeLabel: "File size",
+    createdAtLabel: "Created",
     galleryModeLabel: "Outputs gallery",
     galleryModeContinuous: "Continuous list",
     galleryModePaged: "Paged",
@@ -534,6 +568,23 @@ export const translations: Record<Language, Translations> = {
     setCurrentFrame: "Usa frame corrente",
     setLastFrame: "Usa ultimo frame come riferimento",
     useAsRef: "Usa come riferimento",
+    openViewer: "Apri visualizzatore",
+    generationDetails: "Dettagli generazione",
+    toggleDetails: "Mostra/nascondi dettagli (I)",
+    copy: "Copia",
+    copied: "Copiato",
+    promptApplied: "Prompt applicato",
+    noJobMetadata: "Nessuna cronologia trovata per questo file.",
+    embeddedMetaBadge: "Metadati file",
+    inputsUsed: "Input utilizzati",
+    jobOutputs: "Output di questo job",
+    openInHistory: "Apri in cronologia",
+    removeFromHistory: "Rimuovi dalla cronologia",
+    removeFromHistoryConfirm: "Rimuovere questo job dalla cronologia? Il file su disco verrà mantenuto.",
+    promptLabel: "Prompt",
+    expandedPromptLabel: "Prompt espanso",
+    fileSizeLabel: "Dimensione file",
+    createdAtLabel: "Creato",
     galleryModeLabel: "Galleria output",
     galleryModeContinuous: "Lista continua",
     galleryModePaged: "Paginata",
@@ -743,6 +794,23 @@ export const translations: Record<Language, Translations> = {
     setCurrentFrame: "Usar fotograma actual",
     setLastFrame: "Usar último fotograma como referencia",
     useAsRef: "Usar como referencia",
+    openViewer: "Abrir visor",
+    generationDetails: "Detalles de generación",
+    toggleDetails: "Mostrar/ocultar detalles (I)",
+    copy: "Copiar",
+    copied: "Copiado",
+    promptApplied: "Prompt aplicado",
+    noJobMetadata: "No se encontró historial para este archivo.",
+    embeddedMetaBadge: "Metadatos del archivo",
+    inputsUsed: "Entradas usadas",
+    jobOutputs: "Salidas de este trabajo",
+    openInHistory: "Abrir en historial",
+    removeFromHistory: "Quitar del historial",
+    removeFromHistoryConfirm: "¿Quitar este registro del historial? El archivo en disco se conservará.",
+    promptLabel: "Prompt",
+    expandedPromptLabel: "Prompt expandido",
+    fileSizeLabel: "Tamaño de archivo",
+    createdAtLabel: "Creado",
     galleryModeLabel: "Galería de salidas",
     galleryModeContinuous: "Lista continua",
     galleryModePaged: "Paginada",

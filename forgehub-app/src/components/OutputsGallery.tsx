@@ -17,7 +17,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ForgeHubClient, OutputFile } from "../api";
 import { format, useT } from "../i18n";
-import OutputLightbox from "./OutputLightbox";
 import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
 
 export type GalleryPaginationMode = "continuous" | "paged";
@@ -35,6 +34,7 @@ interface Props {
   canReference?: boolean;
   referenceKinds?: { image?: boolean; audio?: boolean; video?: boolean };
   onUseAsInput?: (file: File, remoteUrl?: string) => Promise<void>;
+  onPreviewOutput?: (output: OutputFile, list: OutputFile[]) => void;
   onDelete?: (o: OutputFile) => Promise<void>;
   onChanged?: () => void;
 }
@@ -64,6 +64,7 @@ export default function OutputsGallery({
   canReference,
   referenceKinds,
   onUseAsInput,
+  onPreviewOutput,
   onDelete,
   onChanged,
 }: Props) {
@@ -76,7 +77,6 @@ export default function OutputsGallery({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const [lightbox, setLightbox] = useState<OutputFile | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -201,7 +201,6 @@ export default function OutputsGallery({
     setDeleting(o.filename);
     try {
       await onDelete?.(o);
-      if (lightbox?.filename === o.filename) setLightbox(null);
       setItems((prev) => prev.filter((item) => keyOf(item) !== keyOf(o)));
       setTotal((n) => Math.max(0, n - 1));
       onChanged?.();
@@ -261,7 +260,6 @@ export default function OutputsGallery({
       for (const o of targets) {
         try {
           await onDelete?.(o);
-          if (lightbox?.filename === o.filename) setLightbox(null);
         } catch {
           /* keep going */
         }
@@ -357,7 +355,7 @@ export default function OutputsGallery({
                 }`}
               >
                 <button
-                  onClick={() => (selecting ? toggleSelect(o) : !mediaHidden && setLightbox(o))}
+                  onClick={() => (selecting ? toggleSelect(o) : !mediaHidden && onPreviewOutput?.(o, items))}
                   className={`block h-full w-full ${mediaHidden && !selecting ? "cursor-default" : ""}`}
                 >
                   {mediaHidden ? (
@@ -500,21 +498,6 @@ export default function OutputsGallery({
           </div>
         </div>
       )}
-
-      <OutputLightbox
-        output={mediaHidden ? null : lightbox}
-        outputs={items}
-        onClose={() => setLightbox(null)}
-        onNavigate={setLightbox}
-        canReference={canReference}
-        referenceKinds={referenceKinds}
-        onUseAsInput={onUseAsInput}
-        onDelete={onDelete}
-        onChanged={() => {
-          onChanged?.();
-          void fetchPage(paginationMode === "paged" ? currentPage : 0, false);
-        }}
-      />
     </div>
   );
 }

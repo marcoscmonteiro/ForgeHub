@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS batches (
 
 CREATE INDEX IF NOT EXISTS idx_batches_created_at ON batches(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status);
+
+CREATE TABLE IF NOT EXISTS job_outputs (
+    subfolder TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    PRIMARY KEY (subfolder, filename, job_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_outputs_lookup ON job_outputs(subfolder, filename);
 """
 
 _BATCH_SCALAR_FIELDS = {
@@ -165,6 +174,33 @@ def _serialize_outputs(outputs: list[Any]) -> str:
             d.setdefault("exists", True)
             items.append(d)
     return json.dumps(items, ensure_ascii=False)
+
+
+def _normalize_subfolder(subfolder: str | None) -> str:
+    if not subfolder:
+        return ""
+    return subfolder.replace("\\", "/").strip("/")
+
+
+def _sync_job_outputs(conn: sqlite3.Connection, job_id: str, outputs: list[Any]) -> None:
+    conn.execute("DELETE FROM job_outputs WHERE job_id = ?", (job_id,))
+    rows: list[tuple[str, str, str]] = []
+    for item in outputs or []:
+        if isinstance(item, JobOutput) or hasattr(item, "filename"):
+            fname = str(getattr(item, "filename", "") or "")
+            sub = _normalize_subfolder(getattr(item, "subfolder", "") or "")
+        elif isinstance(item, dict):
+            fname = str(item.get("filename") or "")
+            sub = _normalize_subfolder(str(item.get("subfolder") or ""))
+        else:
+            continue
+        if fname:
+            rows.append((sub, fname, job_id))
+    if rows:
+        conn.executemany(
+            "INSERT OR IGNORE INTO job_outputs (subfolder, filename, job_id) VALUES (?, ?, ?)",
+            rows,
+        )
 
 
 def _check_output_exists(filename: str, subfolder: str = "") -> bool:
@@ -287,6 +323,22 @@ class JobStore:
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id)")
+            indexed = conn.execute(
+                "SELECT value FROM store_meta WHERE key = 'job_outputs_indexed'"
+            ).fetchone()
+            if indexed is None:
+                existing_rows = conn.execute("SELECT job_id, outputs_json FROM jobs").fetchall()
+                for erow in existing_rows:
+                    try:
+                        parsed_outputs = json.loads(erow["outputs_json"] or "[]")
+                    except Exception:
+                        parsed_outputs = []
+                    if isinstance(parsed_outputs, list):
+                        _sync_job_outputs(conn, erow["job_id"], parsed_outputs)
+                conn.execute(
+                    "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('job_outputs_indexed', ?)",
+                    (str(int(time.time())),),
+                )
             conn.commit()
             self._initialized_paths.add(path)
         return conn
@@ -346,6 +398,7 @@ class JobStore:
                         record.batch_total,
                     ),
                 )
+                _sync_job_outputs(conn, record.job_id, record.outputs)
                 conn.commit()
             finally:
                 conn.close()
@@ -374,6 +427,8 @@ class JobStore:
             conn = self._connect()
             try:
                 cur = conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE job_id = ?", values)
+                if cur.rowcount > 0 and "outputs" in fields:
+                    _sync_job_outputs(conn, job_id, fields["outputs"] or [])
                 conn.commit()
                 if cur.rowcount == 0:
                     return None
@@ -387,6 +442,33 @@ class JobStore:
             conn = self._connect()
             try:
                 row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+                return _row_to_record(row, check_files=check_files) if row else None
+            finally:
+                conn.close()
+
+    def find_job_by_output(
+        self,
+        filename: str,
+        subfolder: str = "",
+        check_files: bool = True,
+    ) -> JobRecord | None:
+        if not filename:
+            return None
+        sub = _normalize_subfolder(subfolder)
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT j.*
+                    FROM jobs j
+                    JOIN job_outputs jo ON j.job_id = jo.job_id
+                    WHERE jo.subfolder = ? AND jo.filename = ?
+                    ORDER BY j.created_at DESC
+                    LIMIT 1
+                    """,
+                    (sub, filename),
+                ).fetchone()
                 return _row_to_record(row, check_files=check_files) if row else None
             finally:
                 conn.close()
@@ -435,6 +517,7 @@ class JobStore:
             like = f"%{q.strip().lower()}%"
             where.append(
                 "("
+                "LOWER(job_id) LIKE ? OR "
                 "LOWER(workflow_id) LIKE ? OR "
                 "LOWER(workflow_name) LIKE ? OR "
                 "LOWER(parameters_json) LIKE ? OR "
@@ -444,7 +527,7 @@ class JobStore:
                 "LOWER(outputs_json) LIKE ?"
                 ")"
             )
-            params.extend([like] * 7)
+            params.extend([like] * 8)
 
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         limit = max(1, min(int(limit), 200))
@@ -466,6 +549,7 @@ class JobStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("DELETE FROM job_outputs WHERE job_id = ?", (job_id,))
                 cur = conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
                 conn.commit()
                 return cur.rowcount > 0
@@ -499,7 +583,9 @@ class JobStore:
                 # Fallback if Windows keeps an external lock on jobs.db
                 conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
                 try:
-                    conn.executescript("DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;")
+                    conn.executescript(
+                        "DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
+                    )
                     conn.commit()
                     conn.execute("VACUUM")
                 finally:
@@ -587,6 +673,7 @@ class JobStore:
                                 _serialize_outputs([out]),
                             ),
                         )
+                        _sync_job_outputs(conn, job_id, [out])
                         imported += 1
 
                 conn.execute(

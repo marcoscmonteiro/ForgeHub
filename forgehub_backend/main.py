@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import base64
+from datetime import datetime
 import json
 import os
 import re
@@ -52,7 +53,9 @@ from forgehub_backend.models import (
     ExecuteResponse,
     ExecutionStatus,
     JobListResponse,
+    JobOutput,
     JobRecord,
+    OutputJobResponse,
     WorkflowListResponse,
     WorkflowMeta,
 )
@@ -1030,6 +1033,87 @@ async def output_meta(filename: str, subfolder: str = ""):
     if meta is None:
         raise HTTPException(status_code=404, detail="No embedded metadata")
     return meta
+
+
+@app.get("/outputs/{filename}/job")
+async def output_job(filename: str, subfolder: str = "") -> OutputJobResponse:
+    from forgehub_backend.files import read_output_meta
+    from forgehub_backend.job_store import JobStore, media_type_for
+
+    sub = subfolder.replace("\\", "/").strip("/") if subfolder else ""
+    backend = getattr(app.state, "backend", None)
+    store = backend.store if backend is not None and hasattr(backend, "store") else JobStore()
+
+    rec = await asyncio.to_thread(store.find_job_by_output, filename, sub, True)
+    if rec is not None:
+        return OutputJobResponse(source="job_store", job=rec)
+
+    try:
+        path = output_path(filename, sub, "output")
+    except (FileNotFoundError, ValueError):
+        return OutputJobResponse(source="none", job=None)
+    if not path.is_file():
+        return OutputJobResponse(source="none", job=None)
+
+    meta = await asyncio.to_thread(read_output_meta, path)
+    if meta is None:
+        return OutputJobResponse(source="none", job=None)
+
+    wf_id = str(meta.get("workflow") or "unknown")
+    wf_name = wf_id
+    catalog = getattr(app.state, "catalog", None)
+    if catalog is not None:
+        wf_res = catalog.get_workflow(wf_id)
+        if wf_res is not None:
+            wf_name = wf_res[1].name or wf_id
+
+    stat = path.stat()
+    params = meta.get("parameters") if isinstance(meta.get("parameters"), dict) else {}
+    exp_prompt = meta.get("prompt_expanded")
+    params_expanded = (
+        {"prompt": exp_prompt}
+        if isinstance(exp_prompt, str) and exp_prompt.strip()
+        else {}
+    )
+    texts = {str(k): str(v) for k, v in (meta.get("texts") or {}).items()}
+    created_ts = stat.st_mtime
+    raw_created = meta.get("created")
+    if isinstance(raw_created, str) and raw_created.strip():
+        try:
+            created_ts = datetime.fromisoformat(raw_created.strip().replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            created_ts = stat.st_mtime
+
+    qs = f"?subfolder={quote(sub)}" if sub else ""
+    out = JobOutput(
+        filename=filename,
+        subfolder=sub,
+        type="output",
+        url=f"/outputs/{quote(filename)}{qs}",
+        thumb=thumb_url(filename, sub),
+        size=stat.st_size,
+        mtime=stat.st_mtime,
+        media_type=media_type_for(filename),
+        exists=True,
+    )
+    synthetic = JobRecord(
+        job_id=f"meta_{filename}",
+        workflow_id=wf_id,
+        workflow_name=wf_name,
+        status="success",
+        created_at=created_ts,
+        finished_at=created_ts,
+        parameters=params,
+        parameters_expanded=params_expanded,
+        inputs={},
+        texts=texts,
+        total_download_bytes=stat.st_size,
+        bytes_downloaded=stat.st_size,
+        files_done=1,
+        files_total=1,
+        outputs=[out],
+    )
+    return OutputJobResponse(source="embedded_meta", job=synthetic)
 
 
 @app.get("/outputs/{filename}")

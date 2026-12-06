@@ -1,19 +1,51 @@
-import { Camera, ChevronLeft, ChevronRight, Download, ImageDown, Music, SkipForward, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ImageDown,
+  Music,
+  PanelRight,
+  SkipForward,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { OutputFile } from "../api";
+import type { ForgeHubClient, JobRecord, OutputFile, OutputJobLookup } from "../api";
 import { useT } from "../i18n";
+import JobInspectorPanel from "./JobInspectorPanel";
 
 interface Props {
+  client: ForgeHubClient;
   output: OutputFile | null;
   outputs: OutputFile[];
+  initialJob?: JobRecord | null;
   onClose: () => void;
   onNavigate: (o: OutputFile) => void;
   canReference?: boolean;
   referenceKinds?: { image?: boolean; audio?: boolean; video?: boolean };
+  canUsePrompt?: boolean;
   onUseAsInput?: (file: File, remoteUrl?: string) => Promise<void>;
+  onImportJob?: (job: JobRecord) => void | Promise<void>;
+  onUsePromptOnly?: (prompt: string) => void;
+  onCancelJob?: (jobId: string) => Promise<void>;
   onDelete?: (o: OutputFile) => Promise<void>;
+  onDeleteJob?: (jobId: string) => Promise<void>;
+  onOpenInHistory?: (jobId?: string) => void;
   onChanged?: () => void;
+  cacheVersion?: number;
+}
+
+const INFO_OPEN_STORAGE_KEY = "forgehub.lightboxInfoOpen";
+
+function loadInfoOpenPref(): boolean {
+  try {
+    const raw = localStorage.getItem(INFO_OPEN_STORAGE_KEY);
+    return raw === null ? true : raw !== "0";
+  } catch {
+    return true;
+  }
 }
 
 function kindOf(name: string): "image" | "video" | "audio" {
@@ -28,8 +60,14 @@ function isAudio(name: string) {
   return /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(name);
 }
 
-function keyOf(o: OutputFile) {
+function keyOf(o: Pick<OutputFile, "subfolder" | "filename">) {
   return `${o.subfolder}/${o.filename}`;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
 // Seek and resolve only once OUR seek has actually landed on the target time —
@@ -65,34 +103,166 @@ function nextPresentedFrame(v: HTMLVideoElement): Promise<void> {
   return Promise.race([wait, new Promise<void>((r) => setTimeout(r, 250))]).then(() => {});
 }
 
-export default function OutputLightbox({ output, outputs, onClose, onNavigate, canReference, referenceKinds, onUseAsInput, onDelete, onChanged }: Props) {
+export default function OutputLightbox({
+  client,
+  output,
+  outputs,
+  initialJob = null,
+  onClose,
+  onNavigate,
+  canReference,
+  referenceKinds,
+  canUsePrompt = false,
+  onUseAsInput,
+  onImportJob,
+  onUsePromptOnly,
+  onCancelJob,
+  onDelete,
+  onDeleteJob,
+  onOpenInHistory,
+  onChanged,
+  cacheVersion = 0,
+}: Props) {
   const t = useT();
   const [capturing, setCapturing] = useState<"current" | "last" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [infoOpen, setInfoOpen] = useState<boolean>(loadInfoOpenPref);
+  const [lookup, setLookup] = useState<OutputJobLookup | null>(null);
+  const [loadingJob, setLoadingJob] = useState(false);
+  const [inputExistence, setInputExistence] = useState<Record<string, boolean>>({});
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cacheRef = useRef<Map<string, OutputJobLookup>>(new Map());
+  const reqIdRef = useRef(0);
+  const inputReqIdRef = useRef(0);
+
+  const toggleInfoOpen = useCallback(() => {
+    setInfoOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(INFO_OPEN_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    cacheRef.current.clear();
+  }, [cacheVersion]);
 
   useEffect(() => setDims(null), [output]);
 
+  // Fetch or resolve job details for the currently viewed output.
+  useEffect(() => {
+    if (!output) {
+      setLookup(null);
+      setLoadingJob(false);
+      return;
+    }
+
+    const reqId = ++reqIdRef.current;
+    const k = keyOf(output);
+
+    if (initialJob && initialJob.outputs.some((o) => keyOf(o) === k)) {
+      const seeded: OutputJobLookup = { source: "job_store", job: initialJob };
+      cacheRef.current.set(k, seeded);
+      setLookup(seeded);
+      setLoadingJob(false);
+      return;
+    }
+
+    const cached = cacheRef.current.get(k);
+    if (cached) {
+      setLookup(cached);
+      setLoadingJob(false);
+      return;
+    }
+
+    setLookup(null);
+    setLoadingJob(true);
+    client
+      .getOutputJob(output)
+      .then((res) => {
+        if (reqId !== reqIdRef.current) return;
+        cacheRef.current.set(k, res);
+        setLookup(res);
+      })
+      .catch(() => {
+        if (reqId !== reqIdRef.current) return;
+        setLookup({ source: "none", job: null });
+      })
+      .finally(() => {
+        if (reqId === reqIdRef.current) setLoadingJob(false);
+      });
+  }, [client, output, initialJob, cacheVersion]);
+
+  // Check whether referenced input media still exists on disk.
+  useEffect(() => {
+    const job = lookup?.job;
+    if (!job || !job.inputs) {
+      setInputExistence({});
+      return;
+    }
+    const imgs = Array.isArray(job.inputs.images)
+      ? job.inputs.images.map((x) => String(x)).filter(Boolean)
+      : [];
+    const vid = typeof job.inputs.video === "string" && job.inputs.video ? [job.inputs.video] : [];
+    const toCheck = [...imgs, ...vid];
+    if (toCheck.length === 0) {
+      setInputExistence({});
+      return;
+    }
+    const reqId = ++inputReqIdRef.current;
+    client
+      .checkInputsExist(toCheck)
+      .then((res) => {
+        if (reqId === inputReqIdRef.current) setInputExistence(res);
+      })
+      .catch(() => {
+        if (reqId === inputReqIdRef.current) setInputExistence({});
+      });
+  }, [client, lookup]);
+
   const lbIdx = output ? outputs.findIndex((o) => keyOf(o) === keyOf(output)) : -1;
 
-  function step(delta: number) {
-    if (!output || outputs.length < 2) return;
-    const idx = outputs.findIndex((o) => keyOf(o) === keyOf(output));
-    if (idx === -1) return;
-    onNavigate(outputs[(idx + delta + outputs.length) % outputs.length]);
-  }
+  const step = useCallback(
+    (delta: number) => {
+      if (!output || outputs.length < 2) return;
+      const idx = outputs.findIndex((o) => keyOf(o) === keyOf(output));
+      if (idx === -1) return;
+      onNavigate(outputs[(idx + delta + outputs.length) % outputs.length]);
+    },
+    [output, outputs, onNavigate]
+  );
 
   useEffect(() => {
     if (!output) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowLeft") step(-1);
-      else if (e.key === "ArrowRight") step(1);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        step(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        step(1);
+      } else if (e.key === "i" || e.key === "I") {
+        e.preventDefault();
+        toggleInfoOpen();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [output, outputs]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [output, onClose, step, toggleInfoOpen]);
 
   async function useAsInput(e: React.MouseEvent | null, o: OutputFile) {
     e?.stopPropagation();
@@ -108,11 +278,13 @@ export default function OutputLightbox({ output, outputs, onClose, onNavigate, c
     if (!output || !onDelete) return;
     if (!window.confirm(`Delete ${output.filename}?`)) return;
     setDeleting(true);
+    const currentKey = keyOf(output);
+    const remaining = outputs.filter((o) => keyOf(o) !== currentKey);
     try {
       await onDelete(output);
-      // Land on a neighbour so a cleanup pass doesn't reopen the viewer each time
-      if (outputs.length > 1 && lbIdx >= 0) {
-        onNavigate(outputs[(lbIdx + 1) % outputs.length]);
+      cacheRef.current.delete(currentKey);
+      if (remaining.length > 0 && lbIdx >= 0) {
+        onNavigate(remaining[lbIdx % remaining.length]);
       } else {
         onClose();
       }
@@ -123,6 +295,44 @@ export default function OutputLightbox({ output, outputs, onClose, onNavigate, c
       setDeleting(false);
     }
   }
+
+  const refreshCurrentLookup = useCallback(async () => {
+    if (!output) return;
+    const k = keyOf(output);
+    cacheRef.current.delete(k);
+    const reqId = ++reqIdRef.current;
+    setLoadingJob(true);
+    try {
+      const res = await client.getOutputJob(output);
+      if (reqId !== reqIdRef.current) return;
+      cacheRef.current.set(k, res);
+      setLookup(res);
+    } catch {
+      if (reqId === reqIdRef.current) setLookup({ source: "none", job: null });
+    } finally {
+      if (reqId === reqIdRef.current) setLoadingJob(false);
+    }
+  }, [client, output]);
+
+  const handleCancelJob = useCallback(
+    async (jobId: string) => {
+      if (!onCancelJob) return;
+      await onCancelJob(jobId);
+      cacheRef.current.clear();
+      await refreshCurrentLookup();
+    },
+    [onCancelJob, refreshCurrentLookup]
+  );
+
+  const handleDeleteJob = useCallback(
+    async (jobId: string) => {
+      if (!onDeleteJob) return;
+      await onDeleteJob(jobId);
+      cacheRef.current.clear();
+      await refreshCurrentLookup();
+    },
+    [onDeleteJob, refreshCurrentLookup]
+  );
 
   async function captureFrame(position: "current" | "last") {
     const v = videoRef.current;
@@ -159,100 +369,184 @@ export default function OutputLightbox({ output, outputs, onClose, onNavigate, c
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-8 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex flex-col bg-black/85 backdrop-blur-sm lg:flex-row"
       onClick={onClose}
       style={{ animation: "fh-fade-up .18s ease-out" }}
     >
-      <button className="absolute right-5 top-5 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-colors hover:border-border-strong hover:text-text">
-        <X size={18} />
-      </button>
-      {outputs.length > 1 && (
-        <>
-          <button
-            onClick={(e) => { e.stopPropagation(); step(-1); }}
-            className="absolute left-4 top-1/2 -translate-y-1/2 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-all hover:border-accent/50 hover:text-text"
-            title={t.previous}
-          >
-            <ChevronLeft size={20} />
-          </button>
-          <button
-            onClick={(e) => { e.stopPropagation(); step(1); }}
-            className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-all hover:border-accent/50 hover:text-text"
-            title={t.next}
-          >
-            <ChevronRight size={20} />
-          </button>
-        </>
-      )}
-      <div onClick={(e) => e.stopPropagation()} className="max-h-full max-w-4xl">
-        {isVideo(output.filename) ? (
-          <video ref={videoRef} src={output.url} controls autoPlay onLoadedMetadata={(e) => setDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })} className="max-h-[80vh] rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]" />
-        ) : isAudio(output.filename) ? (
-          <div className="flex w-[min(70vw,560px)] flex-col items-center gap-4 rounded-xl border border-border bg-panel/90 px-6 py-8 shadow-[var(--shadow-pop)]">
-            <Music size={40} className="text-accent" />
-            <audio src={output.url} controls autoPlay className="w-full" />
-          </div>
-        ) : (
-          <img src={output.url} alt={output.filename} onLoad={(e) => setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} className="max-h-[80vh] rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]" />
+      {/* Left Media Stage */}
+      <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center p-4 sm:p-6">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+          title="Esc"
+          className="absolute right-4 top-4 z-10 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-colors hover:border-border-strong hover:text-text"
+        >
+          <X size={18} />
+        </button>
+
+        {outputs.length > 1 && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(-1);
+              }}
+              className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-all hover:border-accent/50 hover:text-text"
+              title={t.previous}
+            >
+              <ChevronLeft size={20} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(1);
+              }}
+              className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-border bg-panel/80 p-2 text-muted backdrop-blur-md transition-all hover:border-accent/50 hover:text-text"
+              title={t.next}
+            >
+              <ChevronRight size={20} />
+            </button>
+          </>
         )}
-        <div className="mx-auto mt-3 flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-panel/90 px-3 py-2 text-[12px] text-muted shadow-[var(--shadow-pop)] backdrop-blur-md">
-          {lbIdx >= 0 && outputs.length > 1 && (
-            <span className="rounded-md border border-border bg-bg-elev px-1.5 py-0.5 text-[10px] tabular-nums text-faint">{lbIdx + 1}/{outputs.length}</span>
+
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex max-h-full max-w-full flex-col items-center"
+        >
+          {isVideo(output.filename) ? (
+            <video
+              ref={videoRef}
+              src={output.url}
+              controls
+              autoPlay
+              onLoadedMetadata={(e) =>
+                setDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })
+              }
+              className="max-h-[calc(100vh-145px)] max-w-full rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]"
+            />
+          ) : isAudio(output.filename) ? (
+            <div className="flex w-[min(70vw,540px)] flex-col items-center gap-4 rounded-xl border border-border bg-panel/90 px-6 py-8 shadow-[var(--shadow-pop)]">
+              <Music size={40} className="text-accent" />
+              <audio src={output.url} controls autoPlay className="w-full" />
+            </div>
+          ) : (
+            <img
+              src={output.url}
+              alt={output.filename}
+              onLoad={(e) =>
+                setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+              }
+              className="max-h-[calc(100vh-145px)] max-w-full rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]"
+            />
           )}
-          <span className="max-w-64 truncate font-mono text-[11px]">{output.filename}</span>
-          {dims && (
-            <span className="rounded-md border border-border bg-bg-elev px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">{dims.w}×{dims.h}</span>
-          )}
-          {canReference && isVideo(output.filename) && (
-            <>
-              <button
-                onClick={() => captureFrame("current")}
-                disabled={capturing !== null}
-                className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)] disabled:opacity-50"
-              >
-                <Camera size={15} />
-                {capturing === "current" ? t.capturing : t.setCurrentFrame}
-              </button>
-              <button
-                onClick={() => captureFrame("last")}
-                disabled={capturing !== null}
-                className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)] disabled:opacity-50"
-              >
-                <SkipForward size={15} />
-                {capturing === "last" ? t.capturing : t.setLastFrame}
-              </button>
-            </>
-          )}
-          {canReference && (referenceKinds ? !!referenceKinds[kindOf(output.filename)] : !isVideo(output.filename)) && (
-            <button
-              onClick={() => useAsInput(null, output)}
-              className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)]"
+
+          {/* Media Action Bar */}
+          <div className="mx-auto mt-3 flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-panel/90 px-3 py-2 text-[12px] text-muted shadow-[var(--shadow-pop)] backdrop-blur-md">
+            {lbIdx >= 0 && outputs.length > 1 && (
+              <span className="rounded-md border border-border bg-bg-elev px-1.5 py-0.5 text-[10px] tabular-nums text-faint">
+                {lbIdx + 1}/{outputs.length}
+              </span>
+            )}
+            <span className="max-w-52 truncate font-mono text-[11px]">{output.filename}</span>
+            {dims && (
+              <span className="rounded-md border border-border bg-bg-elev px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">
+                {dims.w}×{dims.h}
+              </span>
+            )}
+            {canReference && isVideo(output.filename) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => captureFrame("current")}
+                  disabled={capturing !== null}
+                  className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)] disabled:opacity-50"
+                >
+                  <Camera size={15} />
+                  {capturing === "current" ? t.capturing : t.setCurrentFrame}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => captureFrame("last")}
+                  disabled={capturing !== null}
+                  className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)] disabled:opacity-50"
+                >
+                  <SkipForward size={15} />
+                  {capturing === "last" ? t.capturing : t.setLastFrame}
+                </button>
+              </>
+            )}
+            {canReference &&
+              (referenceKinds ? !!referenceKinds[kindOf(output.filename)] : !isVideo(output.filename)) && (
+                <button
+                  type="button"
+                  onClick={() => useAsInput(null, output)}
+                  className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 font-medium text-accent transition-colors hover:bg-accent/20 hover:shadow-[0_0_12px_rgb(124_92_255/0.2)]"
+                >
+                  <ImageDown size={15} />
+                  {t.useAsRef}
+                </button>
+              )}
+            <a
+              href={output.url}
+              download={output.filename}
+              className="flex items-center gap-2 rounded-lg border border-border bg-bg-elev px-3 py-1.5 font-medium text-text transition-colors hover:border-accent/50 hover:text-accent"
             >
-              <ImageDown size={15} />
-              {t.useAsRef}
-            </button>
-          )}
-          <a
-            href={output.url}
-            download={output.filename}
-            className="flex items-center gap-2 rounded-lg border border-border bg-bg-elev px-3 py-2 font-medium text-text transition-colors hover:border-accent/50 hover:text-accent"
-          >
-            <Download size={15} />
-            Download
-          </a>
-          {onDelete && (
+              <Download size={15} />
+              {t.download}
+            </a>
+            {onDelete && (
+              <button
+                type="button"
+                onClick={remove}
+                disabled={deleting}
+                className="flex items-center gap-2 rounded-lg border border-danger/40 bg-danger/15 px-3 py-1.5 font-medium text-danger transition-colors hover:bg-danger/25 disabled:opacity-40"
+              >
+                <Trash2 size={15} />
+                {t.delete}
+              </button>
+            )}
             <button
-              onClick={remove}
-              disabled={deleting}
-              className="flex items-center gap-2 rounded-lg border border-danger/40 bg-danger/15 px-3 py-2 font-medium text-danger transition-colors hover:bg-danger/25 disabled:opacity-40"
+              type="button"
+              onClick={toggleInfoOpen}
+              title={t.toggleDetails}
+              aria-pressed={infoOpen}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                infoOpen
+                  ? "border-accent/60 bg-accent/15 text-accent-hover"
+                  : "border-border bg-bg-elev text-muted hover:border-border-strong hover:text-text"
+              }`}
             >
-              <Trash2 size={15} />
-              {t.delete}
+              <PanelRight size={15} />
             </button>
-          )}
+          </div>
         </div>
       </div>
+
+      {/* Right Job Inspector Panel */}
+      {infoOpen && (
+        <JobInspectorPanel
+          client={client}
+          currentOutput={output}
+          dims={dims}
+          lookup={lookup}
+          loading={loadingJob}
+          inputExistence={inputExistence}
+          canUsePrompt={canUsePrompt}
+          onClosePanel={toggleInfoOpen}
+          onNavigateOutput={onNavigate}
+          onImportJob={onImportJob}
+          onUsePromptOnly={onUsePromptOnly}
+          onCancelJob={onCancelJob ? handleCancelJob : undefined}
+          onDeleteJob={onDeleteJob ? handleDeleteJob : undefined}
+          onOpenInHistory={onOpenInHistory}
+        />
+      )}
     </div>,
-    document.body,
+    document.body
   );
 }

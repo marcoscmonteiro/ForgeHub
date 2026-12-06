@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BatchRecord, ForgeHubClient, ForgeHubSettings, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
@@ -259,6 +259,10 @@ export default function App() {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
+  const [historyExternalQuery, setHistoryExternalQuery] = useState<{ q: string; seq: number } | null>(null);
+  const historyQuerySeqRef = useRef(0);
+  const heroVideoRef = useRef<HTMLVideoElement | null>(null);
+  const heroAudioRef = useRef<HTMLAudioElement | null>(null);
   const [outputsHidden, setOutputsHidden] = useState<boolean>(() => {
     try {
       return localStorage.getItem("forgehub.outputsHidden") === "1";
@@ -266,7 +270,11 @@ export default function App() {
       return false;
     }
   });
-  const [lightboxState, setLightboxState] = useState<{ output: OutputFile; list: OutputFile[] } | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    output: OutputFile;
+    list: OutputFile[];
+    initialJob?: JobRecord | null;
+  } | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [dataDirFallback, setDataDirFallback] = useState<{
     requested: string;
@@ -274,6 +282,15 @@ export default function App() {
     reason: string;
   } | null>(null);
   const [dataDirVersion, setDataDirVersion] = useState(0);
+
+  const openLightbox = useCallback(
+    (output: OutputFile, list: OutputFile[], initialJob?: JobRecord | null) => {
+      heroVideoRef.current?.pause();
+      heroAudioRef.current?.pause();
+      setLightboxState({ output, list, initialJob: initialJob ?? null });
+    },
+    []
+  );
 
   const toggleOutputsHidden = () => {
     setOutputsHidden((prev) => {
@@ -1168,22 +1185,43 @@ export default function App() {
                       return (
                         <div className="overflow-hidden rounded-lg border border-border bg-bg">
                           {heroVideo ? (
-                            <video
-                              key={heroKey}
-                              src={hero.url}
-                              poster={hero.thumb}
-                              preload="metadata"
-                              controls
-                              onLoadedMetadata={(e) => setHeroDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
-                              className="max-h-[68vh] w-full object-contain"
-                            />
+                            <div className="group relative">
+                              <video
+                                ref={heroVideoRef}
+                                key={heroKey}
+                                src={hero.url}
+                                poster={hero.thumb}
+                                preload="metadata"
+                                controls
+                                onLoadedMetadata={(e) => setHeroDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
+                                className="max-h-[68vh] w-full object-contain"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => openLightbox(hero, outputs)}
+                                title={t.openViewer}
+                                aria-label={t.openViewer}
+                                className="absolute right-2 top-2 rounded-lg border border-border/80 bg-black/65 p-1.5 text-white/85 opacity-0 backdrop-blur-sm transition-all hover:border-accent/60 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Maximize2 size={14} />
+                              </button>
+                            </div>
                           ) : heroAudio ? (
-                            <span className="flex h-40 w-full flex-col items-center justify-center gap-2 text-muted">
+                            <div className="group relative flex h-40 w-full flex-col items-center justify-center gap-2 text-muted">
                               <Music size={22} />
-                              <audio src={hero.url} controls className="w-4/5" />
-                            </span>
+                              <audio ref={heroAudioRef} src={hero.url} controls className="w-4/5" />
+                              <button
+                                type="button"
+                                onClick={() => openLightbox(hero, outputs)}
+                                title={t.openViewer}
+                                aria-label={t.openViewer}
+                                className="absolute right-2 top-2 rounded-lg border border-border/80 bg-black/65 p-1.5 text-white/85 opacity-0 backdrop-blur-sm transition-all hover:border-accent/60 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Maximize2 size={14} />
+                              </button>
+                            </div>
                           ) : (
-                            <button onClick={() => setLightboxState({ output: hero, list: outputs })} title={hero.filename} className="block w-full cursor-zoom-in">
+                            <button onClick={() => openLightbox(hero, outputs)} title={hero.filename} className="block w-full cursor-zoom-in">
                               <img src={hero.url} alt={hero.filename} onLoad={(e) => setHeroDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} className="max-h-[68vh] w-full object-contain" />
                             </button>
                           )}
@@ -1192,6 +1230,15 @@ export default function App() {
                             {heroDims && (
                               <span className="shrink-0 rounded border border-border bg-bg-elev px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted">{heroDims.w}×{heroDims.h}</span>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => openLightbox(hero, outputs)}
+                              title={t.openViewer}
+                              aria-label={t.openViewer}
+                              className="rounded p-1 text-muted transition-colors hover:text-accent"
+                            >
+                              <Maximize2 size={12} />
+                            </button>
                             <a
                               href={hero.url}
                               download={hero.filename}
@@ -1280,9 +1327,11 @@ export default function App() {
         mediaHidden={outputsHidden}
         onToggleMediaHidden={toggleOutputsHidden}
         onImportJob={(job) => void importJobToForm(job)}
-        onPreviewOutput={(output, list) => setLightboxState({ output, list })}
+        onPreviewOutput={(output, list, job) => openLightbox(output, list, job)}
         onCancelJob={cancelJob}
         refreshToken={historyRefreshToken}
+        lightboxOpen={!!lightboxState}
+        externalQuery={historyExternalQuery}
       />
 
       <OutputsGallery
@@ -1297,6 +1346,7 @@ export default function App() {
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}
+        onPreviewOutput={(output, list) => openLightbox(output, list)}
         onDelete={(o) => client.deleteOutput(o)}
         onChanged={() => {
           void refreshHeroOutputs();
@@ -1305,19 +1355,59 @@ export default function App() {
       />
 
       <OutputLightbox
+        client={client}
         output={lightboxState?.output ?? null}
         outputs={lightboxState?.list ?? outputs}
+        initialJob={lightboxState?.initialJob ?? null}
         onClose={() => setLightboxState(null)}
-        onNavigate={(next) => setLightboxState((prev) => (prev ? { ...prev, output: next } : null))}
+        onNavigate={(next) =>
+          setLightboxState((prev) => {
+            if (!prev) return null;
+            const nk = `${next.subfolder}/${next.filename}`;
+            const keepJob =
+              prev.initialJob &&
+              prev.initialJob.outputs.some((o) => `${o.subfolder}/${o.filename}` === nk)
+                ? prev.initialJob
+                : null;
+            return { ...prev, output: next, initialJob: keepJob };
+          })
+        }
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
+        canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
         onUseAsInput={useAsInput}
-        onDelete={(o) => client.deleteOutput(o)}
+        onImportJob={async (job) => {
+          setLightboxState(null);
+          setGalleryOpen(false);
+          await importJobToForm(job);
+        }}
+        onUsePromptOnly={(text) => setValue("prompt", text)}
+        onCancelJob={cancelJob}
+        onDelete={async (o) => {
+          await client.deleteOutput(o);
+          const k = `${o.subfolder}/${o.filename}`;
+          setOutputs((prev) => prev.filter((item) => `${item.subfolder}/${item.filename}` !== k));
+          setLightboxState((prev) =>
+            prev ? { ...prev, list: prev.list.filter((item) => `${item.subfolder}/${item.filename}` !== k) } : null
+          );
+        }}
+        onDeleteJob={async (jobId) => {
+          await client.deleteJob(jobId, false);
+          setHistoryRefreshToken((n) => n + 1);
+        }}
+        onOpenInHistory={(jobId) => {
+          setLightboxState(null);
+          setGalleryOpen(false);
+          historyQuerySeqRef.current += 1;
+          setHistoryExternalQuery({ q: jobId ?? "", seq: historyQuerySeqRef.current });
+          setHistoryOpen(true);
+        }}
         onChanged={() => {
           void refreshHeroOutputs();
           setOutputsRefreshToken((n) => n + 1);
           setHistoryRefreshToken((n) => n + 1);
         }}
+        cacheVersion={historyRefreshToken + dataDirVersion * 10000}
       />
 
       <ChatDrawer
