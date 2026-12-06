@@ -416,3 +416,95 @@ def test_jobs_api_endpoints_and_inputs_exists(tmp_path, monkeypatch):
         r_del = client.delete("/jobs/api-job-1")
         assert r_del.status_code == 200
         assert client.get("/jobs/api-job-1").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_list_endpoints_with_warnings_partial_failure(monkeypatch):
+    from forgehub_backend import runpod_client
+
+    async def fail_serverless(session):
+        raise RuntimeError("Serverless HTTP 403: forbidden")
+
+    async def ok_pods(session):
+        return [{
+            "id": "https://pod1-8000.proxy.runpod.net",
+            "name": "My Pod",
+            "gpus": "RTX 4090",
+            "workers": 1,
+            "createdAt": "",
+            "kind": "pod",
+            "status": "RUNNING",
+            "port8000": True,
+        }]
+
+    monkeypatch.setattr(runpod_client, "_fetch_serverless", fail_serverless)
+    monkeypatch.setattr(runpod_client, "_fetch_pods", ok_pods)
+
+    endpoints, warnings = await runpod_client.list_endpoints_with_warnings("rpa_test")
+    assert len(endpoints) == 1
+    assert endpoints[0]["kind"] == "pod"
+    assert warnings == ["Serverless HTTP 403: forbidden"]
+
+
+@pytest.mark.asyncio
+async def test_list_endpoints_with_warnings_both_fail(monkeypatch):
+    from forgehub_backend import runpod_client
+
+    async def fail_serverless(session):
+        raise RuntimeError("Serverless HTTP 401")
+
+    async def fail_pods(session):
+        raise RuntimeError("Pods HTTP 401")
+
+    monkeypatch.setattr(runpod_client, "_fetch_serverless", fail_serverless)
+    monkeypatch.setattr(runpod_client, "_fetch_pods", fail_pods)
+
+    with pytest.raises(RuntimeError, match="RunPod lookup failed"):
+        await runpod_client.list_endpoints_with_warnings("rpa_test")
+
+
+@pytest.mark.asyncio
+async def test_fetch_pods_parses_v2_pods_schema():
+    from forgehub_backend import runpod_client
+
+    sample_v2 = {
+        "pagination": {"hasNextPage": False},
+        "pods": [
+            {
+                "id": "scmm08mwlkrq5k",
+                "name": "remote_bronze_viper",
+                "status": "RUNNING",
+                "ports": ["8188/http", "8000/http", "22/tcp"],
+                "gpu": {"count": 1, "id": "NVIDIA GeForce RTX 5090"},
+                "createdAt": "2026-12-05T21:51:58.546Z",
+            },
+            {
+                "id": "stopped123",
+                "name": "stopped_pod",
+                "status": "EXITED",
+                "ports": ["8000/http"],
+            },
+        ],
+    }
+
+    class FakeResp:
+        ok = True
+        status = 200
+        async def text(self):
+            import json
+            return json.dumps(sample_v2)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class FakeSession:
+        def get(self, url):
+            assert url == "https://api.runpod.io/v2/pods"
+            return FakeResp()
+
+    pods = await runpod_client._fetch_pods(FakeSession())
+    assert len(pods) == 1
+    assert pods[0]["id"] == "https://scmm08mwlkrq5k-8000.proxy.runpod.net"
+    assert pods[0]["name"] == "remote_bronze_viper"
+    assert pods[0]["gpus"] == "NVIDIA GeForce RTX 5090"
+    assert pods[0]["kind"] == "pod"
+    assert pods[0]["port8000"] is True

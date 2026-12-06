@@ -236,17 +236,24 @@ function createWindow() {
 }
 
 async function checkForUpdates() {
+  const current = app.getVersion();
   try {
     const res = await fetch("https://api.github.com/repos/marcoscmonteiro/ForgeHub/releases/latest", {
-      headers: { "User-Agent": "ForgeHub" },
+      headers: {
+        "User-Agent": "ForgeHub",
+        Accept: "application/vnd.github+json",
+      },
+      signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return { error: `HTTP ${res.status}` };
+    if (res.status === 404) {
+      return { upToDate: true, noReleases: true, current };
+    }
+    if (!res.ok) return { error: `HTTP ${res.status}`, current };
     const rel = await res.json();
     const latest = String(rel.tag_name ?? "").replace(/^v/, "");
-    const current = app.getVersion();
     const newer = (() => {
-      const a = latest.split(".").map(Number);
-      const b = current.split(".").map(Number);
+      const a = latest.split("-")[0].split(".").map(Number);
+      const b = current.split("-")[0].split(".").map(Number);
       for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
       return false;
     })();
@@ -266,7 +273,7 @@ async function checkForUpdates() {
       notes: String(rel.body ?? "").slice(0, 600),
     };
   } catch (e) {
-    return { error: String(e) };
+    return { error: e instanceof Error ? e.message : String(e), current };
   }
 }
 

@@ -25,6 +25,7 @@ export interface Workflow {
 
 export interface UpdateInfo {
   upToDate?: boolean;
+  noReleases?: boolean;
   error?: string;
   current?: string;
   latest?: string;
@@ -112,6 +113,13 @@ export interface RunpodEndpoint {
   gpus: string;
   workers?: number;
   kind?: "serverless" | "pod";
+  status?: string;
+  port8000?: boolean;
+}
+
+export interface RunpodEndpointsResponse {
+  endpoints: RunpodEndpoint[];
+  warnings?: string[];
 }
 
 export type DataDirSource = "default" | "config" | "cli" | "env" | "fallback";
@@ -379,10 +387,10 @@ export class ForgeHubClient {
     return res;
   }
 
-  async getRunpodEndpoints(apiKey?: string): Promise<RunpodEndpoint[]> {
+  async getRunpodEndpoints(apiKey?: string): Promise<RunpodEndpointsResponse> {
     const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
-    const data = await this.request<{ endpoints: RunpodEndpoint[] }>(`/runpod/endpoints${qs}`);
-    return data.endpoints;
+    const data = await this.request<RunpodEndpointsResponse>(`/runpod/endpoints${qs}`);
+    return { endpoints: data.endpoints ?? [], warnings: data.warnings };
   }
 
   async listWildcards(): Promise<string[]> {

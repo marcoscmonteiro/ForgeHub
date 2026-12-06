@@ -120,16 +120,19 @@ export default function SettingsDialog({
     setDetecting(true);
     setDetectMsg("");
     try {
-      const eps = await client.getRunpodEndpoints(key || undefined);
+      const { endpoints: eps, warnings } = await client.getRunpodEndpoints(key || undefined);
       setEndpoints(eps);
+      const warnSuffix = warnings?.length ? ` (${warnings.join("; ").slice(0, 120)})` : "";
       if (eps.length === 0) {
-        setDetectMsg(t.noEndpoints);
+        setDetectMsg(`${t.noEndpoints}${warnSuffix}`);
       } else if (eps.length === 1) {
         setEndpointId(eps[0].id);
         const tag = eps[0].kind === "pod" ? "[Pod] " : eps[0].kind === "serverless" ? "[Serverless] " : "";
-        setDetectMsg(`Selected ${tag}${eps[0].name || eps[0].id}`);
+        setDetectMsg(`Selected ${tag}${eps[0].name || eps[0].id}${warnSuffix}`);
       } else {
-        setDetectMsg(`${eps.length} endpoints — pick one below`);
+        const podsCount = eps.filter((e) => e.kind === "pod").length;
+        const svCount = eps.filter((e) => e.kind !== "pod").length;
+        setDetectMsg(`${eps.length} detected (${podsCount} Pod, ${svCount} Serverless) — pick one below${warnSuffix}`);
       }
     } catch (e) {
       setEndpoints([]);
@@ -395,9 +398,19 @@ export default function SettingsDialog({
               ForgeHub{upd?.current ? ` v${upd.current}` : ""}
             </span>
             <span className="flex items-center gap-2 text-[11px]">
-              {upd?.error && <span className="text-danger">{t.updateFailed}</span>}
-              {upd?.upToDate && <span className="text-muted">{format(t.updateUpToDate, upd.current)}</span>}
-              {upd && !upd.upToDate && !upd.error && (
+              {upd?.error && (
+                <span className="text-danger" title={upd.error}>
+                  {t.updateFailed}
+                  {upd.error !== "failed" ? ` (${upd.error})` : ""}
+                </span>
+              )}
+              {upd?.noReleases && (
+                <span className="text-muted">{format(t.updateNoReleases, upd.current)}</span>
+              )}
+              {upd?.upToDate && !upd?.noReleases && (
+                <span className="text-muted">{format(t.updateUpToDate, upd.current)}</span>
+              )}
+              {upd && !upd.upToDate && !upd.noReleases && !upd.error && (
                 <button
                   onClick={() => bridge.openExternal?.(upd.downloadUrl ?? upd.releaseUrl ?? "")}
                   className="font-semibold text-accent hover:underline"
@@ -610,21 +623,38 @@ export default function SettingsDialog({
             {detecting ? t.detecting : t.detect}
           </button>
         </div>
-        {endpoints.length > 1 && (
-          <Select
-            value={endpointId}
-            onChange={(e) => setEndpointId(e.target.value)}
-            className="mb-2 font-mono"
-          >
-            <option value="">{t.pickEndpoint}</option>
-            {endpoints.map((ep) => (
-              <option key={ep.id} value={ep.id}>
-                {ep.kind === "pod" ? "[Pod] " : ep.kind === "serverless" ? "[Serverless] " : ""}
-                {ep.name || ep.id}{ep.gpus ? ` · ${ep.gpus}` : ""} ({ep.id})
-              </option>
-            ))}
-          </Select>
-        )}
+        {endpoints.length > 1 && (() => {
+          const podEps = endpoints.filter((ep) => ep.kind === "pod");
+          const svEps = endpoints.filter((ep) => ep.kind !== "pod");
+          const renderOption = (ep: RunpodEndpoint) => (
+            <option key={ep.id} value={ep.id}>
+              {ep.kind === "pod" ? "[Pod] " : "[Serverless] "}
+              {ep.name || ep.id}
+              {ep.gpus ? ` · ${ep.gpus}` : ""}
+              {ep.kind === "pod" && ep.port8000 === false ? " (no :8000)" : ""}
+              {` (${ep.id})`}
+            </option>
+          );
+          return (
+            <Select
+              value={endpointId}
+              onChange={(e) => setEndpointId(e.target.value)}
+              className="mb-2 font-mono"
+            >
+              <option value="">{t.pickEndpoint}</option>
+              {podEps.length > 0 && (
+                <optgroup label={`Pods (${podEps.length})`}>
+                  {podEps.map(renderOption)}
+                </optgroup>
+              )}
+              {svEps.length > 0 && (
+                <optgroup label={`Serverless (${svEps.length})`}>
+                  {svEps.map(renderOption)}
+                </optgroup>
+              )}
+            </Select>
+          );
+        })()}
         <TextInput
           value={endpointId}
           onChange={(e) => setEndpointId(e.target.value.trim())}

@@ -415,9 +415,13 @@ async def _resolve_endpoint_id(meta) -> str:
 
 @app.get("/runpod/endpoints")
 async def runpod_endpoints(api_key: str = ""):
-    from forgehub_backend.runpod_client import list_endpoints
+    from forgehub_backend.runpod_client import list_endpoints_with_warnings
     try:
-        return {"endpoints": await list_endpoints(api_key or None)}
+        endpoints, warnings = await list_endpoints_with_warnings(api_key or None)
+        payload: dict[str, Any] = {"endpoints": endpoints}
+        if warnings:
+            payload["warnings"] = warnings
+        return payload
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 

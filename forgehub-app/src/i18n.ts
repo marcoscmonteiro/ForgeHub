@@ -204,6 +204,7 @@ export interface Translations {
   updateDetails: string;
   updateCheck: string;
   updateUpToDate: string;
+  updateNoReleases: string;
   updateFailed: string;
 
   // Wildcard textarea / chat
@@ -410,6 +411,7 @@ export const translations: Record<Language, Translations> = {
     updateDetails: "Changelog",
     updateCheck: "Check for updates",
     updateUpToDate: "v{0} — up to date",
+    updateNoReleases: "v{0} — no published releases",
     updateFailed: "Update check failed",
 
     promptPlaceholder: "Prompt — type __ for wildcards (e.g. __pmp/act*__)",
@@ -613,6 +615,7 @@ export const translations: Record<Language, Translations> = {
     updateDetails: "Novità",
     updateCheck: "Controlla aggiornamenti",
     updateUpToDate: "v{0} — aggiornato",
+    updateNoReleases: "v{0} — nessuna release pubblicata",
     updateFailed: "Controllo aggiornamenti fallito",
 
     promptPlaceholder: "Prompt — scrivi __ per le wildcard (es. __pmp/act*__)",
@@ -816,6 +819,7 @@ export const translations: Record<Language, Translations> = {
     updateDetails: "Novedades",
     updateCheck: "Buscar actualizaciones",
     updateUpToDate: "v{0} — actualizado",
+    updateNoReleases: "v{0} — sin releases publicadas",
     updateFailed: "Error al buscar actualizaciones",
 
     promptPlaceholder: "Prompt — escribe __ para wildcards (ej. __pmp/act*__)",

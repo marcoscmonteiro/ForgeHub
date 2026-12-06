@@ -14,7 +14,8 @@ REM
 REM Opcoes adicionais (combinaveis com start / restart):
 REM   --build                      -> recompila o frontend antes de iniciar
 REM   --fg                         -> executa em primeiro plano (logs no terminal)
-REM   --open                       -> abre o navegador ao concluir o inicio
+REM   --open                       -> abre o navegador ao concluir o inicio (padrao)
+REM   --no-open                    -> nao abre o navegador ao concluir o inicio
 REM   --data-dir <caminho>         -> usa pasta de dados alternativa (sobrepoe config)
 REM ============================================================================
 
@@ -32,7 +33,7 @@ set "APP_DIR=%ROOT_DIR%\forgehub-app"
 set "ACTION=restart"
 set "DO_BUILD=0"
 set "FOREGROUND=0"
-set "OPEN_BROWSER=0"
+set "OPEN_BROWSER=1"
 set "CLI_DATA_DIR="
 
 :parse_args
@@ -44,7 +45,8 @@ if /i "%~1"=="status"  (set "ACTION=status"  & shift & goto :parse_args)
 if /i "%~1"=="logs"    (set "ACTION=logs"    & shift & goto :parse_args)
 if /i "%~1"=="--build" (set "DO_BUILD=1"     & shift & goto :parse_args)
 if /i "%~1"=="--fg"    (set "FOREGROUND=1"   & shift & goto :parse_args)
-if /i "%~1"=="--open"  (set "OPEN_BROWSER=1" & shift & goto :parse_args)
+if /i "%~1"=="--open"    (set "OPEN_BROWSER=1" & shift & goto :parse_args)
+if /i "%~1"=="--no-open" (set "OPEN_BROWSER=0" & shift & goto :parse_args)
 if /i "%~1"=="--data-dir" (
     if "%~2"=="" (
         echo [!] --data-dir requer um caminho.
@@ -87,7 +89,7 @@ if /i "%ACTION%"=="start"   goto :cmd_start
 if /i "%ACTION%"=="restart" goto :cmd_restart
 
 :usage
-echo Uso: %SCRIPT_NAME% [start^|restart^|stop^|status^|logs] [--build] [--fg] [--open] [--data-dir ^<caminho^>]
+echo Uso: %SCRIPT_NAME% [start^|restart^|stop^|status^|logs] [--build] [--fg] [--open^|--no-open] [--data-dir ^<caminho^>]
 exit /b 1
 
 :cmd_logs
@@ -117,7 +119,7 @@ call :find_running_pid RUNNING_PID
 if defined RUNNING_PID (
     echo [i] ForgeHub ja esta em execucao ^(PID !RUNNING_PID!^) -^> %BASE_URL%
     echo     Use "%SCRIPT_NAME% restart" para reiniciar.
-    if "%OPEN_BROWSER%"=="1" start "" "%BASE_URL%"
+    if "%OPEN_BROWSER%"=="1" call :open_browser
     exit /b 0
 )
 call :ensure_setup || exit /b 1
@@ -273,5 +275,19 @@ if errorlevel 1 (
 
 echo [OK] ForgeHub iniciado ^(PID %NEW_PID%^) -^> %BASE_URL%
 echo      Logs: %LOG_FILE%
-if "%OPEN_BROWSER%"=="1" start "" "%BASE_URL%"
+if "%OPEN_BROWSER%"=="1" call :open_browser
 exit /b 0
+
+:open_browser
+set "FF_DEV="
+if exist "%ProgramFiles%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%ProgramFiles%\Firefox Developer Edition\firefox.exe"
+if not defined FF_DEV if exist "%ProgramFiles(x86)%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%ProgramFiles(x86)%\Firefox Developer Edition\firefox.exe"
+if not defined FF_DEV if exist "%LOCALAPPDATA%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%LOCALAPPDATA%\Firefox Developer Edition\firefox.exe"
+if defined FF_DEV (
+    echo [*] Abrindo Firefox Developer Edition ^(perfil "default"^) -^> %BASE_URL%
+    start "" "!FF_DEV!" -P "default" "%BASE_URL%"
+) else (
+    echo [i] Firefox Developer Edition nao encontrado; abrindo navegador padrao -^> %BASE_URL%
+    start "" "%BASE_URL%"
+)
+goto :eof

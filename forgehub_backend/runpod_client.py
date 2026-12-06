@@ -30,40 +30,25 @@ def _pod_gpu_label(pod: dict[str, Any]) -> str:
     if isinstance(machine, dict) and machine.get("gpuDisplayName"):
         return str(machine["gpuDisplayName"])
     gpu = pod.get("gpu")
-    if isinstance(gpu, dict) and gpu.get("displayName"):
-        return str(gpu["displayName"])
+    if isinstance(gpu, dict):
+        if gpu.get("displayName"):
+            return str(gpu["displayName"])
+        if gpu.get("id"):
+            return str(gpu["id"])
     if isinstance(pod.get("gpuDisplayName"), str):
         return pod["gpuDisplayName"]
     return ""
 
 
-async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:
-    """List the account's serverless endpoints and running Pods. Lets the UI
-    fill in endpoint ids or Pod URLs instead of asking the user to copy them."""
-    key = api_key or SETTINGS.runpod_api_key
-    if not key:
-        raise RuntimeError("RunPod API key not set")
-    async with aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=20),
-        headers={"Authorization": f"Bearer {key}"},
-    ) as session:
-        async with session.get("https://api.runpod.io/v2/serverless") as resp:
-            body = await resp.text()
-            if not resp.ok:
-                raise RuntimeError(f"RunPod {resp.status}: {body[:300]}")
-            data = json.loads(body)
-
-        pods_data: Any = []
-        try:
-            async with session.get("https://rest.runpod.io/v1/pods") as pods_resp:
-                if pods_resp.ok:
-                    pods_data = json.loads(await pods_resp.text())
-        except Exception:
-            pods_data = []
-
+async def _fetch_serverless(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
+    async with session.get("https://api.runpod.io/v2/serverless") as resp:
+        body = await resp.text()
+        if not resp.ok:
+            raise RuntimeError(f"Serverless HTTP {resp.status}: {body[:200]}")
+        data = json.loads(body)
     items = data if isinstance(data, list) else next(
         (v for v in data.values() if isinstance(v, list)), [])
-    endpoints: list[dict[str, Any]] = [
+    return [
         {
             "id": ep.get("id", ""),
             "name": ep.get("name", ""),
@@ -73,29 +58,88 @@ async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:
             "kind": "serverless",
         }
         for ep in items
+        if isinstance(ep, dict) and ep.get("id")
     ]
 
+
+async def _fetch_pods(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
+    async with session.get("https://api.runpod.io/v2/pods") as pods_resp:
+        body = await pods_resp.text()
+        if not pods_resp.ok:
+            raise RuntimeError(f"Pods HTTP {pods_resp.status}: {body[:200]}")
+        pods_data = json.loads(body)
+
     pod_items = pods_data if isinstance(pods_data, list) else (
-        next((v for v in pods_data.values() if isinstance(v, list)), [])
+        pods_data.get("pods")
+        if isinstance(pods_data, dict) and isinstance(pods_data.get("pods"), list)
+        else next((v for v in pods_data.values() if isinstance(v, list)), [])
         if isinstance(pods_data, dict) else []
     )
+    pods: list[dict[str, Any]] = []
     for pod in pod_items:
         if not isinstance(pod, dict):
             continue
         pod_id = pod.get("id")
         if not pod_id:
             continue
-        desired = pod.get("desiredStatus")
-        if desired != "RUNNING" and not (desired is None and _pod_has_port_8000(pod)):
+        status = pod.get("status") or pod.get("desiredStatus")
+        has_port_8000 = _pod_has_port_8000(pod)
+        if status != "RUNNING" and not (status is None and has_port_8000):
             continue
-        endpoints.append({
+        gpu_info = pod.get("gpu") if isinstance(pod.get("gpu"), dict) else {}
+        pods.append({
             "id": f"https://{pod_id}-8000.proxy.runpod.net",
             "name": pod.get("name") or pod_id,
             "gpus": _pod_gpu_label(pod),
-            "workers": pod.get("gpuCount") or 1,
-            "createdAt": pod.get("createdAt") or pod.get("lastStartedAt") or "",
+            "workers": pod.get("gpuCount") or gpu_info.get("count") or 1,
+            "createdAt": pod.get("createdAt") or pod.get("startedAt") or pod.get("lastStartedAt") or "",
             "kind": "pod",
+            "status": status or "RUNNING",
+            "port8000": has_port_8000,
         })
+    return pods
+
+
+async def list_endpoints_with_warnings(
+    api_key: str | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """List serverless endpoints and running Pods independently, returning (endpoints, warnings)."""
+    key = api_key or SETTINGS.runpod_api_key
+    if not key:
+        raise RuntimeError("RunPod API key not set")
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=20),
+        headers={"Authorization": f"Bearer {key}"},
+    ) as session:
+        sv_res, pod_res = await asyncio.gather(
+            _fetch_serverless(session),
+            _fetch_pods(session),
+            return_exceptions=True,
+        )
+
+    endpoints: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    if isinstance(sv_res, BaseException):
+        warnings.append(str(sv_res))
+    else:
+        endpoints.extend(sv_res)
+
+    if isinstance(pod_res, BaseException):
+        warnings.append(str(pod_res))
+    else:
+        endpoints.extend(pod_res)
+
+    if isinstance(sv_res, BaseException) and isinstance(pod_res, BaseException):
+        raise RuntimeError(f"RunPod lookup failed ({sv_res}; {pod_res})")
+
+    return endpoints, warnings
+
+
+async def list_endpoints(api_key: str | None = None) -> list[dict[str, Any]]:
+    """List the account's serverless endpoints and running Pods. Lets the UI
+    fill in endpoint ids or Pod URLs instead of asking the user to copy them."""
+    endpoints, _ = await list_endpoints_with_warnings(api_key)
     return endpoints
 
 
