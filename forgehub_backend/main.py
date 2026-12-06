@@ -49,6 +49,8 @@ from forgehub_backend.models import (
     BatchRecord,
     ChatRequest,
     ChatResponse,
+    EnhancePromptRequest,
+    EnhancePromptResponse,
     ExecuteRequest,
     ExecuteResponse,
     ExecutionStatus,
@@ -60,6 +62,7 @@ from forgehub_backend.models import (
     WorkflowListResponse,
     WorkflowMeta,
 )
+from forgehub_backend.prompt_enhancer import enhance_prompt
 from forgehub_backend.workflow_catalog import WorkflowCatalog
 from forgehub_backend.wildcard_sync import start_wildcard_sync
 from forgehub_backend.workflow_sync import start_workflow_sync
@@ -254,6 +257,8 @@ async def config():
         "max_chat_images": SETTINGS.max_chat_images,
         "max_image_pixels": SETTINGS.max_image_pixels,
         "chat_enabled": bool(SETTINGS.chat_llm_url or SETTINGS.chat_base_url),
+        "enhancer_default_engine": SETTINGS.enhancer_default_engine,
+        "enhancer_send_images": SETTINGS.enhancer_send_images,
         **get_data_dir_info(),
     }
 
@@ -267,6 +272,8 @@ async def get_settings():
         "chat_llm_url": SETTINGS.chat_llm_url,
         "chat_llm_model": SETTINGS.chat_llm_model,
         "chat_llm_key_set": bool(SETTINGS.chat_llm_key),
+        "enhancer_default_engine": SETTINGS.enhancer_default_engine,
+        "enhancer_send_images": SETTINGS.enhancer_send_images,
         "runpod_s3_access_id_set": bool(SETTINGS.runpod_s3_access_id),
         "runpod_s3_access_secret_set": bool(SETTINGS.runpod_s3_access_secret),
         "runpod_s3_bucket": SETTINGS.runpod_s3_bucket,
@@ -542,6 +549,43 @@ async def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=503, detail=f"Chat request failed: {exc}")
 
 
+@app.post("/prompt/enhance")
+async def prompt_enhance(request: EnhancePromptRequest) -> EnhancePromptResponse:
+    if _chat_unavailable():
+        raise HTTPException(
+            status_code=503,
+            detail="Prompt Assist is disabled (configure an LLM in Settings → Prompt Assist)",
+        )
+    catalog = _get_catalog()
+    result = catalog.get_workflow(request.workflow_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    _, meta = result
+    expanded_prompt = str(_expand_wildcards({"prompt": request.prompt}).get("prompt") or "")
+    resolved_images = _resolve_chat_images(request.images) if request.images else []
+    try:
+        res = await enhance_prompt(
+            expanded_prompt,
+            meta,
+            vl_preset=request.vl_preset,
+            seconds=request.seconds,
+            camera_tag=request.camera_tag,
+            style_tag=request.style_tag,
+            style=request.style,
+            images=resolved_images,
+            use_vision=request.use_vision,
+            model=request.model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Prompt enhancement failed: {exc}")
+    return EnhancePromptResponse(
+        prompt=expanded_prompt,
+        enhanced_prompt=res.prompt,
+        used_vision=res.used_vision,
+        warning=res.warning,
+    )
+
+
 @app.post("/upload")
 async def upload_image(file: UploadFile = File(...)):
     ct = file.content_type or ""
@@ -652,6 +696,47 @@ async def _submit_single_job(
     expanded_req = request.model_copy(update={"parameters": _expand_wildcards(raw_parameters)})
 
     job_params, node_params = _split_parameters(expanded_req, meta)
+    enhance_engine = str(job_params.pop("enhance_engine", "") or "").strip().lower()
+    has_enhance_param = any(
+        isinstance(p, dict) and p.get("key") == "enhance" for p in meta.parameters
+    )
+    pre_texts: dict[str, str] = {}
+
+    enhance_disabled = has_enhance_param and (
+        job_params.get("enhance") is False
+        or str(job_params.get("enhance", "")).strip().lower() in ("false", "off", "0")
+    )
+    if enhance_engine == "prompt_assist" and not enhance_disabled:
+        prompt_text = str(job_params.get("prompt") or "").strip()
+        if prompt_text:
+            if _chat_unavailable():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Prompt Assist is not configured — set an LLM in Settings → Prompt Assist or switch Enhancer to QwenVL.",
+                )
+            resolved_images = _resolve_chat_images(request.images) if (request.images and SETTINGS.enhancer_send_images) else []
+            style_tag = next(
+                (str(v) for k, v in node_params.items() if k.endswith(":style_tag") and v),
+                "",
+            )
+            res = await enhance_prompt(
+                prompt_text,
+                meta,
+                vl_preset=str(job_params.get("vl_preset") or ""),
+                seconds=job_params.get("seconds"),
+                camera_tag=str(job_params.get("camera_tag") or ""),
+                style_tag=style_tag,
+                style=str(job_params.get("style") or ""),
+                images=resolved_images,
+            )
+            pre_texts["Prompt Assist (LLM)"] = res.prompt
+            if res.warning:
+                pre_texts["Prompt Assist (note)"] = res.warning
+            job_params["prompt"] = res.prompt
+        if has_enhance_param:
+            # Skip remote QwenVL-Mod on the RunPod worker (passthrough=True).
+            job_params["enhance"] = False
+
     for p in meta.parameters:
         if not isinstance(p, dict):
             continue
@@ -705,6 +790,7 @@ async def _submit_single_job(
                 "parameters": raw_parameters,
                 "parameters_expanded": job_params,
                 "inputs": inputs_record,
+                "texts": pre_texts,
                 "batch_id": batch_id,
                 "batch_index": batch_index,
                 "batch_total": batch_total,

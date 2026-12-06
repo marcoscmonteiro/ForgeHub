@@ -126,6 +126,8 @@ _SETTINGS_KEYS = (
     "chat_llm_url",
     "chat_llm_model",
     "chat_llm_key",
+    "enhancer_default_engine",
+    "enhancer_send_images",
     "runpod_s3_access_id",
     "runpod_s3_access_secret",
     "runpod_s3_bucket",
@@ -207,6 +209,9 @@ class Settings:
         self.chat_llm_url = os.getenv("FORGEHUB_CHAT_LLM_URL", "").rstrip("/")
         self.chat_llm_model = os.getenv("FORGEHUB_CHAT_LLM_MODEL", "openrouter/free")
         self.chat_llm_key = os.getenv("FORGEHUB_CHAT_LLM_KEY", "")
+        raw_default_engine = os.getenv("FORGEHUB_ENHANCER_DEFAULT_ENGINE", "qwenvl").strip().lower()
+        self.enhancer_default_engine = raw_default_engine if raw_default_engine in ("qwenvl", "prompt_assist") else "qwenvl"
+        self.enhancer_send_images = os.getenv("FORGEHUB_ENHANCER_SEND_IMAGES", "true").strip().lower() not in ("0", "false", "no", "off")
         # TagForge wildcard directories (colon-separated) for prompt expansion
         # done server-side before the job reaches ComfyUI/RunPod.
         self.wildcard_dirs = os.getenv("FORGEHUB_WILDCARD_DIRS") or os.getenv(
@@ -261,6 +266,15 @@ def apply_overrides(data: dict):
                 setattr(SETTINGS, key, max(1, min(50, int(value))))
             except (TypeError, ValueError):
                 pass
+        elif key == "enhancer_default_engine":
+            val = str(value).strip().lower()
+            if val in ("qwenvl", "prompt_assist"):
+                setattr(SETTINGS, key, val)
+        elif key == "enhancer_send_images":
+            if isinstance(value, bool):
+                setattr(SETTINGS, key, value)
+            else:
+                setattr(SETTINGS, key, str(value).strip().lower() not in ("0", "false", "no", "off"))
         else:
             setattr(SETTINGS, key, value)
     SETTINGS.runpod_base_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
@@ -278,7 +292,13 @@ def load_overrides():
 
 def save_overrides(data: dict):
     current = _read_json_file(SETTINGS_FILE)
-    current.update({k: v for k, v in data.items() if k in _SETTINGS_KEYS and v})
+    for k, v in data.items():
+        if k not in _SETTINGS_KEYS:
+            continue
+        if isinstance(v, bool):
+            current[k] = v
+        elif v:
+            current[k] = v
     _write_json_atomic(SETTINGS_FILE, current)
     apply_overrides(current)
 

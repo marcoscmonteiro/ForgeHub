@@ -63,6 +63,28 @@ export interface ChatOptions {
   thinking?: boolean;
 }
 
+export type EnhancerEngine = "qwenvl" | "prompt_assist";
+
+export interface EnhancePromptParams {
+  workflow_id: string;
+  prompt: string;
+  vl_preset?: string;
+  seconds?: string | number | null;
+  camera_tag?: string;
+  style_tag?: string;
+  style?: string;
+  images?: string[];
+  use_vision?: boolean;
+  model?: string;
+}
+
+export interface EnhancePromptResult {
+  prompt: string;
+  enhanced_prompt: string;
+  used_vision: boolean;
+  warning?: string | null;
+}
+
 export interface ChatResult {
   thinking: string;
   message: string;
@@ -159,6 +181,8 @@ export interface ForgeHubSettings {
   chat_llm_url: string;
   chat_llm_model: string;
   chat_llm_key_set: boolean;
+  enhancer_default_engine?: EnhancerEngine;
+  enhancer_send_images?: boolean;
   runpod_s3_access_id_set: boolean;
   runpod_s3_access_secret_set: boolean;
   runpod_s3_bucket: string;
@@ -340,6 +364,8 @@ export class ForgeHubClient {
     const cfg = await this.request<{
       workflow_dir: string;
       chat_enabled?: boolean;
+      enhancer_default_engine?: EnhancerEngine;
+      enhancer_send_images?: boolean;
       data_dir?: string;
       default_data_dir?: string;
       data_dir_source?: DataDirSource;
@@ -515,6 +541,13 @@ export class ForgeHubClient {
 
   async getWorkflowRaw(id: string): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>(`/workflows/${id}/raw`);
+  }
+
+  async enhancePrompt(params: EnhancePromptParams): Promise<EnhancePromptResult> {
+    return this.request<EnhancePromptResult>("/prompt/enhance", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
   }
 
   async chat(

@@ -1,6 +1,16 @@
 import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BatchRecord, ForgeHubClient, ForgeHubSettings, ForgehubBridge, JobRecord, OutputFile, UpdateInfo, Workflow } from "./api";
+import {
+  BatchRecord,
+  EnhancerEngine,
+  ForgeHubClient,
+  ForgeHubSettings,
+  ForgehubBridge,
+  JobRecord,
+  OutputFile,
+  UpdateInfo,
+  Workflow,
+} from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
@@ -255,6 +265,8 @@ export default function App() {
   const [heroDims, setHeroDims] = useState<{ w: number; h: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection | null>(null);
+  const [chatEnabled, setChatEnabled] = useState(false);
+  const [defaultEnhancerEngine, setDefaultEnhancerEngine] = useState<EnhancerEngine>("qwenvl");
   const [onboarding, setOnboarding] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -465,6 +477,8 @@ export default function App() {
       }
       client.getSettings().then((s) => {
         setEndpointId(s.runpod_endpoint_id);
+        setChatEnabled(Boolean(s.chat_llm_url || s.chat_base_url));
+        setDefaultEnhancerEngine(s.enhancer_default_engine === "prompt_assist" ? "prompt_assist" : "qwenvl");
         if (!s.runpod_api_key_set) setOnboarding(true);
         if (s.data_dir_fallback) {
           setDataDirFallback({
@@ -924,6 +938,15 @@ export default function App() {
           params[p.key] = v;
         }
       }
+      const hasEnhanceParam = (workflow.parameters || []).some((p) => p.key === "enhance");
+      if (hasEnhanceParam && params.enhance !== false && params.enhance !== "off") {
+        const chosenEngine =
+          (typeof values.enhance_engine === "string" && values.enhance_engine) ||
+          (chatEnabled ? defaultEnhancerEngine : "qwenvl");
+        if (chosenEngine === "prompt_assist" && chatEnabled) {
+          params.enhance_engine = "prompt_assist";
+        }
+      }
       const preset = presetInPrompt(String(params.prompt ?? ""));
       if (preset && PRESETS_NEEDING_IMG2.has(preset) && images.length < 2) {
         throw new Error(`Il preset "${preset}" richiede 2 immagini (carica anche image2).`);
@@ -1302,6 +1325,7 @@ export default function App() {
               {workflow && (
                 <RecipeForm
                   client={client}
+                  workflowId={workflow.id}
                   parameters={workflow.parameters || []}
                   values={values}
                   setValue={setValue}
@@ -1313,6 +1337,12 @@ export default function App() {
                   onImportJob={(job) => void importJobToForm(job)}
                   onOpenHistory={() => setHistoryOpen(true)}
                   dataDirVersion={dataDirVersion}
+                  chatEnabled={chatEnabled}
+                  defaultEnhancerEngine={defaultEnhancerEngine}
+                  onOpenLlmSettings={() => {
+                    setSettingsInitialSection("llm");
+                    setSettingsOpen(true);
+                  }}
                 />
               )}
               {!workflow && !error && (
@@ -1433,7 +1463,13 @@ export default function App() {
         open={settingsOpen}
         initialSection={settingsInitialSection}
         onClose={() => setSettingsOpen(false)}
-        onSaved={setEndpointId}
+        onSaved={(epId, s) => {
+          setEndpointId(epId);
+          if (s) {
+            setChatEnabled(Boolean(s.chat_llm_url || s.chat_base_url));
+            setDefaultEnhancerEngine(s.enhancer_default_engine === "prompt_assist" ? "prompt_assist" : "qwenvl");
+          }
+        }}
         onDataDirChanged={(s) => void handleDataDirChanged(s)}
         onStorageCleaned={handleStorageCleaned}
         galleryMode={galleryMode}

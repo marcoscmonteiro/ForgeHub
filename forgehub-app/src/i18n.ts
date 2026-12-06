@@ -76,6 +76,17 @@ export interface Translations {
   secPost: string;
   secParameters: string;
   enhancerBadge: string;
+  enhancerBadgeLlm: string;
+  enhancerModeOff: string;
+  enhancerModeQwenvl: string;
+  enhancerModeLlm: string;
+  enhancerModeLlmUnavailable: string;
+  enhancerPreviewBtn: string;
+  enhancerPreviewing: string;
+  enhancerDefaultEngine: string;
+  enhancerDefaultEngineHint: string;
+  enhancerSendImages: string;
+  enhancerSendImagesHint: string;
   history: string;
   historyLoading: string;
   historyEmpty: string;
@@ -346,6 +357,17 @@ export const translations: Record<Language, Translations> = {
     secPost: "Post-processing",
     secParameters: "Parameters",
     enhancerBadge: "prompt goes through QwenVL-Mod",
+    enhancerBadgeLlm: "prompt goes through Prompt Assist (LLM)",
+    enhancerModeOff: "Off",
+    enhancerModeQwenvl: "QwenVL (Worker)",
+    enhancerModeLlm: "Prompt Assist (LLM)",
+    enhancerModeLlmUnavailable: "Configure an LLM in Settings → Prompt Assist to enable",
+    enhancerPreviewBtn: "Enhance",
+    enhancerPreviewing: "Enhancing…",
+    enhancerDefaultEngine: "Default enhancer engine",
+    enhancerDefaultEngineHint: "Choose whether workflows with an Enhancer default to QwenVL on the worker or Prompt Assist (LLM).",
+    enhancerSendImages: "Send reference images to LLM (Vision)",
+    enhancerSendImagesHint: "Attach input images when enhancing I2V/Edit prompts; falls back to text-only if the model doesn't support vision.",
     history: "History",
     historyLoading: "Loading…",
     historyEmpty: "No prompts embedded in outputs yet",
@@ -603,6 +625,17 @@ export const translations: Record<Language, Translations> = {
     secPost: "Post-processing",
     secParameters: "Parametri",
     enhancerBadge: "il prompt passa da QwenVL-Mod",
+    enhancerBadgeLlm: "il prompt passa da Assist prompt (LLM)",
+    enhancerModeOff: "Off",
+    enhancerModeQwenvl: "QwenVL (Worker)",
+    enhancerModeLlm: "Assist prompt (LLM)",
+    enhancerModeLlmUnavailable: "Configura un LLM in Impostazioni → Assist prompt per attivarlo",
+    enhancerPreviewBtn: "Migliora",
+    enhancerPreviewing: "Miglioramento…",
+    enhancerDefaultEngine: "Motore enhancer predefinito",
+    enhancerDefaultEngineHint: "Scegli se i workflow con Enhancer usano di default QwenVL sul worker oppure Assist prompt (LLM).",
+    enhancerSendImages: "Invia immagini di riferimento all'LLM (Vision)",
+    enhancerSendImagesHint: "Allega le immagini di input per migliorare prompt I2V/Edit; usa solo testo se il modello non supporta vision.",
     history: "Cronologia",
     historyLoading: "Caricamento…",
     historyEmpty: "Nessun prompt salvato negli output",
@@ -860,6 +893,17 @@ export const translations: Record<Language, Translations> = {
     secPost: "Post-procesado",
     secParameters: "Parámetros",
     enhancerBadge: "el prompt pasa por QwenVL-Mod",
+    enhancerBadgeLlm: "el prompt pasa por Asistente de prompt (LLM)",
+    enhancerModeOff: "Off",
+    enhancerModeQwenvl: "QwenVL (Worker)",
+    enhancerModeLlm: "Asistente de prompt (LLM)",
+    enhancerModeLlmUnavailable: "Configura un LLM en Ajustes → Asistente de prompt para activarlo",
+    enhancerPreviewBtn: "Mejorar",
+    enhancerPreviewing: "Mejorando…",
+    enhancerDefaultEngine: "Motor enhancer predeterminado",
+    enhancerDefaultEngineHint: "Elige si los workflows con Enhancer usan por defecto QwenVL en el worker o Asistente de prompt (LLM).",
+    enhancerSendImages: "Enviar imágenes de referencia al LLM (Visión)",
+    enhancerSendImagesHint: "Adjunta imágenes de entrada al mejorar prompts I2V/Edit; usa solo texto si el modelo no soporta visión.",
     history: "Historial",
     historyLoading: "Cargando…",
     historyEmpty: "No hay prompts guardados en las salidas",

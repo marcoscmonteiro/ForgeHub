@@ -65,6 +65,26 @@ class ChatResponse(BaseModel):
     choices: list[ChatChoice] = Field(default_factory=list)
 
 
+class EnhancePromptRequest(BaseModel):
+    workflow_id: str
+    prompt: str
+    vl_preset: str = ""
+    seconds: str | int | None = None
+    camera_tag: str = ""
+    style_tag: str = ""
+    style: str = ""
+    images: list[str] = Field(default_factory=list)
+    use_vision: bool | None = None
+    model: str = ""
+
+
+class EnhancePromptResponse(BaseModel):
+    prompt: str
+    enhanced_prompt: str
+    used_vision: bool = False
+    warning: str | None = None
+
+
 class ExecuteRequest(BaseModel):
     workflow_id: str
     parameters: dict[str, Any] = Field(default_factory=dict)

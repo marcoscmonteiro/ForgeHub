@@ -312,6 +312,7 @@ class RunPodServerlessBackend:
                 "parameters": job.parameters,
                 "parameters_expanded": job.parameters_expanded,
                 "inputs": job.inputs,
+                "texts": dict(job.texts or {}),
             }
             if job.status == "downloading":
                 # Previous download was interrupted mid-flight; reset to in_progress so
@@ -387,6 +388,7 @@ class RunPodServerlessBackend:
                 parameters=dict(meta_dict.get("parameters") or {}),
                 parameters_expanded=dict(meta_dict.get("parameters_expanded") or {}),
                 inputs=dict(meta_dict.get("inputs") or {}),
+                texts=dict(meta_dict.get("texts") or {}),
                 batch_id=str(batch_id) if batch_id else None,
                 batch_index=int(batch_index) if batch_index is not None else None,
                 batch_total=int(batch_total) if batch_total is not None else None,
@@ -533,7 +535,6 @@ class RunPodServerlessBackend:
                 for v in results
             ]
 
-        texts = {k: str(v) for k, v in (job_out.get("texts") or {}).items()}
         rec = self.store.get_job(job_id, check_files=False)
         job_meta = self._job_meta.get(job_id) or (
             {
@@ -542,9 +543,16 @@ class RunPodServerlessBackend:
                 "parameters": rec.parameters,
                 "parameters_expanded": rec.parameters_expanded,
                 "inputs": rec.inputs,
+                "texts": dict(rec.texts or {}),
             }
             if rec else {}
         )
+        texts: dict[str, str] = {}
+        if rec and rec.texts:
+            texts.update({k: str(v) for k, v in rec.texts.items()})
+        if job_meta.get("texts"):
+            texts.update({k: str(v) for k, v in (job_meta.get("texts") or {}).items()})
+        texts.update({k: str(v) for k, v in (job_out.get("texts") or {}).items()})
         meta = {
             "app": "forgehub",
             "workflow": job_meta.get("workflow", ""),

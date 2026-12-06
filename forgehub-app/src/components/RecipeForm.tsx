@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, ChevronRight, Film, History, ImagePlus, Music, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ForgeHubClient, JobRecord, WorkflowParam } from "../api";
+import type { EnhancerEngine, ForgeHubClient, JobRecord, WorkflowParam } from "../api";
 import { Card, Label, Select, TextArea, TextInput, Toggle } from "./ui";
 import OutputThumb from "./OutputThumb";
 import WildcardTextArea from "./WildcardTextArea";
@@ -154,6 +154,7 @@ const isCompact = (p: WorkflowParam) => p.type === "int" || p.type === "float" |
 
 interface Props {
   client: ForgeHubClient;
+  workflowId?: string;
   parameters: WorkflowParam[];
   values: Record<string, unknown>;
   setValue: (key: string, value: unknown) => void;
@@ -166,10 +167,14 @@ interface Props {
   onImportJob?: (job: JobRecord) => void;
   onOpenHistory?: () => void;
   dataDirVersion?: number;
+  chatEnabled?: boolean;
+  defaultEnhancerEngine?: EnhancerEngine;
+  onOpenLlmSettings?: () => void;
 }
 
 export default function RecipeForm({
   client,
+  workflowId = "",
   parameters,
   values,
   setValue,
@@ -181,12 +186,16 @@ export default function RecipeForm({
   onImportJob,
   onOpenHistory,
   dataDirVersion = 0,
+  chatEnabled = false,
+  defaultEnhancerEngine = "qwenvl",
+  onOpenLlmSettings,
 }: Props) {
   const t = useT();
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<JobRecord[] | null>(null);
   const [dragKey, setDragKey] = useState<string | null>(null);
+  const [enhancingPreview, setEnhancingPreview] = useState(false);
 
   useEffect(() => {
     setHistoryOpen(false);
@@ -470,11 +479,107 @@ export default function RecipeForm({
     );
   };
 
+  const enhanceOn = values.enhance !== false && values.enhance !== "off";
+  const rawEngine = (values.enhance_engine as string | undefined) || defaultEnhancerEngine || "qwenvl";
+  const enhancerMode: "off" | "qwenvl" | "prompt_assist" = !enhanceOn
+    ? "off"
+    : rawEngine === "prompt_assist" && chatEnabled
+    ? "prompt_assist"
+    : "qwenvl";
+
+  const setEnhancerMode = (mode: "off" | "qwenvl" | "prompt_assist") => {
+    if (mode === "off") {
+      setValue("enhance", false);
+      return;
+    }
+    if (mode === "prompt_assist" && !chatEnabled) {
+      onOpenLlmSettings?.();
+      return;
+    }
+    setValue("enhance", true);
+    setValue("enhance_engine", mode);
+  };
+
+  const handlePreviewEnhance = async () => {
+    const promptText = String(values.prompt ?? "").trim();
+    if (!promptText || !workflowId || enhancingPreview) return;
+    setEnhancingPreview(true);
+    onError("");
+    try {
+      const imgs: string[] = [];
+      for (const p of parameters) {
+        if (p.type === "images") imgs.push(...(imageSlots[p.key] ?? []));
+      }
+      const styleTagParam = parameters.find((p) => p.key.endsWith(":style_tag"));
+      const res = await client.enhancePrompt({
+        workflow_id: workflowId,
+        prompt: promptText,
+        vl_preset: String(values.vl_preset ?? ""),
+        seconds: values.seconds != null ? String(values.seconds) : undefined,
+        camera_tag: String(values.camera_tag ?? ""),
+        style_tag: styleTagParam ? String(values[styleTagParam.key] ?? "") : "",
+        style: String(values.style ?? ""),
+        images: imgs,
+      });
+      if (res.enhanced_prompt) {
+        setValue("prompt", res.enhanced_prompt);
+      }
+      if (res.warning) {
+        onError(res.warning);
+      }
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setEnhancingPreview(false);
+    }
+  };
+
   const renderRows = (params: WorkflowParam[]) => {
     const rows: React.ReactNode[] = [];
     for (let i = 0; i < params.length; i++) {
       const p = params[i];
       if (p.parent) continue; // shown inside its parent's childPanel
+      if (p.key === "enhance") {
+        rows.push(
+          <div key={p.key} className="space-y-1.5">
+            <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-border bg-bg-elev/40 p-1">
+              {(
+                [
+                  { id: "off", label: t.enhancerModeOff },
+                  { id: "qwenvl", label: t.enhancerModeQwenvl },
+                  { id: "prompt_assist", label: t.enhancerModeLlm },
+                ] as const
+              ).map((opt) => {
+                const active = enhancerMode === opt.id;
+                const locked = opt.id === "prompt_assist" && !chatEnabled;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setEnhancerMode(opt.id)}
+                    title={locked ? t.enhancerModeLlmUnavailable : opt.label}
+                    className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                      active
+                        ? "border border-accent/60 bg-accent/15 text-accent shadow-[0_0_10px_rgb(124_92_255/0.15)]"
+                        : locked
+                        ? "border border-transparent text-faint hover:border-border hover:text-muted"
+                        : "border border-transparent text-muted hover:bg-panel-hover hover:text-text"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {!chatEnabled && (
+              <div className="text-[10px] text-faint">{t.enhancerModeLlmUnavailable}</div>
+            )}
+          </div>,
+        );
+        const panel = childPanel(p.key);
+        if (panel) rows.push(panel);
+        continue;
+      }
       if (isToggle(p)) {
         const toggles = [p];
         while (i + 1 < params.length && isToggle(params[i + 1]) && toggles.length < 2) {
@@ -530,13 +635,25 @@ export default function RecipeForm({
           <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
             <span className="h-3 w-[3px] rounded-full bg-gradient-to-b from-accent to-magenta" />
             {SEC_TITLES[s.title] ? String(t[SEC_TITLES[s.title]]) : s.title}
-            {s.title.startsWith("Enhancer") && values.enhance !== false && (
+            {s.title.startsWith("Enhancer") && enhancerMode !== "off" && (
               <span className="rounded-md border border-accent/40 bg-accent/15 px-2 py-0.5 text-[9px] normal-case tracking-normal text-accent-hover">
-                {t.enhancerBadge}
+                {enhancerMode === "prompt_assist" ? t.enhancerBadgeLlm : t.enhancerBadge}
               </span>
             )}
             {s.title === "Prompt" && (
-              <span className="relative ml-auto">
+              <span className="relative ml-auto flex items-center gap-1.5">
+                {chatEnabled && workflowId && parameters.some((p) => p.key === "prompt") && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePreviewEnhance()}
+                    disabled={enhancingPreview || !String(values.prompt ?? "").trim()}
+                    title={t.enhancerBadgeLlm}
+                    className="flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-medium normal-case tracking-normal text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
+                  >
+                    <Sparkles size={11} className={enhancingPreview ? "animate-pulse" : ""} />
+                    {enhancingPreview ? t.enhancerPreviewing : t.enhancerPreviewBtn}
+                  </button>
+                )}
                 <button
                   onClick={toggleHistory}
                   title={t.promptTrace}

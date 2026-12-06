@@ -13,6 +13,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type {
   DataDirSource,
+  EnhancerEngine,
   ForgeHubClient,
   ForgeHubSettings,
   ForgehubBridge,
@@ -25,7 +26,7 @@ import { formatBytes } from "./ActiveJobsBar";
 import { GALLERY_PAGE_SIZES, GalleryPaginationMode } from "./OutputsGallery";
 import RunpodConcurrencyCard from "./settings/RunpodConcurrencyCard";
 import StorageCleanupModal from "./settings/StorageCleanupModal";
-import { Badge, Button, Label, Select, TextInput } from "./ui";
+import { Badge, Button, Label, Select, TextInput, Toggle } from "./ui";
 
 export type SettingsSection = "local" | "storage" | "runpod" | "llm";
 
@@ -51,6 +52,8 @@ interface SavedSnapshot {
   endpointId: string;
   llmUrl: string;
   llmModel: string;
+  enhancerDefaultEngine: EnhancerEngine;
+  enhancerSendImages: boolean;
   s3Bucket: string;
   s3Datacenter: string;
   batchConcurrency: number;
@@ -61,7 +64,7 @@ interface Props {
   open: boolean;
   initialSection?: SettingsSection | null;
   onClose: () => void;
-  onSaved: (endpointId: string) => void;
+  onSaved: (endpointId: string, settings?: ForgeHubSettings) => void;
   onDataDirChanged?: (settings: ForgeHubSettings) => void;
   onStorageCleaned?: (settings: ForgeHubSettings) => void;
   galleryMode: GalleryPaginationMode;
@@ -118,6 +121,8 @@ export default function SettingsDialog({
   const [llmModel, setLlmModel] = useState("");
   const [llmKey, setLlmKey] = useState("");
   const [llmKeySet, setLlmKeySet] = useState(false);
+  const [enhancerDefaultEngine, setEnhancerDefaultEngine] = useState<EnhancerEngine>("qwenvl");
+  const [enhancerSendImages, setEnhancerSendImages] = useState(true);
   const [models, setModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -152,6 +157,8 @@ export default function SettingsDialog({
     endpointId: "",
     llmUrl: "",
     llmModel: "",
+    enhancerDefaultEngine: "qwenvl",
+    enhancerSendImages: true,
     s3Bucket: "",
     s3Datacenter: "",
     batchConcurrency: 1,
@@ -333,6 +340,11 @@ export default function SettingsDialog({
     setLlmModel(s.chat_llm_model);
     setLlmKeySet(s.chat_llm_key_set);
     setLlmKey("");
+    const loadedDefaultEngine: EnhancerEngine =
+      s.enhancer_default_engine === "prompt_assist" ? "prompt_assist" : "qwenvl";
+    const loadedSendImages = s.enhancer_send_images !== false;
+    setEnhancerDefaultEngine(loadedDefaultEngine);
+    setEnhancerSendImages(loadedSendImages);
     setS3IdSet(s.runpod_s3_access_id_set);
     setS3SecretSet(s.runpod_s3_access_secret_set);
     setS3Bucket(s.runpod_s3_bucket);
@@ -351,6 +363,8 @@ export default function SettingsDialog({
       endpointId: s.runpod_endpoint_id,
       llmUrl: resolvedLlmUrl,
       llmModel: s.chat_llm_model,
+      enhancerDefaultEngine: loadedDefaultEngine,
+      enhancerSendImages: loadedSendImages,
       s3Bucket: s.runpod_s3_bucket,
       s3Datacenter: s.runpod_s3_datacenter,
       batchConcurrency: loadedConc,
@@ -616,6 +630,8 @@ export default function SettingsDialog({
   const llmDirty =
     llmUrl !== savedSnapshot.llmUrl ||
     llmModel !== savedSnapshot.llmModel ||
+    enhancerDefaultEngine !== savedSnapshot.enhancerDefaultEngine ||
+    enhancerSendImages !== savedSnapshot.enhancerSendImages ||
     Boolean(llmKey);
 
   const hasPendingBackendChanges = runpodDirty || llmDirty;
@@ -690,6 +706,8 @@ export default function SettingsDialog({
         chat_llm_url: llmUrl,
         chat_llm_model: llmModel,
         chat_llm_key: llmKey || undefined,
+        enhancer_default_engine: enhancerDefaultEngine,
+        enhancer_send_images: enhancerSendImages,
         runpod_s3_access_id: s3AccessId || undefined,
         runpod_s3_access_secret: s3AccessSecret || undefined,
         runpod_s3_bucket: s3Bucket || undefined,
@@ -708,11 +726,13 @@ export default function SettingsDialog({
         endpointId: s.runpod_endpoint_id,
         llmUrl,
         llmModel,
+        enhancerDefaultEngine,
+        enhancerSendImages,
         s3Bucket: s.runpod_s3_bucket,
         s3Datacenter: s.runpod_s3_datacenter,
         batchConcurrency: clampConcurrency(Number(s.batch_concurrency ?? safeConc)),
       });
-      onSaved(s.runpod_endpoint_id);
+      onSaved(s.runpod_endpoint_id, s);
       onClose();
     } catch (e) {
       setError(String(e));
@@ -1430,6 +1450,32 @@ export default function SettingsDialog({
                       </a>
                     </div>
                   )}
+                </div>
+
+                <div className="space-y-3 border-t border-border pt-3">
+                  <div>
+                    <Label>{t.enhancerDefaultEngine}</Label>
+                    <Select
+                      value={enhancerDefaultEngine}
+                      onChange={(e) =>
+                        setEnhancerDefaultEngine(
+                          e.target.value === "prompt_assist" ? "prompt_assist" : "qwenvl"
+                        )
+                      }
+                    >
+                      <option value="qwenvl">{t.enhancerModeQwenvl}</option>
+                      <option value="prompt_assist">{t.enhancerModeLlm}</option>
+                    </Select>
+                    <div className="mt-1 text-[10px] text-muted">{t.enhancerDefaultEngineHint}</div>
+                  </div>
+
+                  <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-bg-elev/40 px-3 py-2.5">
+                    <div>
+                      <div className="text-[12px] font-medium text-text">{t.enhancerSendImages}</div>
+                      <div className="mt-0.5 text-[10px] text-muted">{t.enhancerSendImagesHint}</div>
+                    </div>
+                    <Toggle checked={enhancerSendImages} onChange={setEnhancerSendImages} />
+                  </div>
                 </div>
               </div>
             )}
