@@ -67,6 +67,14 @@ export interface Translations {
   // Sidebar
   searchWorkflows: string;
   noWorkflows: string;
+  favoritesOnly: string;
+  addFavorite: string;
+  removeFavorite: string;
+  noFavoriteWorkflows: string;
+  showAllWorkflows: string;
+  workflowsSection: string;
+  favoritesOnlyDefaultLabel: string;
+  favoritesOnlyDefaultHint: string;
   categories: { agent: string; video: string; image: string; audio: string; other: string };
 
   // RecipeForm
@@ -349,6 +357,14 @@ export const translations: Record<Language, Translations> = {
 
     searchWorkflows: "Search workflows…",
     noWorkflows: "No workflows in this category.",
+    favoritesOnly: "Only favorites",
+    addFavorite: "Add to favorites",
+    removeFavorite: "Remove from favorites",
+    noFavoriteWorkflows: "No favorite workflows yet.",
+    showAllWorkflows: "Show all workflows",
+    workflowsSection: "Workflows",
+    favoritesOnlyDefaultLabel: "Show only favorite workflows by default",
+    favoritesOnlyDefaultHint: "Sets the initial state of the 'Only favorites' checkbox in the left sidebar when ForgeHub opens.",
     categories: { agent: "Agent", video: "Video", image: "Image", audio: "Audio", other: "Other" },
 
     secPrompt: "Prompt",
@@ -617,6 +633,14 @@ export const translations: Record<Language, Translations> = {
 
     searchWorkflows: "Cerca workflow…",
     noWorkflows: "Nessun workflow in questa categoria.",
+    favoritesOnly: "Solo preferiti",
+    addFavorite: "Aggiungi ai preferiti",
+    removeFavorite: "Rimuovi dai preferiti",
+    noFavoriteWorkflows: "Nessun workflow preferito.",
+    showAllWorkflows: "Mostra tutti i workflow",
+    workflowsSection: "Workflow",
+    favoritesOnlyDefaultLabel: "Mostra solo i workflow preferiti per impostazione predefinita",
+    favoritesOnlyDefaultHint: "Imposta lo stato iniziale della casella 'Solo preferiti' nella barra laterale all'avvio di ForgeHub.",
     categories: { agent: "Agent", video: "Video", image: "Immagine", audio: "Audio", other: "Altro" },
 
     secPrompt: "Prompt",
@@ -885,6 +909,14 @@ export const translations: Record<Language, Translations> = {
 
     searchWorkflows: "Buscar workflows…",
     noWorkflows: "No hay workflows en esta categoría.",
+    favoritesOnly: "Solo favoritos",
+    addFavorite: "Añadir a favoritos",
+    removeFavorite: "Quitar de favoritos",
+    noFavoriteWorkflows: "Aún no hay workflows favoritos.",
+    showAllWorkflows: "Mostrar todos los workflows",
+    workflowsSection: "Workflows",
+    favoritesOnlyDefaultLabel: "Mostrar solo workflows favoritos por defecto",
+    favoritesOnlyDefaultHint: "Define el estado inicial de la casilla 'Solo favoritos' en el panel izquierdo al abrir ForgeHub.",
     categories: { agent: "Agente", video: "Vídeo", image: "Imagen", audio: "Audio", other: "Otro" },
 
     secPrompt: "Prompt",

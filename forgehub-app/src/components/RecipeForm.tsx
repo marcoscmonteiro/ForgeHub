@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, ChevronRight, Film, History, ImagePlus, Music, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronRight, EyeOff, Film, History, ImagePlus, Music, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { EnhancerEngine, ForgeHubClient, JobRecord, WorkflowParam } from "../api";
 import { Card, Label, Select, TextArea, TextInput, Toggle } from "./ui";
@@ -285,12 +285,23 @@ export default function RecipeForm({
         >
           {files.map((f, i) => (
             <div key={i} className="group relative">
-              <img
-                src={client.abs(`/outputs/${f}?type=input`)}
-                alt={f}
-                title={f}
-                className="h-36 w-auto max-w-60 rounded-lg border border-border object-cover shadow-[var(--shadow-panel)]"
-              />
+              {mediaHidden ? (
+                <div
+                  title={f}
+                  aria-label={f}
+                  className="flex h-36 w-36 flex-col items-center justify-center gap-1.5 rounded-lg border border-border bg-bg-elev/60 px-2.5 text-center text-muted shadow-[var(--shadow-panel)]"
+                >
+                  <EyeOff size={18} className="text-faint" />
+                  <span className="w-full truncate font-mono text-[10px] text-faint">{f}</span>
+                </div>
+              ) : (
+                <img
+                  src={client.abs(`/outputs/${f}?type=input`)}
+                  alt={f}
+                  title={f}
+                  className="h-36 w-auto max-w-60 rounded-lg border border-border object-cover shadow-[var(--shadow-panel)]"
+                />
+              )}
               <button
                 onClick={() => setImageSlots((prev) => ({ ...prev, [p.key]: files.filter((_, j) => j !== i) }))}
                 className="absolute -right-1.5 -top-1.5 rounded-full bg-danger p-0.5 text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100"
@@ -372,7 +383,7 @@ export default function RecipeForm({
             if (dropped[0]) uploadMedia(p, dropped[0]);
           })}
         >
-          {videoSrc && (
+          {videoSrc && !mediaHidden && (
             <video
               src={videoSrc}
               muted

@@ -73,6 +73,8 @@ interface Props {
   onGalleryPageSizeChange: (size: number) => void;
   batchConfirmThreshold: number;
   onBatchConfirmThresholdChange: (threshold: number) => void;
+  favoritesOnlyDefault: boolean;
+  onFavoritesOnlyDefaultChange: (value: boolean) => void;
 }
 
 function extractApiError(err: unknown): string {
@@ -106,6 +108,8 @@ export default function SettingsDialog({
   onGalleryPageSizeChange,
   batchConfirmThreshold,
   onBatchConfirmThresholdChange,
+  favoritesOnlyDefault,
+  onFavoritesOnlyDefaultChange,
 }: Props) {
   const t = useT();
   const { lang, setLang } = useLang();
@@ -876,6 +880,19 @@ export default function SettingsDialog({
                         </option>
                       ))}
                     </Select>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 rounded-xl border border-border bg-bg-elev/40 p-4">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                    {t.workflowsSection}
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[12px] text-text">{t.favoritesOnlyDefaultLabel}</div>
+                      <div className="text-[10px] text-faint">{t.favoritesOnlyDefaultHint}</div>
+                    </div>
+                    <Toggle checked={favoritesOnlyDefault} onChange={onFavoritesOnlyDefaultChange} />
                   </div>
                 </div>
 

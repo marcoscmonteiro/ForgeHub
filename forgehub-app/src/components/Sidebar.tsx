@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ChevronDown, ChevronRight, Clapperboard, Image as ImageIcon, Package, Search, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Clapperboard, Image as ImageIcon, Package, Search, Star, Video } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Workflow } from "../api";
 import { useT } from "../i18n";
@@ -10,46 +10,47 @@ const OUTPUT_ICONS: Record<string, React.ReactNode> = {
   audio: <Clapperboard size={13} />,
 };
 
-const COLLAPSED_KEY = "forgehub-collapsed-groups";
-
-function loadCollapsed(): Set<string> {
-  try {
-    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]");
-    return new Set(Array.isArray(v) ? v : []);
-  } catch {
-    return new Set();
-  }
-}
-
 interface Props {
   workflows: Workflow[];
   selectedId: string;
   onSelect: (id: string) => void;
   endpointId: string;
+  favoriteIds: Set<string>;
+  onToggleFavorite: (id: string) => void;
+  favoritesOnly: boolean;
+  onFavoritesOnlyChange: (value: boolean) => void;
+  collapsedGroups: Set<string>;
+  onToggleGroup: (cat: string) => void;
 }
 
-export default function Sidebar({ workflows, selectedId, onSelect, endpointId }: Props) {
+export default function Sidebar({
+  workflows,
+  selectedId,
+  onSelect,
+  endpointId,
+  favoriteIds,
+  onToggleFavorite,
+  favoritesOnly,
+  onFavoritesOnlyChange,
+  collapsedGroups,
+  onToggleGroup,
+}: Props) {
   const t = useT();
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
 
-  const toggleGroup = (cat: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(cat)) next.delete(cat);
-      else next.add(cat);
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-      return next;
-    });
-  };
+  const favoriteCount = useMemo(
+    () => workflows.reduce((acc, w) => acc + (favoriteIds.has(w.id) ? 1 : 0), 0),
+    [workflows, favoriteIds],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return workflows;
-    return workflows.filter((w) =>
-      `${w.name} ${w.category} ${(w.tags || []).join(" ")}`.toLowerCase().includes(q),
-    );
-  }, [workflows, query]);
+    return workflows.filter((w) => {
+      if (favoritesOnly && !favoriteIds.has(w.id)) return false;
+      if (!q) return true;
+      return `${w.name} ${w.category} ${(w.tags || []).join(" ")}`.toLowerCase().includes(q);
+    });
+  }, [workflows, query, favoritesOnly, favoriteIds]);
 
   const grouped = useMemo(() => {
     const g: Record<string, Workflow[]> = {};
@@ -82,46 +83,102 @@ export default function Sidebar({ workflows, selectedId, onSelect, endpointId }:
             className="w-full rounded-lg border border-border bg-panel py-1.5 pl-8 pr-3 text-[12px] text-text outline-none transition-all placeholder:text-faint hover:border-border-strong focus:border-accent/70 focus:shadow-[var(--shadow-glow)]"
           />
         </div>
+        <label className="mt-2.5 flex cursor-pointer select-none items-center gap-2 rounded-lg px-1 py-0.5 text-[11px] text-muted transition-colors hover:text-text">
+          <input
+            type="checkbox"
+            checked={favoritesOnly}
+            onChange={(e) => onFavoritesOnlyChange(e.target.checked)}
+            className="h-3.5 w-3.5 cursor-pointer rounded border-border-strong bg-panel accent-accent"
+          />
+          <Star
+            size={12}
+            className={clsx(
+              "shrink-0 transition-colors",
+              favoritesOnly ? "fill-amber-400 text-amber-400" : "text-faint",
+            )}
+          />
+          <span className="min-w-0 flex-1 truncate">{t.favoritesOnly}</span>
+          <span className="rounded-md border border-border bg-panel px-1.5 text-[10px] font-mono text-muted">
+            {favoriteCount}
+          </span>
+        </label>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2">
         {Object.entries(grouped).map(([cat, list]) => (
           <div key={cat} className="mb-3">
             <button
-              onClick={() => toggleGroup(cat)}
+              onClick={() => onToggleGroup(cat)}
               className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-faint transition-colors hover:text-muted"
             >
-              {collapsed.has(cat) && !query.trim() ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+              {collapsedGroups.has(cat) && !query.trim() ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
               {OUTPUT_ICONS[list[0]?.outputs?.[0] || ""] ?? <Package size={13} />}
               {(t.categories as Record<string, string>)[cat] ?? cat}
               <span className="ml-auto rounded-md border border-border bg-panel px-1.5 text-[10px] text-muted">
                 {list.length}
               </span>
             </button>
-            {!(collapsed.has(cat) && !query.trim()) && list.map((w) => (
-              <button
-                key={w.id}
-                onClick={() => onSelect(w.id)}
-                className={clsx(
-                  "relative mb-0.5 w-full rounded-lg px-3 py-2 text-left transition-all duration-150",
-                  w.id === selectedId
-                    ? "bg-accent/12 text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.04)] ring-1 ring-accent/50"
-                    : "text-muted hover:bg-panel-hover hover:text-text",
-                )}
-              >
-                {w.id === selectedId && (
-                  <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-gradient-to-b from-accent-hover to-magenta shadow-[0_0_8px_rgb(124_92_255/0.6)]" />
-                )}
-                <div className="text-[13px] font-medium leading-tight">{w.name}</div>
-                {w.description && (
-                  <div className="mt-0.5 line-clamp-1 text-[11px] text-faint">{w.description}</div>
-                )}
-              </button>
-            ))}
+            {!(collapsedGroups.has(cat) && !query.trim()) && list.map((w) => {
+              const isFav = favoriteIds.has(w.id);
+              return (
+                <div
+                  key={w.id}
+                  className={clsx(
+                    "group relative mb-0.5 flex items-center rounded-lg transition-all duration-150",
+                    w.id === selectedId
+                      ? "bg-accent/12 text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.04)] ring-1 ring-accent/50"
+                      : "text-muted hover:bg-panel-hover hover:text-text",
+                  )}
+                >
+                  {w.id === selectedId && (
+                    <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-gradient-to-b from-accent-hover to-magenta shadow-[0_0_8px_rgb(124_92_255/0.6)]" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelect(w.id)}
+                    className="min-w-0 flex-1 py-2 pl-3 pr-1 text-left"
+                  >
+                    <div className="truncate text-[13px] font-medium leading-tight">{w.name}</div>
+                    {w.description && (
+                      <div className="mt-0.5 line-clamp-1 text-[11px] text-faint">{w.description}</div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFavorite(w.id);
+                    }}
+                    title={isFav ? t.removeFavorite : t.addFavorite}
+                    aria-label={isFav ? t.removeFavorite : t.addFavorite}
+                    aria-pressed={isFav}
+                    className={clsx(
+                      "mr-1.5 shrink-0 rounded-md p-1.5 transition-all",
+                      isFav
+                        ? "text-amber-400 hover:bg-amber-400/10"
+                        : "text-faint opacity-0 hover:bg-panel hover:text-text group-hover:opacity-100 focus-visible:opacity-100",
+                    )}
+                  >
+                    <Star size={13} className={isFav ? "fill-current" : ""} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         ))}
         {filtered.length === 0 && (
-          <div className="px-3 py-8 text-center text-[12px] text-faint">{t.noWorkflows}</div>
+          <div className="px-3 py-8 text-center text-[12px] text-faint">
+            <div>{favoritesOnly && favoriteCount === 0 ? t.noFavoriteWorkflows : t.noWorkflows}</div>
+            {favoritesOnly && (
+              <button
+                type="button"
+                onClick={() => onFavoritesOnlyChange(false)}
+                className="mt-2.5 rounded-md border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
+              >
+                {t.showAllWorkflows}
+              </button>
+            )}
+          </div>
         )}
       </div>
 

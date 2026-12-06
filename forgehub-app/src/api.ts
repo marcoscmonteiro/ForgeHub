@@ -183,6 +183,15 @@ export interface ForgeHubSettings {
   chat_llm_key_set: boolean;
   enhancer_default_engine?: EnhancerEngine;
   enhancer_send_images?: boolean;
+  favorite_workflows?: string[];
+  favorites_only_default?: boolean;
+  lang?: "en" | "it" | "es";
+  outputs_pagination_mode?: "continuous" | "paged";
+  outputs_page_size?: number;
+  batch_confirm_threshold?: number;
+  outputs_hidden?: boolean;
+  collapsed_groups?: string[];
+  last_workflow_id?: string;
   runpod_s3_access_id_set: boolean;
   runpod_s3_access_secret_set: boolean;
   runpod_s3_bucket: string;
@@ -366,6 +375,8 @@ export class ForgeHubClient {
       chat_enabled?: boolean;
       enhancer_default_engine?: EnhancerEngine;
       enhancer_send_images?: boolean;
+      favorite_workflows?: string[];
+      favorites_only_default?: boolean;
       data_dir?: string;
       default_data_dir?: string;
       data_dir_source?: DataDirSource;

@@ -144,10 +144,6 @@ function restoreWorkflowDraft(wf: Workflow, draft: WorkflowDraft | undefined): W
 
 export default function App() {
   const [lang, setLangState] = useState<Language>(getStoredLang);
-  const setLang = (l: Language) => {
-    setLangState(l);
-    storeLang(l);
-  };
   const t = useT();
 
   const [backendUrl] = useState(
@@ -159,11 +155,36 @@ export default function App() {
       ""
   );
   const client = useMemo(() => new ForgeHubClient(backendUrl), [backendUrl]);
+  const setLang = useCallback(
+    (l: Language) => {
+      setLangState(l);
+      storeLang(l);
+      client.saveSettings({ lang: l }).catch(() => {});
+    },
+    [client],
+  );
 
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
   selectedIdRef.current = selectedId;
+
+  const selectWorkflow = useCallback((id: string) => {
+    const cleaned = id.trim();
+    if (!cleaned) {
+      setSelectedId("");
+      return;
+    }
+    const changed = cleaned !== selectedIdRef.current;
+    setSelectedId(cleaned);
+    if (!changed) return;
+    try {
+      localStorage.setItem("forgehub.lastWorkflowId", cleaned);
+    } catch {
+      /* ignore */
+    }
+    client.saveSettings({ last_workflow_id: cleaned }).catch(() => {});
+  }, [client]);
 
   const [endpointId, setEndpointId] = useState("");
   const [error, setError] = useState("");
@@ -207,7 +228,205 @@ export default function App() {
     } catch {
       /* ignore */
     }
+    client.saveSettings({ batch_confirm_threshold: clamped }).catch(() => {});
+  }, [client]);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("forgehub.favoriteWorkflows") || "[]");
+      return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleFavorite = useCallback((id: string) => {
+    setFavoriteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      const list = [...next];
+      try {
+        localStorage.setItem("forgehub.favoriteWorkflows", JSON.stringify(list));
+      } catch {
+        /* ignore */
+      }
+      client.saveSettings({ favorite_workflows: list }).catch(() => {});
+      return next;
+    });
+  }, [client]);
+  const [favoritesOnlyDefault, setFavoritesOnlyDefaultState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("forgehub.favoritesOnlyDefault") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [favoritesOnly, setFavoritesOnlyState] = useState<boolean>(favoritesOnlyDefault);
+  const favoritesToggledByUserRef = useRef(false);
+  const setFavoritesOnly = useCallback((value: boolean) => {
+    favoritesToggledByUserRef.current = true;
+    setFavoritesOnlyState(value);
   }, []);
+  const setFavoritesOnlyDefault = useCallback((value: boolean) => {
+    setFavoritesOnlyDefaultState(value);
+    setFavoritesOnlyState(value);
+    try {
+      localStorage.setItem("forgehub.favoritesOnlyDefault", value ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    client.saveSettings({ favorites_only_default: value }).catch(() => {});
+  }, [client]);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("forgehub-collapsed-groups") || "[]");
+      return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleCollapsedGroup = useCallback((cat: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(cat)) next.delete(cat);
+      else next.add(cat);
+      const list = [...next];
+      try {
+        localStorage.setItem("forgehub-collapsed-groups", JSON.stringify(list));
+      } catch {
+        /* ignore */
+      }
+      client.saveSettings({ collapsed_groups: list }).catch(() => {});
+      return next;
+    });
+  }, [client]);
+  const applyUiPrefsFromSettings = useCallback(
+    (s: ForgeHubSettings, opts?: { migrateLocalIfEmpty?: boolean; forceActive?: boolean }) => {
+      const remoteFavs = Array.isArray(s.favorite_workflows)
+        ? s.favorite_workflows.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const remoteDefault = Boolean(s.favorites_only_default);
+      const remoteLang: Language =
+        s.lang === "it" || s.lang === "es" || s.lang === "en" ? s.lang : "en";
+      const remoteGalleryMode: GalleryPaginationMode =
+        s.outputs_pagination_mode === "paged" ? "paged" : "continuous";
+      const remotePageSize =
+        typeof s.outputs_page_size === "number" &&
+        (GALLERY_PAGE_SIZES as readonly number[]).includes(s.outputs_page_size)
+          ? s.outputs_page_size
+          : 100;
+      const remoteBatchConfirm =
+        typeof s.batch_confirm_threshold === "number" && Number.isFinite(s.batch_confirm_threshold)
+          ? Math.max(0, Math.min(500, Math.floor(s.batch_confirm_threshold)))
+          : 20;
+      const remoteHidden = Boolean(s.outputs_hidden);
+      const remoteCollapsed = Array.isArray(s.collapsed_groups)
+        ? s.collapsed_groups.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const remoteLastWorkflow = typeof s.last_workflow_id === "string" ? s.last_workflow_id.trim() : "";
+
+      const migratePatch: Partial<ForgeHubSettings> = {};
+      if (opts?.migrateLocalIfEmpty) {
+        try {
+          if (remoteFavs.length === 0) {
+            const localFavs = JSON.parse(localStorage.getItem("forgehub.favoriteWorkflows") || "[]");
+            if (Array.isArray(localFavs) && localFavs.length > 0) {
+              migratePatch.favorite_workflows = localFavs.filter(
+                (x): x is string => typeof x === "string" && x.trim().length > 0
+              );
+            }
+          }
+          if (!remoteDefault && localStorage.getItem("forgehub.favoritesOnlyDefault") === "1") {
+            migratePatch.favorites_only_default = true;
+          }
+          const localLang = getStoredLang();
+          if (remoteLang === "en" && localLang !== "en") {
+            migratePatch.lang = localLang;
+          }
+          if (remoteGalleryMode === "continuous" && localStorage.getItem("forgehub.outputsPaginationMode") === "paged") {
+            migratePatch.outputs_pagination_mode = "paged";
+          }
+          const localPageSize = Number(localStorage.getItem("forgehub.outputsPageSize"));
+          if (
+            remotePageSize === 100 &&
+            (GALLERY_PAGE_SIZES as readonly number[]).includes(localPageSize) &&
+            localPageSize !== 100
+          ) {
+            migratePatch.outputs_page_size = localPageSize;
+          }
+          const rawBatch = localStorage.getItem("forgehub.batchConfirmThreshold");
+          if (remoteBatchConfirm === 20 && rawBatch !== null) {
+            const parsedBatch = parseInt(rawBatch, 10);
+            if (!Number.isNaN(parsedBatch) && parsedBatch !== 20) {
+              migratePatch.batch_confirm_threshold = Math.max(0, Math.min(500, parsedBatch));
+            }
+          }
+          if (!remoteHidden && localStorage.getItem("forgehub.outputsHidden") === "1") {
+            migratePatch.outputs_hidden = true;
+          }
+          if (remoteCollapsed.length === 0) {
+            const localCollapsed = JSON.parse(localStorage.getItem("forgehub-collapsed-groups") || "[]");
+            if (Array.isArray(localCollapsed) && localCollapsed.length > 0) {
+              migratePatch.collapsed_groups = localCollapsed.filter(
+                (x): x is string => typeof x === "string" && x.trim().length > 0
+              );
+            }
+          }
+          if (!remoteLastWorkflow) {
+            const localLast = (localStorage.getItem("forgehub.lastWorkflowId") || "").trim();
+            if (localLast) {
+              migratePatch.last_workflow_id = localLast;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+        if (Object.keys(migratePatch).length > 0) {
+          client.saveSettings(migratePatch).catch(() => {});
+        }
+      }
+
+      const finalFavs = migratePatch.favorite_workflows ?? remoteFavs;
+      const finalDefault = migratePatch.favorites_only_default ?? remoteDefault;
+      const finalLang = (migratePatch.lang ?? remoteLang) as Language;
+      const finalGalleryMode = (migratePatch.outputs_pagination_mode ?? remoteGalleryMode) as GalleryPaginationMode;
+      const finalPageSize = migratePatch.outputs_page_size ?? remotePageSize;
+      const finalBatchConfirm = migratePatch.batch_confirm_threshold ?? remoteBatchConfirm;
+      const finalHidden = migratePatch.outputs_hidden ?? remoteHidden;
+      const finalCollapsed = migratePatch.collapsed_groups ?? remoteCollapsed;
+      const finalLastWorkflow = migratePatch.last_workflow_id ?? remoteLastWorkflow;
+
+      setFavoriteIds(new Set(finalFavs));
+      setFavoritesOnlyDefaultState(finalDefault);
+      if (opts?.forceActive || !favoritesToggledByUserRef.current) {
+        setFavoritesOnlyState(finalDefault);
+      }
+      setLangState(finalLang);
+      storeLang(finalLang);
+      setGalleryModeState(finalGalleryMode);
+      setGalleryPageSizeState(finalPageSize);
+      setBatchConfirmThresholdState(finalBatchConfirm);
+      setOutputsHidden(finalHidden);
+      setCollapsedGroups(new Set(finalCollapsed));
+
+      try {
+        localStorage.setItem("forgehub.favoriteWorkflows", JSON.stringify(finalFavs));
+        localStorage.setItem("forgehub.favoritesOnlyDefault", finalDefault ? "1" : "0");
+        localStorage.setItem("forgehub.outputsPaginationMode", finalGalleryMode);
+        localStorage.setItem("forgehub.outputsPageSize", String(finalPageSize));
+        localStorage.setItem("forgehub.batchConfirmThreshold", String(finalBatchConfirm));
+        localStorage.setItem("forgehub.outputsHidden", finalHidden ? "1" : "0");
+        localStorage.setItem("forgehub-collapsed-groups", JSON.stringify(finalCollapsed));
+        if (finalLastWorkflow) {
+          localStorage.setItem("forgehub.lastWorkflowId", finalLastWorkflow);
+        } else {
+          localStorage.removeItem("forgehub.lastWorkflowId");
+        }
+      } catch {
+        /* ignore */
+      }
+    },
+    [client],
+  );
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const pollTimerRef = useRef<number | null>(null);
   const pollInFlightRef = useRef(false);
@@ -239,7 +458,8 @@ export default function App() {
     } catch {
       /* ignore */
     }
-  }, []);
+    client.saveSettings({ outputs_pagination_mode: mode }).catch(() => {});
+  }, [client]);
   const setGalleryPageSize = useCallback((size: number) => {
     setGalleryPageSizeState(size);
     try {
@@ -247,7 +467,8 @@ export default function App() {
     } catch {
       /* ignore */
     }
-  }, []);
+    client.saveSettings({ outputs_page_size: size }).catch(() => {});
+  }, [client]);
   const refreshHeroOutputs = useCallback(async () => {
     try {
       const res = await client.listOutputsPage({ limit: 50, offset: 0 });
@@ -317,6 +538,7 @@ export default function App() {
         setGalleryOpen(false);
         setLightboxState(null);
       }
+      client.saveSettings({ outputs_hidden: next }).catch(() => {});
       return next;
     });
   };
@@ -468,17 +690,20 @@ export default function App() {
   useEffect(() => {
     mountedRef.current = true;
     (async () => {
-      try {
-        const list = await client.listWorkflows();
-        setWorkflows(list);
-        setSelectedId((prev) => prev || list[0]?.id || "");
-      } catch (e) {
-        setError(`Backend unreachable: ${e}`);
-      }
-      client.getSettings().then((s) => {
+      const [wfRes, settingsRes] = await Promise.allSettled([
+        client.listWorkflows(),
+        client.getSettings(),
+      ]);
+      if (!mountedRef.current) return;
+
+      let loadedSettings: ForgeHubSettings | null = null;
+      if (settingsRes.status === "fulfilled") {
+        const s = settingsRes.value;
+        loadedSettings = s;
         setEndpointId(s.runpod_endpoint_id);
         setChatEnabled(Boolean(s.chat_llm_url || s.chat_base_url));
         setDefaultEnhancerEngine(s.enhancer_default_engine === "prompt_assist" ? "prompt_assist" : "qwenvl");
+        applyUiPrefsFromSettings(s, { migrateLocalIfEmpty: true });
         if (!s.runpod_api_key_set) setOnboarding(true);
         if (s.data_dir_fallback) {
           setDataDirFallback({
@@ -489,7 +714,37 @@ export default function App() {
         } else {
           setDataDirFallback(null);
         }
-      }).catch(() => {});
+      }
+
+      if (wfRes.status === "fulfilled") {
+        const list = wfRes.value;
+        setWorkflows(list);
+        let localLast = "";
+        try {
+          localLast = (localStorage.getItem("forgehub.lastWorkflowId") || "").trim();
+        } catch {
+          /* ignore */
+        }
+        const savedLast = (loadedSettings?.last_workflow_id || "").trim() || localLast;
+        const effectiveFavOnly = loadedSettings
+          ? Boolean(loadedSettings.favorites_only_default)
+          : favoritesOnlyDefault;
+        const effectiveFavs = loadedSettings && Array.isArray(loadedSettings.favorite_workflows)
+          ? new Set(loadedSettings.favorite_workflows.filter((x): x is string => typeof x === "string" && x.trim().length > 0))
+          : favoriteIds;
+
+        setSelectedId((prev) => {
+          if (prev && list.some((w) => w.id === prev)) return prev;
+          if (savedLast && list.some((w) => w.id === savedLast)) return savedLast;
+          if (effectiveFavOnly) {
+            const firstFav = list.find((w) => effectiveFavs.has(w.id));
+            if (firstFav) return firstFav.id;
+          }
+          return list[0]?.id || "";
+        });
+      } else {
+        setError(`Backend unreachable: ${wfRes.reason}`);
+      }
       // Backend may still be starting up (electron cold start): retry listOutputs + active jobs briefly.
       (async () => {
         for (let i = 0; i < 6; i++) {
@@ -634,6 +889,7 @@ export default function App() {
 
   const handleDataDirChanged = useCallback(async (nextSettings: ForgeHubSettings) => {
     setEndpointId(nextSettings.runpod_endpoint_id);
+    applyUiPrefsFromSettings(nextSettings, { forceActive: true });
     if (nextSettings.data_dir_fallback) {
       setDataDirFallback({
         requested: nextSettings.data_dir_requested || nextSettings.configured_data_dir || nextSettings.cli_data_dir || "",
@@ -656,7 +912,12 @@ export default function App() {
       const list = await client.listWorkflows();
       if (!mountedRef.current) return;
       setWorkflows(list);
-      setSelectedId((prev) => (prev && list.some((w) => w.id === prev) ? prev : list[0]?.id || ""));
+      const nextLast = (nextSettings.last_workflow_id || "").trim();
+      setSelectedId((prev) => {
+        if (nextLast && list.some((w) => w.id === nextLast)) return nextLast;
+        if (prev && list.some((w) => w.id === prev)) return prev;
+        return list[0]?.id || "";
+      });
     } catch {
       /* ignore transient fetch failure */
     }
@@ -703,10 +964,11 @@ export default function App() {
         }
       }
     }
-  }, [client, imageSlots, refreshHeroOutputs, syncActiveJobs, values, workflows, writeDraft]);
+  }, [applyUiPrefsFromSettings, client, imageSlots, refreshHeroOutputs, syncActiveJobs, values, workflows, writeDraft]);
 
   const handleStorageCleaned = useCallback((nextSettings: ForgeHubSettings) => {
     setEndpointId(nextSettings.runpod_endpoint_id);
+    applyUiPrefsFromSettings(nextSettings, { forceActive: true });
     draftsRef.current = {};
     try {
       localStorage.removeItem(DRAFTS_STORAGE_KEY);
@@ -728,7 +990,7 @@ export default function App() {
     setOutputsRefreshToken((n) => n + 1);
     setHistoryRefreshToken((n) => n + 1);
     setDataDirVersion((n) => n + 1);
-  }, [workflow]);
+  }, [applyUiPrefsFromSettings, workflow]);
 
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
   const audioParam = (workflow?.parameters || []).find((p) => p.type === "audio");
@@ -898,9 +1160,9 @@ export default function App() {
         texts: restoredTexts,
         notice,
       };
-      setSelectedId(targetWf.id);
+      selectWorkflow(targetWf.id);
     }
-  }, [workflows, client, t, writeDraft]);
+  }, [workflows, client, t, writeDraft, selectWorkflow]);
 
   const PRESETS_NEEDING_IMG2 = new Set([
     "faceswap", "headswap", "eyeswap", "hairswap", "makeupswap", "outfitswap",
@@ -966,8 +1228,14 @@ export default function App() {
       <Sidebar
         workflows={workflows}
         selectedId={selectedId}
-        onSelect={setSelectedId}
+        onSelect={selectWorkflow}
         endpointId={endpointId}
+        favoriteIds={favoriteIds}
+        onToggleFavorite={toggleFavorite}
+        favoritesOnly={favoritesOnly}
+        onFavoritesOnlyChange={setFavoritesOnly}
+        collapsedGroups={collapsedGroups}
+        onToggleGroup={toggleCollapsedGroup}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -982,13 +1250,6 @@ export default function App() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => bridge?.openExternal?.("https://buymeacoffee.com/huchukato")}
-              title="Buy me a coffee"
-              className="transition-transform hover:scale-105"
-            >
-              <img src="./bmc-button.png" alt="Buy me a coffee" className="h-8 w-auto rounded-lg shadow-[var(--shadow-panel)]" />
-            </button>
             {([
               { id: "outputs-visibility", icon: outputsHidden ? <EyeOff size={17} /> : <Eye size={17} />, title: outputsHidden ? t.showOutputs : t.hideOutputs, active: outputsHidden, onClick: toggleOutputsHidden },
               { id: "jobs-history", icon: <History size={17} />, title: t.jobsHistory, active: historyOpen, badge: activeJobs.length > 0 ? activeJobs.length : undefined, onClick: () => setHistoryOpen((o) => !o) },
@@ -1390,7 +1651,7 @@ export default function App() {
 
       <OutputLightbox
         client={client}
-        output={lightboxState?.output ?? null}
+        output={outputsHidden ? null : (lightboxState?.output ?? null)}
         outputs={lightboxState?.list ?? outputs}
         initialJob={lightboxState?.initialJob ?? null}
         onClose={() => setLightboxState(null)}
@@ -1478,6 +1739,8 @@ export default function App() {
         onGalleryPageSizeChange={setGalleryPageSize}
         batchConfirmThreshold={batchConfirmThreshold}
         onBatchConfirmThresholdChange={setBatchConfirmThreshold}
+        favoritesOnlyDefault={favoritesOnlyDefault}
+        onFavoritesOnlyDefaultChange={setFavoritesOnlyDefault}
       />
     </div>
     </LangContext.Provider>

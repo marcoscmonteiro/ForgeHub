@@ -128,6 +128,15 @@ _SETTINGS_KEYS = (
     "chat_llm_key",
     "enhancer_default_engine",
     "enhancer_send_images",
+    "favorite_workflows",
+    "favorites_only_default",
+    "lang",
+    "outputs_pagination_mode",
+    "outputs_page_size",
+    "batch_confirm_threshold",
+    "outputs_hidden",
+    "collapsed_groups",
+    "last_workflow_id",
     "runpod_s3_access_id",
     "runpod_s3_access_secret",
     "runpod_s3_bucket",
@@ -212,6 +221,15 @@ class Settings:
         raw_default_engine = os.getenv("FORGEHUB_ENHANCER_DEFAULT_ENGINE", "qwenvl").strip().lower()
         self.enhancer_default_engine = raw_default_engine if raw_default_engine in ("qwenvl", "prompt_assist") else "qwenvl"
         self.enhancer_send_images = os.getenv("FORGEHUB_ENHANCER_SEND_IMAGES", "true").strip().lower() not in ("0", "false", "no", "off")
+        self.favorite_workflows: list[str] = []
+        self.favorites_only_default: bool = False
+        self.lang: str = "en"
+        self.outputs_pagination_mode: str = "continuous"
+        self.outputs_page_size: int = 100
+        self.batch_confirm_threshold: int = 20
+        self.outputs_hidden: bool = False
+        self.collapsed_groups: list[str] = []
+        self.last_workflow_id: str = ""
         # TagForge wildcard directories (colon-separated) for prompt expansion
         # done server-side before the job reaches ComfyUI/RunPod.
         self.wildcard_dirs = os.getenv("FORGEHUB_WILDCARD_DIRS") or os.getenv(
@@ -230,7 +248,7 @@ class Settings:
 
     def reset_runtime_overrides(self) -> None:
         for key, value in self._env_defaults.items():
-            setattr(self, key, value)
+            setattr(self, key, list(value) if isinstance(value, list) else value)
 
 
 SETTINGS = Settings()
@@ -270,11 +288,37 @@ def apply_overrides(data: dict):
             val = str(value).strip().lower()
             if val in ("qwenvl", "prompt_assist"):
                 setattr(SETTINGS, key, val)
-        elif key == "enhancer_send_images":
+        elif key in ("enhancer_send_images", "favorites_only_default", "outputs_hidden"):
             if isinstance(value, bool):
                 setattr(SETTINGS, key, value)
             else:
                 setattr(SETTINGS, key, str(value).strip().lower() not in ("0", "false", "no", "off"))
+        elif key in ("favorite_workflows", "collapsed_groups"):
+            if isinstance(value, list):
+                cleaned = list(dict.fromkeys(str(x).strip() for x in value if isinstance(x, str) and x.strip()))
+                setattr(SETTINGS, key, cleaned)
+        elif key == "lang":
+            val = str(value).strip().lower()
+            if val in ("en", "it", "es"):
+                setattr(SETTINGS, key, val)
+        elif key == "outputs_pagination_mode":
+            val = str(value).strip().lower()
+            if val in ("continuous", "paged"):
+                setattr(SETTINGS, key, val)
+        elif key == "outputs_page_size":
+            try:
+                setattr(SETTINGS, key, max(1, min(500, int(value))))
+            except (TypeError, ValueError):
+                pass
+        elif key == "batch_confirm_threshold":
+            try:
+                setattr(SETTINGS, key, max(0, min(500, int(value))))
+            except (TypeError, ValueError):
+                pass
+        elif key == "last_workflow_id":
+            val = str(value).strip()
+            if val:
+                setattr(SETTINGS, key, val)
         else:
             setattr(SETTINGS, key, value)
     SETTINGS.runpod_base_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
@@ -295,8 +339,15 @@ def save_overrides(data: dict):
     for k, v in data.items():
         if k not in _SETTINGS_KEYS:
             continue
-        if isinstance(v, bool):
+        if isinstance(v, (bool, int, list)):
             current[k] = v
+        elif k == "last_workflow_id" and isinstance(v, str):
+            cleaned = v.strip()
+            if cleaned:
+                current[k] = cleaned
+            else:
+                current.pop(k, None)
+                SETTINGS.last_workflow_id = ""
         elif v:
             current[k] = v
     _write_json_atomic(SETTINGS_FILE, current)

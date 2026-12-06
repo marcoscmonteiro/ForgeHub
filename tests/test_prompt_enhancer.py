@@ -200,3 +200,94 @@ async def test_enhance_prompt_respects_use_vision_flag(monkeypatch):
     assert res.prompt == "Polished prompt"
     assert seen["images"] == []
     assert res.used_vision is False
+
+
+def test_settings_json_persists_favorites_including_empty_and_false(tmp_path, monkeypatch):
+    from forgehub_backend import config as cfg
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(cfg, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(cfg.SETTINGS, "favorite_workflows", [])
+    monkeypatch.setattr(cfg.SETTINGS, "favorites_only_default", False)
+
+    cfg.save_overrides({"favorite_workflows": ["mmh3-i2va", "ltx-i2va-t2va", "mmh3-i2va"], "favorites_only_default": True})
+    assert cfg.SETTINGS.favorite_workflows == ["mmh3-i2va", "ltx-i2va-t2va"]
+    assert cfg.SETTINGS.favorites_only_default is True
+
+    # Emptying the list and disabling the boolean must persist cleanly (not be ignored as falsy).
+    cfg.save_overrides({"favorite_workflows": [], "favorites_only_default": False})
+    assert cfg.SETTINGS.favorite_workflows == []
+    assert cfg.SETTINGS.favorites_only_default is False
+
+    # Reload from disk to confirm persistence.
+    cfg.SETTINGS.favorite_workflows = ["stale"]
+    cfg.SETTINGS.favorites_only_default = True
+    cfg.load_overrides()
+    assert cfg.SETTINGS.favorite_workflows == []
+    assert cfg.SETTINGS.favorites_only_default is False
+
+
+def test_settings_json_persists_ui_preferences_including_zero_and_empty(tmp_path, monkeypatch):
+    from forgehub_backend import config as cfg
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(cfg, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(cfg.SETTINGS, "lang", "en")
+    monkeypatch.setattr(cfg.SETTINGS, "outputs_pagination_mode", "continuous")
+    monkeypatch.setattr(cfg.SETTINGS, "outputs_page_size", 100)
+    monkeypatch.setattr(cfg.SETTINGS, "batch_confirm_threshold", 20)
+    monkeypatch.setattr(cfg.SETTINGS, "outputs_hidden", False)
+    monkeypatch.setattr(cfg.SETTINGS, "collapsed_groups", [])
+
+    cfg.save_overrides(
+        {
+            "lang": "es",
+            "outputs_pagination_mode": "paged",
+            "outputs_page_size": 200,
+            "batch_confirm_threshold": 0,
+            "outputs_hidden": True,
+            "collapsed_groups": ["LTX 2.5", "RunPod Cloud"],
+        }
+    )
+    assert cfg.SETTINGS.lang == "es"
+    assert cfg.SETTINGS.outputs_pagination_mode == "paged"
+    assert cfg.SETTINGS.outputs_page_size == 200
+    assert cfg.SETTINGS.batch_confirm_threshold == 0
+    assert cfg.SETTINGS.outputs_hidden is True
+    assert cfg.SETTINGS.collapsed_groups == ["LTX 2.5", "RunPod Cloud"]
+
+    # Reset back to falsy values (0, False, []) and reload from disk.
+    cfg.save_overrides({"outputs_hidden": False, "collapsed_groups": []})
+    cfg.SETTINGS.outputs_hidden = True
+    cfg.SETTINGS.collapsed_groups = ["stale"]
+    cfg.SETTINGS.batch_confirm_threshold = 99
+    cfg.load_overrides()
+    assert cfg.SETTINGS.batch_confirm_threshold == 0
+    assert cfg.SETTINGS.outputs_hidden is False
+    assert cfg.SETTINGS.collapsed_groups == []
+
+
+def test_settings_json_persists_last_workflow_id(tmp_path, monkeypatch):
+    from forgehub_backend import config as cfg
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(cfg, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(cfg.SETTINGS, "last_workflow_id", "")
+
+    cfg.save_overrides({"last_workflow_id": "  mmh3-i2va  "})
+    assert cfg.SETTINGS.last_workflow_id == "mmh3-i2va"
+
+    # Saving another setting preserves last_workflow_id on disk.
+    cfg.save_overrides({"outputs_hidden": True})
+    cfg.SETTINGS.last_workflow_id = ""
+    cfg.load_overrides()
+    assert cfg.SETTINGS.last_workflow_id == "mmh3-i2va"
+
+    # Clearing with empty string removes it from settings.json and resets SETTINGS.
+    cfg.save_overrides({"last_workflow_id": ""})
+    assert cfg.SETTINGS.last_workflow_id == ""
+    assert "last_workflow_id" not in cfg._read_json_file(settings_path)
+    cfg.SETTINGS.last_workflow_id = "stale"
+    cfg.SETTINGS.reset_runtime_overrides()
+    cfg.load_overrides()
+    assert cfg.SETTINGS.last_workflow_id == ""
