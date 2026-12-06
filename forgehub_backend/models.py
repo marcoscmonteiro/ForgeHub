@@ -120,6 +120,9 @@ class OutputFile(BaseModel):
     workflow_name: str | None = None
     prompt_snippet: str | None = None
     meta_source: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    notes: str = ""
+    collection_ids: list[str] = Field(default_factory=list)
 
 
 class LibraryItem(OutputFile):
@@ -150,6 +153,18 @@ class LibrarySubfolderFacet(BaseModel):
     count: int
 
 
+class LibraryTagFacet(BaseModel):
+    tag: str
+    count: int
+
+
+class LibraryCollectionFacet(BaseModel):
+    collection_id: str
+    name: str
+    description: str = ""
+    count: int = 0
+
+
 class LibraryFacetsResponse(BaseModel):
     total: int = 0
     total_bytes: int = 0
@@ -157,6 +172,8 @@ class LibraryFacetsResponse(BaseModel):
     by_kind: dict[str, int] = Field(default_factory=dict)
     workflows: list[LibraryWorkflowFacet] = Field(default_factory=list)
     subfolders: list[LibrarySubfolderFacet] = Field(default_factory=list)
+    tags: list[LibraryTagFacet] = Field(default_factory=list)
+    collections: list[LibraryCollectionFacet] = Field(default_factory=list)
     unlinked_count: int = 0
 
 
@@ -172,6 +189,31 @@ class BatchFavoriteItem(BaseModel):
 class BatchFavoriteRequest(BaseModel):
     items: list[BatchFavoriteItem] = Field(default_factory=list)
     favorite: bool
+
+
+class MediaAnnotationsRequest(BaseModel):
+    notes: str | None = None
+    tags: list[str] | None = None
+
+
+class BatchTagsRequest(BaseModel):
+    items: list[BatchFavoriteItem] = Field(default_factory=list)
+    add_tags: list[str] = Field(default_factory=list)
+    remove_tags: list[str] = Field(default_factory=list)
+
+
+class CollectionCreateRequest(BaseModel):
+    name: str
+    description: str = ""
+
+
+class CollectionUpdateRequest(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class CollectionItemsRequest(BaseModel):
+    items: list[BatchFavoriteItem] = Field(default_factory=list)
 
 
 class ReindexResponse(BaseModel):

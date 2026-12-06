@@ -48,8 +48,12 @@ from forgehub_backend.models import (
     BatchFavoriteRequest,
     BatchListResponse,
     BatchRecord,
+    BatchTagsRequest,
     ChatRequest,
     ChatResponse,
+    CollectionCreateRequest,
+    CollectionItemsRequest,
+    CollectionUpdateRequest,
     EnhancePromptRequest,
     EnhancePromptResponse,
     ExecuteRequest,
@@ -59,9 +63,11 @@ from forgehub_backend.models import (
     JobListResponse,
     JobOutput,
     JobRecord,
+    LibraryCollectionFacet,
     LibraryFacetsResponse,
     LibraryItem,
     LibraryListResponse,
+    MediaAnnotationsRequest,
     OutputJobResponse,
     ReindexResponse,
     UpdateEndpointWorkersRequest,
@@ -1322,6 +1328,8 @@ async def library_items(
     favorite_only: bool = False,
     workflow_id: str | None = None,
     subfolder: str | None = None,
+    tag: str | None = None,
+    collection_id: str | None = None,
     date_from: float | None = None,
     date_to: float | None = None,
     sort: str = "mtime_desc",
@@ -1339,6 +1347,8 @@ async def library_items(
         favorite_only=favorite_only,
         workflow_id=workflow_id,
         subfolder=subfolder,
+        tag=tag,
+        collection_id=collection_id,
         date_from=date_from,
         date_to=date_to,
         sort=sort,
@@ -1401,6 +1411,124 @@ async def library_batch_favorite(body: BatchFavoriteRequest):
         wf_names,
     )
     return {"updated": updated, "favorite": body.favorite}
+
+
+@app.patch("/outputs/{filename}/annotations")
+async def update_output_annotations(
+    filename: str,
+    body: MediaAnnotationsRequest,
+    subfolder: str = "",
+) -> LibraryItem:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    updated = await asyncio.to_thread(
+        store.update_media_annotations,
+        filename,
+        subfolder,
+        notes=body.notes,
+        tags=body.tags,
+        workflow_names=wf_names,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Output not found")
+    return LibraryItem(**updated)
+
+
+@app.post("/library/batch-tags")
+async def library_batch_tags(body: BatchTagsRequest):
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    pairs = [(it.filename, it.subfolder) for it in body.items]
+    updated = await asyncio.to_thread(
+        store.batch_update_media_tags,
+        pairs,
+        add_tags=body.add_tags,
+        remove_tags=body.remove_tags,
+        workflow_names=wf_names,
+    )
+    return {"updated": updated}
+
+
+@app.get("/library/collections")
+async def library_list_collections():
+    store = _get_store()
+    cols = await asyncio.to_thread(store.list_collections)
+    return {"collections": [LibraryCollectionFacet(**c) for c in cols]}
+
+
+@app.post("/library/collections")
+async def library_create_collection(body: CollectionCreateRequest) -> LibraryCollectionFacet:
+    store = _get_store()
+    try:
+        col = await asyncio.to_thread(store.create_collection, body.name, body.description)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return LibraryCollectionFacet(**col)
+
+
+@app.patch("/library/collections/{collection_id}")
+async def library_update_collection(
+    collection_id: str,
+    body: CollectionUpdateRequest,
+) -> LibraryCollectionFacet:
+    store = _get_store()
+    try:
+        col = await asyncio.to_thread(
+            store.rename_collection,
+            collection_id,
+            body.name,
+            body.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if col is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return LibraryCollectionFacet(**col)
+
+
+@app.delete("/library/collections/{collection_id}")
+async def library_delete_collection(collection_id: str):
+    store = _get_store()
+    deleted = await asyncio.to_thread(store.delete_collection, collection_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return {"ok": True}
+
+
+@app.post("/library/collections/{collection_id}/items")
+async def library_add_collection_items(
+    collection_id: str,
+    body: CollectionItemsRequest,
+):
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    pairs = [(it.filename, it.subfolder) for it in body.items]
+    updated = await asyncio.to_thread(
+        store.add_items_to_collection,
+        collection_id,
+        pairs,
+        wf_names,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return {"updated": updated}
+
+
+@app.post("/library/collections/{collection_id}/items/remove")
+async def library_remove_collection_items(
+    collection_id: str,
+    body: CollectionItemsRequest,
+):
+    store = _get_store()
+    pairs = [(it.filename, it.subfolder) for it in body.items]
+    removed = await asyncio.to_thread(
+        store.remove_items_from_collection,
+        collection_id,
+        pairs,
+    )
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return {"removed": removed}
 
 
 @app.delete("/outputs/{filename}")

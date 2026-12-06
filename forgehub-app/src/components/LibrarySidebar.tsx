@@ -1,16 +1,24 @@
 import clsx from "clsx";
 import {
   Calendar,
+  Check,
   Film,
   Folder,
+  FolderHeart,
   HardDrive,
   ImageDown,
   Images,
   Layers,
   Music,
+  Pencil,
+  Plus,
   RefreshCw,
   Star,
+  Tag,
+  Trash2,
+  X,
 } from "lucide-react";
+import { useState } from "react";
 import type { LibraryFacetsResponse, LibrarySort } from "../api";
 import { format, useT } from "../i18n";
 import { formatBytes } from "./ActiveJobsBar";
@@ -24,6 +32,8 @@ export interface LibraryFilters {
   favoriteOnly: boolean;
   workflowId: string;
   subfolder: string;
+  tag: string;
+  collectionId: string;
   datePreset: LibraryDatePreset;
   sort: LibrarySort;
 }
@@ -34,6 +44,8 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   favoriteOnly: false,
   workflowId: "",
   subfolder: "",
+  tag: "",
+  collectionId: "",
   datePreset: "all",
   sort: "mtime_desc",
 };
@@ -48,6 +60,9 @@ interface Props {
   reindexing: boolean;
   reindexNotice: string | null;
   onReindex: () => void;
+  onCreateCollection: (name: string) => Promise<void>;
+  onRenameCollection: (id: string, name: string) => Promise<void>;
+  onDeleteCollection: (id: string) => Promise<void>;
 }
 
 export default function LibrarySidebar({
@@ -60,15 +75,62 @@ export default function LibrarySidebar({
   reindexing,
   reindexNotice,
   onReindex,
+  onCreateCollection,
+  onRenameCollection,
+  onDeleteCollection,
 }: Props) {
   const t = useT();
+  const [creatingCol, setCreatingCol] = useState(false);
+  const [newColName, setNewColName] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [colBusy, setColBusy] = useState(false);
 
   const totalCount = facets?.total ?? 0;
   const favCount = facets?.favorites ?? 0;
   const byKind = facets?.by_kind ?? {};
   const workflows = facets?.workflows ?? [];
   const subfolders = facets?.subfolders ?? [];
+  const tags = facets?.tags ?? [];
+  const collections = facets?.collections ?? [];
   const unlinkedCount = facets?.unlinked_count ?? 0;
+
+  async function submitCreateCollection() {
+    const cleaned = newColName.trim();
+    if (!cleaned || colBusy) return;
+    setColBusy(true);
+    try {
+      await onCreateCollection(cleaned);
+      setNewColName("");
+      setCreatingCol(false);
+    } finally {
+      setColBusy(false);
+    }
+  }
+
+  async function submitRenameCollection(id: string) {
+    const cleaned = renameValue.trim();
+    if (!cleaned || colBusy) return;
+    setColBusy(true);
+    try {
+      await onRenameCollection(id, cleaned);
+      setRenamingId(null);
+      setRenameValue("");
+    } finally {
+      setColBusy(false);
+    }
+  }
+
+  async function confirmDeleteCollection(id: string, name: string) {
+    if (colBusy) return;
+    if (!window.confirm(format(t.libraryDeleteCollectionConfirm, name))) return;
+    setColBusy(true);
+    try {
+      await onDeleteCollection(id);
+    } finally {
+      setColBusy(false);
+    }
+  }
 
   const quickViews: Array<{
     id: string;
@@ -181,6 +243,189 @@ export default function LibrarySidebar({
             ))}
           </div>
         </div>
+
+        {/* Collections */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-faint">
+              <FolderHeart size={11} />
+              {t.libraryCollections}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingCol((v) => !v);
+                setNewColName("");
+              }}
+              title={t.libraryNewCollection}
+              className="rounded p-0.5 text-muted transition-colors hover:bg-panel-hover hover:text-accent"
+            >
+              {creatingCol ? <X size={12} /> : <Plus size={12} />}
+            </button>
+          </div>
+
+          {creatingCol && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitCreateCollection();
+              }}
+              className="mb-1.5 flex items-center gap-1"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newColName}
+                onChange={(e) => setNewColName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCreatingCol(false);
+                    setNewColName("");
+                  }
+                }}
+                placeholder={t.libraryCollectionNamePlaceholder}
+                className="min-w-0 flex-1 rounded-md border border-accent/50 bg-panel px-2 py-1 text-[11px] text-text outline-none placeholder:text-faint"
+              />
+              <button
+                type="submit"
+                disabled={!newColName.trim() || colBusy}
+                className="rounded-md border border-accent/50 bg-accent/15 p-1 text-accent-hover hover:bg-accent/25 disabled:opacity-40"
+              >
+                <Check size={12} />
+              </button>
+            </form>
+          )}
+
+          {collections.length === 0 && !creatingCol ? (
+            <div className="px-2 py-1 text-[11px] italic text-faint">{t.libraryNoCollections}</div>
+          ) : (
+            <div className="space-y-0.5">
+              {collections.map((col) => {
+                const active = filters.collectionId === col.collection_id;
+                const isRenaming = renamingId === col.collection_id;
+                if (isRenaming) {
+                  return (
+                    <form
+                      key={col.collection_id}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitRenameCollection(col.collection_id);
+                      }}
+                      className="flex items-center gap-1 px-1 py-0.5"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            setRenamingId(null);
+                            setRenameValue("");
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded-md border border-accent/50 bg-panel px-2 py-1 text-[11px] text-text outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!renameValue.trim() || colBusy}
+                        className="rounded p-1 text-emerald-400 hover:bg-panel-hover disabled:opacity-40"
+                      >
+                        <Check size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRenamingId(null)}
+                        className="rounded p-1 text-muted hover:bg-panel-hover"
+                      >
+                        <X size={11} />
+                      </button>
+                    </form>
+                  );
+                }
+                return (
+                  <div
+                    key={col.collection_id}
+                    className={clsx(
+                      "group flex items-center gap-1 rounded-lg transition-colors",
+                      active
+                        ? "bg-accent/14 text-text ring-1 ring-accent/45"
+                        : "text-muted hover:bg-panel-hover hover:text-text",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateFilters({ collectionId: active ? "" : col.collection_id })
+                      }
+                      title={col.name}
+                      className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 pr-1 text-left text-[12px]"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{col.name}</span>
+                      <span className="rounded-md border border-border bg-panel px-1.5 font-mono text-[10px] tabular-nums text-muted">
+                        {col.count}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRenamingId(col.collection_id);
+                        setRenameValue(col.name);
+                      }}
+                      title={t.libraryRenameCollection}
+                      className="rounded p-1 text-faint opacity-0 transition-opacity hover:text-text group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <Pencil size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void confirmDeleteCollection(col.collection_id, col.name);
+                      }}
+                      title={t.delete}
+                      className="mr-1 rounded p-1 text-faint opacity-0 transition-opacity hover:text-danger group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Tags Cloud */}
+        {tags.length > 0 && (
+          <div>
+            <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-faint">
+              <Tag size={11} />
+              {t.libraryTags}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {tags.map((tg) => {
+                const active = filters.tag === tg.tag;
+                return (
+                  <button
+                    key={tg.tag}
+                    type="button"
+                    onClick={() => onUpdateFilters({ tag: active ? "" : tg.tag })}
+                    className={clsx(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                      active
+                        ? "border-accent/60 bg-accent/18 text-accent-hover"
+                        : "border-border bg-panel/70 text-muted hover:border-border-strong hover:text-text",
+                    )}
+                  >
+                    <span>#{tg.tag}</span>
+                    <span className="font-mono text-[9px] text-faint">{tg.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Workflows Facet */}
         {(workflows.length > 0 || unlinkedCount > 0) && (

@@ -273,3 +273,200 @@ def test_library_endpoints_and_outputs_integration(tmp_path: Path, monkeypatch):
         r_re = client.post("/library/reindex?force=true")
         assert r_re.status_code == 200
         assert r_re.json()["total"] == 2
+
+
+def test_phase1_to_phase2_schema_migration(tmp_path: Path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+    (out / "legacy_item.png").write_bytes(b"png")
+
+    db_path = tmp_path / "jobs.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_name TEXT NOT NULL DEFAULT '',
+                endpoint_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, remote_status TEXT,
+                created_at REAL NOT NULL, started_at REAL, finished_at REAL, elapsed_ms INTEGER,
+                delay_ms INTEGER, execution_ms INTEGER, download_ms INTEGER, cost_usd REAL, error TEXT,
+                parameters_json TEXT NOT NULL DEFAULT '{}', parameters_expanded_json TEXT NOT NULL DEFAULT '{}',
+                inputs_json TEXT NOT NULL DEFAULT '{}', texts_json TEXT NOT NULL DEFAULT '{}',
+                total_download_bytes INTEGER NOT NULL DEFAULT 0, bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+                bytes_total INTEGER, files_done INTEGER NOT NULL DEFAULT 0, files_total INTEGER NOT NULL DEFAULT 0,
+                outputs_json TEXT NOT NULL DEFAULT '[]', batch_id TEXT, batch_index INTEGER, batch_total INTEGER
+            );
+            CREATE TABLE batches (
+                batch_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_name TEXT NOT NULL DEFAULT '',
+                endpoint_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, total_count INTEGER NOT NULL,
+                submitted_count INTEGER NOT NULL DEFAULT 0, completed_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0, cancelled_count INTEGER NOT NULL DEFAULT 0,
+                active_count INTEGER NOT NULL DEFAULT 0, max_in_flight INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL, finished_at REAL, error TEXT, request_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE job_outputs (
+                subfolder TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL, job_id TEXT NOT NULL,
+                PRIMARY KEY (subfolder, filename, job_id)
+            );
+            CREATE TABLE media_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                subfolder TEXT NOT NULL DEFAULT '',
+                filename TEXT NOT NULL,
+                media_type TEXT NOT NULL DEFAULT 'image',
+                size INTEGER NOT NULL DEFAULT 0,
+                mtime REAL NOT NULL DEFAULT 0,
+                indexed_mtime REAL NOT NULL DEFAULT 0,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                favorited_at REAL,
+                job_id TEXT,
+                workflow_id TEXT NOT NULL DEFAULT '',
+                workflow_name TEXT NOT NULL DEFAULT '',
+                prompt TEXT NOT NULL DEFAULT '',
+                prompt_expanded TEXT NOT NULL DEFAULT '',
+                parameters_text TEXT NOT NULL DEFAULT '',
+                texts_text TEXT NOT NULL DEFAULT '',
+                meta_source TEXT NOT NULL DEFAULT 'none',
+                UNIQUE(subfolder, filename)
+            );
+            CREATE VIRTUAL TABLE media_fts USING fts5(
+                filename, subfolder, workflow_id, workflow_name,
+                prompt, prompt_expanded, parameters_text, texts_text,
+                content='media_items', content_rowid='id', tokenize='unicode61'
+            );
+            CREATE TRIGGER media_items_ai AFTER INSERT ON media_items BEGIN
+                INSERT INTO media_fts(rowid, filename, subfolder, workflow_id, workflow_name, prompt, prompt_expanded, parameters_text, texts_text)
+                VALUES (new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name, new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text);
+            END;
+            INSERT INTO media_items (subfolder, filename, media_type, size, mtime, indexed_mtime, is_favorite, prompt)
+            VALUES ('', 'legacy_item.png', 'image', 3, 100.0, 100.0, 1, 'retro sunset skyline');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = JobStore()
+    items, total = store.list_media_items(q="retro skyline")
+    assert total == 1
+    assert items[0]["filename"] == "legacy_item.png"
+    assert items[0]["is_favorite"] is True
+
+    updated = store.update_media_annotations(
+        "legacy_item.png",
+        "",
+        notes="hero banner candidate",
+        tags=["Retro", "#Hero"],
+    )
+    assert updated is not None
+    assert updated["tags"] == ["hero", "retro"]
+    assert updated["notes"] == "hero banner candidate"
+
+    # FTS5 v2 matches both migrated prompt and newly added notes/tags
+    assert store.list_media_items(q="banner")[1] == 1
+    assert store.list_media_items(q="hero")[1] == 1
+
+
+def test_tags_notes_and_collections_api(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    (out / "sub").mkdir(parents=True)
+    (out / "p1.png").write_bytes(b"p1")
+    (out / "sub" / "v1.mp4").write_bytes(b"v1")
+
+    with TestClient(app) as client:
+        # Annotate p1.png with tags and notes
+        r_ann = client.patch(
+            "/outputs/p1.png/annotations",
+            json={"tags": ["#Approved", "Portrait", "portrait"], "notes": "Best lighting pass"},
+        )
+        assert r_ann.status_code == 200
+        d_ann = r_ann.json()
+        assert d_ann["tags"] == ["approved", "portrait"]
+        assert d_ann["notes"] == "Best lighting pass"
+
+        # 404 on missing file
+        assert client.patch("/outputs/missing.png/annotations", json={"notes": "x"}).status_code == 404
+
+        # FTS5 search finds notes and tags
+        assert client.get("/library/items?q=lighting").json()["total"] == 1
+        assert client.get("/library/items?q=approved").json()["total"] == 1
+        assert client.get("/library/items?tag=portrait").json()["total"] == 1
+
+        # Batch tags on sub/v1.mp4
+        r_bt = client.post(
+            "/library/batch-tags",
+            json={
+                "items": [{"filename": "v1.mp4", "subfolder": "sub"}],
+                "add_tags": ["approved", "motion"],
+            },
+        )
+        assert r_bt.status_code == 200
+        assert r_bt.json()["updated"] == 1
+
+        # Create collection, prevent case-insensitive duplicate, rename
+        r_col = client.post("/library/collections", json={"name": "Showcase", "description": "Top picks"})
+        assert r_col.status_code == 200
+        col_id = r_col.json()["collection_id"]
+
+        r_dup = client.post("/library/collections", json={"name": "showcase"})
+        assert r_dup.status_code == 400
+
+        r_ren = client.patch(f"/library/collections/{col_id}", json={"name": "Best Picks"})
+        assert r_ren.status_code == 200
+        assert r_ren.json()["name"] == "Best Picks"
+
+        # Add both items to collection and filter
+        r_add = client.post(
+            f"/library/collections/{col_id}/items",
+            json={"items": [{"filename": "p1.png", "subfolder": ""}, {"filename": "v1.mp4", "subfolder": "sub"}]},
+        )
+        assert r_add.status_code == 200
+        assert r_add.json()["updated"] == 2
+
+        r_col_items = client.get(f"/library/items?collection_id={col_id}").json()
+        assert r_col_items["total"] == 2
+
+        # Facets include tags and collections with counts
+        facets = client.get("/library/facets").json()
+        assert {t["tag"]: t["count"] for t in facets["tags"]} == {"approved": 2, "motion": 1, "portrait": 1}
+        assert facets["collections"][0]["collection_id"] == col_id
+        assert facets["collections"][0]["count"] == 2
+
+        # Force reindex preserves tags, notes, and collection memberships
+        client.post("/library/reindex?force=true")
+        after_re = client.get(f"/library/items?collection_id={col_id}").json()
+        assert after_re["total"] == 2
+        p1_item = next(i for i in after_re["items"] if i["filename"] == "p1.png")
+        assert p1_item["tags"] == ["approved", "portrait"]
+        assert p1_item["notes"] == "Best lighting pass"
+        assert col_id in p1_item["collection_ids"]
+
+        # Remove item from collection
+        r_rem = client.post(
+            f"/library/collections/{col_id}/items/remove",
+            json={"items": [{"filename": "v1.mp4", "subfolder": "sub"}]},
+        )
+        assert r_rem.status_code == 200
+        assert r_rem.json()["removed"] == 1
+        assert client.get(f"/library/items?collection_id={col_id}").json()["total"] == 1
+
+        # Deleting collection does not delete underlying file
+        assert client.delete(f"/library/collections/{col_id}").status_code == 200
+        assert (out / "p1.png").is_file()
+
+        # Deleting file cleans up media_tags as well
+        assert client.delete("/outputs/p1.png").status_code == 200
+        facets_final = client.get("/library/facets").json()
+        assert {t["tag"]: t["count"] for t in facets_final["tags"]} == {"approved": 1, "motion": 1}

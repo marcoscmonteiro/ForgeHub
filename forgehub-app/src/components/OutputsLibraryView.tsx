@@ -1,21 +1,28 @@
 import clsx from "clsx";
 import {
+  CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
+  Columns3,
   Download,
   Eye,
   EyeOff,
+  FolderHeart,
+  FolderMinus,
   History,
   ImageDown,
   Images,
+  LayoutGrid,
   ListChecks,
   Loader2,
   Maximize2,
   PanelRight,
+  PlayCircle,
   Search,
   Settings,
   Star,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,11 +36,15 @@ import type {
   OutputFile,
   OutputJobLookup,
 } from "../api";
-import { format, useT } from "../i18n";
+import { format, useT, type Translations } from "../i18n";
 import JobInspectorPanel from "./JobInspectorPanel";
 import type { LibraryFilters } from "./LibrarySidebar";
+import MediaAnnotationsCard from "./MediaAnnotationsCard";
 import type { GalleryPaginationMode } from "./OutputsGallery";
 import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
+
+type LibraryLayout = "grid" | "masonry";
+type LibraryDensity = "sm" | "md" | "lg";
 
 interface Props {
   client: ForgeHubClient;
@@ -62,6 +73,12 @@ interface Props {
   onPreviewOutput: (output: OutputFile, list: OutputFile[], initialJob?: JobRecord | null) => void;
   onToggleFavorite: (o: OutputFile) => Promise<LibraryItem | null>;
   onBatchFavorite: (items: OutputFile[], favorite: boolean) => Promise<void>;
+  onSaveAnnotations: (o: LibraryItem, patch: { notes?: string; tags?: string[] }) => Promise<LibraryItem | null>;
+  onBatchAddTag: (items: OutputFile[], tag: string) => Promise<void>;
+  onToggleCollectionItem: (o: LibraryItem, collectionId: string, add: boolean) => Promise<void>;
+  onCreateAndAddCollection: (o: LibraryItem, name: string) => Promise<void>;
+  onBatchAddToCollection: (items: OutputFile[], collectionId: string) => Promise<void>;
+  onBatchRemoveFromCollection: (items: OutputFile[], collectionId: string) => Promise<void>;
   onDelete: (o: OutputFile) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
   onCancelJob?: (jobId: string) => Promise<void>;
@@ -71,13 +88,34 @@ interface Props {
 }
 
 const INSPECTOR_OPEN_KEY = "forgehub.libraryInspectorOpen";
+const LAYOUT_KEY = "forgehub.libraryLayout";
+const DENSITY_KEY = "forgehub.libraryDensity";
+const GROUP_DATE_KEY = "forgehub.libraryGroupByDate";
+const HOVER_PREVIEW_KEY = "forgehub.libraryHoverPreview";
 
-function loadInspectorPref(): boolean {
+function loadBoolPref(key: string, fallback: boolean): boolean {
   try {
-    const raw = localStorage.getItem(INSPECTOR_OPEN_KEY);
-    return raw === null ? true : raw !== "0";
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw !== "0";
   } catch {
-    return true;
+    return fallback;
+  }
+}
+
+function loadLayoutPref(): LibraryLayout {
+  try {
+    return localStorage.getItem(LAYOUT_KEY) === "masonry" ? "masonry" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+function loadDensityPref(): LibraryDensity {
+  try {
+    const raw = localStorage.getItem(DENSITY_KEY);
+    return raw === "sm" || raw === "lg" ? raw : "md";
+  } catch {
+    return "md";
   }
 }
 
@@ -111,6 +149,51 @@ function dateFromForPreset(preset: LibraryFilters["datePreset"]): number | undef
   return undefined;
 }
 
+function bucketItemsByDate(
+  items: LibraryItem[],
+  t: Translations
+): Array<{ key: string; label: string; items: LibraryItem[] }> {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86400_000;
+  const weekStart = todayStart - 6 * 86400_000;
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+  const buckets: Map<string, { label: string; items: LibraryItem[] }> = new Map();
+  const monthFmt = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+
+  for (const item of items) {
+    const ms = (item.mtime ?? 0) * 1000;
+    let key: string;
+    let label: string;
+    if (ms >= todayStart) {
+      key = "today";
+      label = t.libraryDateGroupToday;
+    } else if (ms >= yesterdayStart) {
+      key = "yesterday";
+      label = t.libraryDateGroupYesterday;
+    } else if (ms >= weekStart) {
+      key = "week";
+      label = t.libraryDateGroupThisWeek;
+    } else if (ms >= monthStart) {
+      key = "month";
+      label = t.libraryDateGroupThisMonth;
+    } else {
+      const d = new Date(ms || 0);
+      key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      label = monthFmt.format(d);
+    }
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = { label, items: [] };
+      buckets.set(key, entry);
+    }
+    entry.items.push(item);
+  }
+
+  return Array.from(buckets.entries()).map(([key, v]) => ({ key, label: v.label, items: v.items }));
+}
+
 export default function OutputsLibraryView({
   client,
   facets,
@@ -138,6 +221,12 @@ export default function OutputsLibraryView({
   onPreviewOutput,
   onToggleFavorite,
   onBatchFavorite,
+  onSaveAnnotations,
+  onBatchAddTag,
+  onToggleCollectionItem,
+  onCreateAndAddCollection,
+  onBatchAddToCollection,
+  onBatchRemoveFromCollection,
   onDelete,
   onDeleteJob,
   onCancelJob,
@@ -157,17 +246,24 @@ export default function OutputsLibraryView({
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(loadInspectorPref);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadBoolPref(INSPECTOR_OPEN_KEY, true));
+  const [layout, setLayoutState] = useState<LibraryLayout>(loadLayoutPref);
+  const [density, setDensityState] = useState<LibraryDensity>(loadDensityPref);
+  const [groupByDate, setGroupByDateState] = useState<boolean>(() => loadBoolPref(GROUP_DATE_KEY, false));
+  const [hoverPreview, setHoverPreviewState] = useState<boolean>(() => loadBoolPref(HOVER_PREVIEW_KEY, true));
+
+  const [hoveredVideoKey, setHoveredVideoKey] = useState<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
 
   const [selecting, setSelecting] = useState(false);
   const [selectedMulti, setSelectedMulti] = useState<Set<string>>(new Set());
   const lastAnchorKeyRef = useRef<string | null>(null);
+  const [batchTagInput, setBatchTagInput] = useState("");
 
   const [busyDeleteKey, setBusyDeleteKey] = useState<string | null>(null);
   const [busyFavKey, setBusyFavKey] = useState<string | null>(null);
-  const [batchBusy, setBatchBusy] = useState<"fav" | "unfav" | "download" | "delete" | null>(null);
+  const [batchBusy, setBatchBusy] = useState<"fav" | "unfav" | "tag" | "col" | "download" | "delete" | null>(null);
 
-  // Docked JobInspectorPanel state
   const [lookup, setLookup] = useState<OutputJobLookup | null>(null);
   const [loadingJob, setLoadingJob] = useState(false);
   const [inputExistence, setInputExistence] = useState<Record<string, boolean>>({});
@@ -178,12 +274,68 @@ export default function OutputsLibraryView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const listReqIdRef = useRef(0);
 
-  // Keep local search input aligned when filters reset externally.
+  const setLayout = (next: LibraryLayout) => {
+    setLayoutState(next);
+    try {
+      localStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const setDensity = (next: LibraryDensity) => {
+    setDensityState(next);
+    try {
+      localStorage.setItem(DENSITY_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleGroupByDate = () => {
+    setGroupByDateState((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(GROUP_DATE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const toggleHoverPreview = () => {
+    setHoverPreviewState((prev) => {
+      const next = !prev;
+      if (!next) {
+        if (hoverTimerRef.current !== null) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+        setHoveredVideoKey(null);
+      }
+      try {
+        localStorage.setItem(HOVER_PREVIEW_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     setSearchInput(filters.q);
   }, [filters.q]);
 
-  // Debounce search input -> filters.q.
   useEffect(() => {
     if (searchInput === filters.q) return;
     const timer = window.setTimeout(() => {
@@ -192,7 +344,6 @@ export default function OutputsLibraryView({
     return () => window.clearTimeout(timer);
   }, [searchInput, filters.q, onUpdateFilters]);
 
-  // Reset pagination & multi-selection when query/filters/mode change.
   useEffect(() => {
     setPage(0);
     setSelectedMulti(new Set());
@@ -203,6 +354,8 @@ export default function OutputsLibraryView({
     filters.favoriteOnly,
     filters.workflowId,
     filters.subfolder,
+    filters.tag,
+    filters.collectionId,
     filters.datePreset,
     filters.sort,
     paginationMode,
@@ -238,6 +391,8 @@ export default function OutputsLibraryView({
           favoriteOnly: filters.favoriteOnly,
           workflowId: filters.workflowId || undefined,
           subfolder: filters.subfolder || undefined,
+          tag: filters.tag || undefined,
+          collectionId: filters.collectionId || undefined,
           dateFrom: dateFromForPreset(filters.datePreset),
           sort: filters.sort,
           limit: pageSize,
@@ -277,6 +432,8 @@ export default function OutputsLibraryView({
       filters.favoriteOnly,
       filters.workflowId,
       filters.subfolder,
+      filters.tag,
+      filters.collectionId,
       filters.datePreset,
       filters.sort,
       pageSize,
@@ -292,7 +449,6 @@ export default function OutputsLibraryView({
     }
   }, [paginationMode, pageSize, page, refreshToken, fetchPage]);
 
-  // Keep selectedKey valid whenever items change.
   useEffect(() => {
     if (items.length === 0) {
       setSelectedKey(null);
@@ -309,7 +465,6 @@ export default function OutputsLibraryView({
     [items, selectedKey]
   );
 
-  // Load metadata for docked inspector when selectedItem changes.
   useEffect(() => {
     if (!inspectorOpen || !selectedItem) {
       setLookup(null);
@@ -342,7 +497,6 @@ export default function OutputsLibraryView({
       });
   }, [client, inspectorOpen, selectedItem, cacheVersion]);
 
-  // Check input media existence for docked inspector.
   useEffect(() => {
     const job = lookup?.job;
     if (!job || !job.inputs) {
@@ -383,9 +537,7 @@ export default function OutputsLibraryView({
             return prev.filter((item) => keyOf(item) !== k);
           }
           return prev.map((item) =>
-            keyOf(item) === k
-              ? { ...item, ...(updated ?? {}), is_favorite: nextFav }
-              : item
+            keyOf(item) === k ? { ...item, ...(updated ?? {}), is_favorite: nextFav } : item
           );
         });
         if (filters.favoriteOnly && !nextFav) {
@@ -398,7 +550,50 @@ export default function OutputsLibraryView({
     [busyFavKey, filters.favoriteOnly, onToggleFavorite]
   );
 
-  // Keyboard navigation in Library grid (disabled when Lightbox or input is focused).
+  const selectAndScroll = useCallback((nextKey: string) => {
+    setSelectedKey(nextKey);
+    const container = scrollRef.current;
+    if (!container) return;
+    const target = Array.from(container.querySelectorAll<HTMLElement>("[data-library-card]")).find(
+      (el) => el.dataset.libraryCard === nextKey
+    );
+    target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, []);
+
+  const stepVertical = useCallback(
+    (dir: -1 | 1) => {
+      const container = scrollRef.current;
+      if (!container || !selectedKey) return;
+      const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-library-card]"));
+      const curEl = cards.find((el) => el.dataset.libraryCard === selectedKey);
+      if (!curEl) return;
+      const curRect = curEl.getBoundingClientRect();
+      const curCx = curRect.left + curRect.width / 2;
+      const curTop = curRect.top;
+
+      let bestKey: string | null = null;
+      let bestScore = Infinity;
+
+      for (const el of cards) {
+        const k = el.dataset.libraryCard;
+        if (!k || k === selectedKey) continue;
+        const r = el.getBoundingClientRect();
+        if (dir === 1 && r.top <= curTop + 8) continue;
+        if (dir === -1 && r.top >= curTop - 8) continue;
+        const dy = dir === 1 ? r.top - curTop : curTop - r.top;
+        const dx = Math.abs(r.left + r.width / 2 - curCx);
+        const score = dx * 2 + dy;
+        if (score < bestScore) {
+          bestScore = score;
+          bestKey = k;
+        }
+      }
+      if (bestKey) selectAndScroll(bestKey);
+    },
+    [selectedKey, selectAndScroll]
+  );
+
+  // Full 2D keyboard navigation in Library grid
   useEffect(() => {
     if (lightboxOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -423,11 +618,19 @@ export default function OutputsLibraryView({
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         const nextIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedKey(keyOf(items[nextIdx]));
+        selectAndScroll(keyOf(items[nextIdx]));
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         const nextIdx = idx < 0 ? 0 : Math.min(items.length - 1, idx + 1);
-        setSelectedKey(keyOf(items[nextIdx]));
+        selectAndScroll(keyOf(items[nextIdx]));
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (idx < 0) selectAndScroll(keyOf(items[0]));
+        else stepVertical(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (idx < 0) selectAndScroll(keyOf(items[0]));
+        else stepVertical(-1);
       } else if (e.key === "Enter" && selectedItem && !mediaHidden && !selecting) {
         e.preventDefault();
         onPreviewOutput(selectedItem, items, lookup?.job ?? null);
@@ -448,6 +651,8 @@ export default function OutputsLibraryView({
     onPreviewOutput,
     lookup,
     handleToggleFavorite,
+    selectAndScroll,
+    stepVertical,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -467,6 +672,8 @@ export default function OutputsLibraryView({
         favoriteOnly: filters.favoriteOnly,
         workflowId: filters.workflowId || undefined,
         subfolder: filters.subfolder || undefined,
+        tag: filters.tag || undefined,
+        collectionId: filters.collectionId || undefined,
         dateFrom: dateFromForPreset(filters.datePreset),
         sort: filters.sort,
         limit: pageSize,
@@ -554,6 +761,7 @@ export default function OutputsLibraryView({
   function exitSelect() {
     setSelecting(false);
     setSelectedMulti(new Set());
+    setBatchTagInput("");
     lastAnchorKeyRef.current = null;
   }
 
@@ -581,6 +789,64 @@ export default function OutputsLibraryView({
       if (filters.favoriteOnly && !favorite) {
         setTotal((n) => Math.max(0, n - targets.length));
       }
+    } finally {
+      setBatchBusy(null);
+    }
+  }
+
+  async function batchApplyTag() {
+    const cleaned = batchTagInput.trim().replace(/^#+/, "").toLowerCase();
+    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
+    if (!cleaned || !targets.length) return;
+    setBatchBusy("tag");
+    try {
+      await onBatchAddTag(targets, cleaned);
+      const targetKeys = new Set(targets.map(keyOf));
+      setItems((prev) =>
+        prev.map((item) => {
+          if (!targetKeys.has(keyOf(item))) return item;
+          const prevTags = item.tags ?? [];
+          if (prevTags.includes(cleaned)) return item;
+          return { ...item, tags: [...prevTags, cleaned].sort() };
+        })
+      );
+      setBatchTagInput("");
+    } finally {
+      setBatchBusy(null);
+    }
+  }
+
+  async function batchAddCollection(collectionId: string) {
+    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
+    if (!collectionId || !targets.length) return;
+    setBatchBusy("col");
+    try {
+      await onBatchAddToCollection(targets, collectionId);
+      const targetKeys = new Set(targets.map(keyOf));
+      setItems((prev) =>
+        prev.map((item) => {
+          if (!targetKeys.has(keyOf(item))) return item;
+          const cols = item.collection_ids ?? [];
+          if (cols.includes(collectionId)) return item;
+          return { ...item, collection_ids: [...cols, collectionId] };
+        })
+      );
+    } finally {
+      setBatchBusy(null);
+    }
+  }
+
+  async function batchRemoveFromActiveCollection() {
+    if (!filters.collectionId) return;
+    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
+    if (!targets.length) return;
+    setBatchBusy("col");
+    try {
+      await onBatchRemoveFromCollection(targets, filters.collectionId);
+      const targetKeys = new Set(targets.map(keyOf));
+      setItems((prev) => prev.filter((item) => !targetKeys.has(keyOf(item))));
+      setTotal((n) => Math.max(0, n - targets.length));
+      exitSelect();
     } finally {
       setBatchBusy(null);
     }
@@ -650,12 +916,52 @@ export default function OutputsLibraryView({
     }
   }, [client, selectedItem]);
 
+  const handleCardSaveAnnotations = useCallback(
+    async (o: LibraryItem, patch: { notes?: string; tags?: string[] }) => {
+      const updated = await onSaveAnnotations(o, patch);
+      if (!updated) return;
+      const k = keyOf(o);
+      setItems((prev) => {
+        if (filters.tag && !(updated.tags ?? []).includes(filters.tag)) {
+          return prev.filter((it) => keyOf(it) !== k);
+        }
+        return prev.map((it) => (keyOf(it) === k ? updated : it));
+      });
+    },
+    [filters.tag, onSaveAnnotations]
+  );
+
+  const handleCardToggleCollection = useCallback(
+    async (o: LibraryItem, collectionId: string, add: boolean) => {
+      await onToggleCollectionItem(o, collectionId, add);
+      const k = keyOf(o);
+      setItems((prev) => {
+        if (!add && filters.collectionId === collectionId) {
+          return prev.filter((it) => keyOf(it) !== k);
+        }
+        return prev.map((it) => {
+          if (keyOf(it) !== k) return it;
+          const prevCols = it.collection_ids ?? [];
+          const nextCols = add
+            ? prevCols.includes(collectionId)
+              ? prevCols
+              : [...prevCols, collectionId]
+            : prevCols.filter((c) => c !== collectionId);
+          return { ...it, collection_ids: nextCols };
+        });
+      });
+    },
+    [filters.collectionId, onToggleCollectionItem]
+  );
+
   const hasActiveFilters =
     filters.q.trim() !== "" ||
     filters.kind !== "all" ||
     filters.favoriteOnly ||
     filters.workflowId !== "" ||
     filters.subfolder !== "" ||
+    filters.tag !== "" ||
+    filters.collectionId !== "" ||
     filters.datePreset !== "all";
 
   const selectedWorkflowLabel = useMemo(() => {
@@ -665,16 +971,265 @@ export default function OutputsLibraryView({
     return wf?.workflow_name || filters.workflowId;
   }, [filters.workflowId, facets, t.libraryUnlinkedOutputs]);
 
+  const selectedCollectionLabel = useMemo(() => {
+    if (!filters.collectionId) return "";
+    const col = facets?.collections.find((c) => c.collection_id === filters.collectionId);
+    return col?.name || filters.collectionId;
+  }, [filters.collectionId, facets]);
+
+  const allTagsList = useMemo(() => (facets?.tags ?? []).map((x) => x.tag), [facets?.tags]);
+  const collectionsList = facets?.collections ?? [];
+
   const canRefSelected =
     !!selectedItem &&
     canReference &&
     (referenceKinds ? !!referenceKinds[kindOf(selectedItem)] : !isVideoFile(selectedItem.filename));
 
+  const gridClass = useMemo(() => {
+    if (layout === "masonry") {
+      if (density === "sm") {
+        return inspectorOpen
+          ? "columns-2 sm:columns-3 lg:columns-3 2xl:columns-4 gap-3"
+          : "columns-2 sm:columns-3 lg:columns-4 2xl:columns-5 gap-3";
+      }
+      if (density === "lg") {
+        return inspectorOpen
+          ? "columns-1 sm:columns-2 lg:columns-2 2xl:columns-2 gap-3"
+          : "columns-1 sm:columns-2 lg:columns-2 2xl:columns-3 gap-3";
+      }
+      return inspectorOpen
+        ? "columns-2 sm:columns-2 lg:columns-3 2xl:columns-4 gap-3"
+        : "columns-2 sm:columns-3 lg:columns-3 2xl:columns-4 gap-3";
+    }
+    if (density === "sm") {
+      return inspectorOpen
+        ? "grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3"
+        : "grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6 gap-3";
+    }
+    if (density === "lg") {
+      return inspectorOpen
+        ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 2xl:grid-cols-3 gap-3"
+        : "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 2xl:grid-cols-3 gap-3";
+    }
+    return inspectorOpen
+      ? "grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3"
+      : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3";
+  }, [layout, density, inspectorOpen]);
+
+  const sections = useMemo(() => {
+    if (!groupByDate) return [{ key: "all", label: "", items }];
+    return bucketItemsByDate(items, t);
+  }, [groupByDate, items, t]);
+
+  const renderCard = (o: LibraryItem) => {
+    const k = keyOf(o);
+    const isMulti = selectedMulti.has(k);
+    const isActive = !selecting && selectedKey === k;
+    const isVid = isVideoFile(o.filename);
+    const isAud = isAudioFile(o.filename);
+    const naturalMasonry = layout === "masonry" && !mediaHidden && !isVid && !isAud;
+    const canRef =
+      canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVid);
+    const tags = o.tags ?? [];
+
+    return (
+      <div
+        key={k}
+        data-library-card={k}
+        onMouseEnter={() => {
+          if (!hoverPreview || !isVid || mediaHidden || selecting) return;
+          if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = window.setTimeout(() => {
+            setHoveredVideoKey(k);
+          }, 180);
+        }}
+        onMouseLeave={() => {
+          if (hoverTimerRef.current !== null) {
+            window.clearTimeout(hoverTimerRef.current);
+            hoverTimerRef.current = null;
+          }
+          if (hoveredVideoKey === k) setHoveredVideoKey(null);
+        }}
+        className={clsx(
+          "group relative overflow-hidden rounded-xl border bg-bg transition-all duration-150",
+          naturalMasonry ? "break-inside-avoid mb-3" : "aspect-video",
+          layout === "masonry" && !naturalMasonry && "break-inside-avoid mb-3",
+          isMulti || isActive
+            ? "border-accent ring-1 ring-accent shadow-[0_0_16px_rgb(124_92_255/0.25)]"
+            : "border-border hover:border-border-strong hover:shadow-[var(--shadow-panel)]"
+        )}
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            if (selecting) {
+              handleMultiClick(o, e);
+            } else {
+              setSelectedKey(k);
+            }
+          }}
+          onDoubleClick={() => {
+            if (!selecting && !mediaHidden) {
+              onPreviewOutput(o, items, isActive ? (lookup?.job ?? null) : null);
+            }
+          }}
+          className={clsx(
+            "block w-full",
+            naturalMasonry ? "" : "h-full",
+            mediaHidden && !selecting ? "cursor-default" : "cursor-pointer"
+          )}
+        >
+          {mediaHidden ? (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-muted">
+              <EyeOff size={18} className="text-faint" />
+              <span className="w-full truncate text-center font-mono text-[10px] text-faint">
+                {o.filename}
+              </span>
+            </div>
+          ) : (
+            <OutputThumb
+              output={o}
+              showPlayOverlay={!selecting && hoveredVideoKey !== k}
+              imgClassName={
+                naturalMasonry
+                  ? "block h-auto w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                  : "h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              }
+            />
+          )}
+        </button>
+
+        {/* Video hover preview */}
+        {hoverPreview && isVid && hoveredVideoKey === k && !mediaHidden && !selecting && (
+          <video
+            src={o.url}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+          />
+        )}
+
+        {/* Top-left selection badge or subtle tag pills */}
+        {selecting ? (
+          <span
+            className={clsx(
+              "pointer-events-none absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
+              isMulti
+                ? "border-accent bg-accent text-white shadow-[0_0_8px_rgb(124_92_255/0.5)]"
+                : "border-white/60 bg-black/55"
+            )}
+          >
+            {isMulti && <Check size={11} />}
+          </span>
+        ) : (
+          tags.length > 0 &&
+          !mediaHidden && (
+            <div className="pointer-events-none absolute left-2 top-2 flex max-w-[75%] flex-wrap gap-1">
+              {tags.slice(0, 2).map((tg) => (
+                <span
+                  key={tg}
+                  className="truncate rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-medium text-accent-hover backdrop-blur-sm"
+                >
+                  #{tg}
+                </span>
+              ))}
+              {tags.length > 2 && (
+                <span className="rounded bg-black/65 px-1 py-0.5 text-[9px] text-white/80 backdrop-blur-sm">
+                  +{tags.length - 2}
+                </span>
+              )}
+            </div>
+          )
+        )}
+
+        {/* Top-right favorite star */}
+        <button
+          type="button"
+          onClick={(e) => void handleToggleFavorite(o, e)}
+          disabled={busyFavKey === k}
+          title={o.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
+          aria-label={o.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
+          aria-pressed={o.is_favorite}
+          className={clsx(
+            "absolute right-2 top-2 z-10 rounded-full p-1.5 backdrop-blur-sm transition-all",
+            o.is_favorite
+              ? "bg-black/65 text-amber-400 opacity-100 hover:bg-black/80"
+              : "bg-black/55 text-white/75 opacity-0 hover:text-amber-300 group-hover:opacity-100 focus-visible:opacity-100"
+          )}
+        >
+          <Star size={12} className={o.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
+        </button>
+
+        {/* Bottom hover action bar */}
+        {!selecting && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 font-mono text-[9px] text-white/80">
+                {fmtSize(o.size)}
+              </span>
+              {o.workflow_name && (
+                <span className="truncate rounded bg-black/55 px-1.5 py-0.5 text-[9px] text-white/85">
+                  {o.workflow_name}
+                </span>
+              )}
+            </div>
+            <span className="flex shrink-0 gap-1">
+              {canRef && (
+                <button
+                  type="button"
+                  onClick={(e) => void useAsInput(o, e)}
+                  className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-accent"
+                  title={t.useAsInput}
+                >
+                  <ImageDown size={12} />
+                </button>
+              )}
+              {!mediaHidden && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPreviewOutput(o, items, isActive ? (lookup?.job ?? null) : null);
+                  }}
+                  className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-white"
+                  title={t.libraryOpenFullscreen}
+                >
+                  <Maximize2 size={12} />
+                </button>
+              )}
+              <a
+                href={o.url}
+                download={o.filename}
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-white"
+                title={t.download}
+              >
+                <Download size={12} />
+              </a>
+              <button
+                type="button"
+                onClick={(e) => void removeOne(o, e)}
+                disabled={busyDeleteKey === k}
+                className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-danger disabled:opacity-40"
+                title={t.delete}
+              >
+                <Trash2 size={12} />
+              </button>
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       {/* Header */}
-      <header className="flex flex-wrap items-center gap-3 border-b border-border bg-panel/70 px-5 py-3 backdrop-blur-md">
-        <div className="relative min-w-[220px] flex-1 max-w-xl">
+      <header className="flex flex-wrap items-center gap-2.5 border-b border-border bg-panel/70 px-5 py-3 backdrop-blur-md">
+        <div className="relative min-w-[200px] flex-1 max-w-md">
           <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
           <input
             ref={searchInputRef}
@@ -711,6 +1266,83 @@ export default function OutputsLibraryView({
           <option value="name_asc">{t.librarySortName}</option>
           <option value="favorited_desc">{t.librarySortFavorites}</option>
         </select>
+
+        {/* Layout + Density + Date Group + Hover Preview */}
+        <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-elev/70 p-1">
+          <button
+            type="button"
+            onClick={() => setLayout("grid")}
+            title={t.libraryLayoutGrid}
+            aria-pressed={layout === "grid"}
+            className={clsx(
+              "rounded-md p-1.5 transition-colors",
+              layout === "grid" ? "bg-accent/18 text-accent-hover" : "text-muted hover:text-text"
+            )}
+          >
+            <LayoutGrid size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLayout("masonry")}
+            title={t.libraryLayoutMasonry}
+            aria-pressed={layout === "masonry"}
+            className={clsx(
+              "rounded-md p-1.5 transition-colors",
+              layout === "masonry" ? "bg-accent/18 text-accent-hover" : "text-muted hover:text-text"
+            )}
+          >
+            <Columns3 size={14} />
+          </button>
+
+          <span className="mx-0.5 h-4 w-px bg-border" />
+
+          {([
+            ["sm", "S", t.libraryDensitySmall],
+            ["md", "M", t.libraryDensityMedium],
+            ["lg", "L", t.libraryDensityLarge],
+          ] as const).map(([val, label, title]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setDensity(val)}
+              title={title}
+              aria-pressed={density === val}
+              className={clsx(
+                "rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors",
+                density === val ? "bg-accent/18 text-accent-hover" : "text-muted hover:text-text"
+              )}
+            >
+              {label}
+            </button>
+          ))}
+
+          <span className="mx-0.5 h-4 w-px bg-border" />
+
+          <button
+            type="button"
+            onClick={toggleGroupByDate}
+            title={t.libraryGroupByDate}
+            aria-pressed={groupByDate}
+            className={clsx(
+              "rounded-md p-1.5 transition-colors",
+              groupByDate ? "bg-accent/18 text-accent-hover" : "text-muted hover:text-text"
+            )}
+          >
+            <CalendarDays size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={toggleHoverPreview}
+            title={t.libraryHoverPreview}
+            aria-pressed={hoverPreview}
+            className={clsx(
+              "rounded-md p-1.5 transition-colors",
+              hoverPreview ? "bg-accent/18 text-accent-hover" : "text-muted hover:text-text"
+            )}
+          >
+            <PlayCircle size={14} />
+          </button>
+        </div>
 
         <span
           className="rounded-md border border-border bg-bg-elev px-2 py-1 font-mono text-[11px] tabular-nums text-muted"
@@ -799,7 +1431,6 @@ export default function OutputsLibraryView({
         </div>
       </header>
 
-      {/* Active jobs & batches bar remains visible in Outputs mode */}
       {activeJobsBar}
 
       {/* Active Filter Chips */}
@@ -826,6 +1457,28 @@ export default function OutputsLibraryView({
             >
               <Star size={10} className="fill-current" />
               <span>{t.libraryFavorites}</span>
+              <X size={11} />
+            </button>
+          )}
+          {filters.collectionId && (
+            <button
+              type="button"
+              onClick={() => onUpdateFilters({ collectionId: "" })}
+              className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-accent-hover hover:bg-accent/20"
+            >
+              <FolderHeart size={10} />
+              <span>{selectedCollectionLabel}</span>
+              <X size={11} />
+            </button>
+          )}
+          {filters.tag && (
+            <button
+              type="button"
+              onClick={() => onUpdateFilters({ tag: "" })}
+              className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-accent-hover hover:bg-accent/20"
+            >
+              <Tag size={10} />
+              <span>#{filters.tag}</span>
               <X size={11} />
             </button>
           )}
@@ -890,7 +1543,6 @@ export default function OutputsLibraryView({
 
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left: Grid + Pagination + Bulk Bar */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-5">
             {mediaHidden && items.length > 0 && (
@@ -940,161 +1592,20 @@ export default function OutputsLibraryView({
               </div>
             )}
 
-            <div
-              className={clsx(
-                "grid gap-3",
-                inspectorOpen
-                  ? "grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4"
-                  : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5",
-                loading && "opacity-60 transition-opacity"
-              )}
-            >
-              {items.map((o) => {
-                const k = keyOf(o);
-                const isMulti = selectedMulti.has(k);
-                const isActive = !selecting && selectedKey === k;
-                const canRef =
-                  canReference &&
-                  (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVideoFile(o.filename));
-
-                return (
-                  <div
-                    key={k}
-                    className={clsx(
-                      "group relative aspect-video overflow-hidden rounded-xl border bg-bg transition-all duration-150",
-                      isMulti || isActive
-                        ? "border-accent ring-1 ring-accent shadow-[0_0_16px_rgb(124_92_255/0.25)]"
-                        : "border-border hover:border-border-strong hover:shadow-[var(--shadow-panel)]"
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        if (selecting) {
-                          handleMultiClick(o, e);
-                        } else {
-                          setSelectedKey(k);
-                        }
-                      }}
-                      onDoubleClick={() => {
-                        if (!selecting && !mediaHidden) {
-                          onPreviewOutput(o, items, isActive ? (lookup?.job ?? null) : null);
-                        }
-                      }}
-                      className={clsx(
-                        "block h-full w-full",
-                        mediaHidden && !selecting ? "cursor-default" : "cursor-pointer"
-                      )}
-                    >
-                      {mediaHidden ? (
-                        <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-muted">
-                          <EyeOff size={18} className="text-faint" />
-                          <span className="w-full truncate text-center font-mono text-[10px] text-faint">
-                            {o.filename}
-                          </span>
-                        </div>
-                      ) : (
-                        <OutputThumb
-                          output={o}
-                          showPlayOverlay={!selecting}
-                          imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                        />
-                      )}
-                    </button>
-
-                    {/* Top-left selection badge in multi-select mode */}
-                    {selecting && (
-                      <span
-                        className={clsx(
-                          "pointer-events-none absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
-                          isMulti
-                            ? "border-accent bg-accent text-white shadow-[0_0_8px_rgb(124_92_255/0.5)]"
-                            : "border-white/60 bg-black/55"
-                        )}
-                      >
-                        {isMulti && <Check size={11} />}
+            <div className={clsx("space-y-6", loading && "opacity-60 transition-opacity")}>
+              {sections.map((sec) => (
+                <section key={sec.key}>
+                  {groupByDate && sec.label && (
+                    <div className="mb-2.5 flex items-center gap-2 border-b border-border/50 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                      <span>{sec.label}</span>
+                      <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] text-faint">
+                        {sec.items.length}
                       </span>
-                    )}
-
-                    {/* Top-right favorite star button */}
-                    <button
-                      type="button"
-                      onClick={(e) => void handleToggleFavorite(o, e)}
-                      disabled={busyFavKey === k}
-                      title={o.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
-                      aria-label={o.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
-                      aria-pressed={o.is_favorite}
-                      className={clsx(
-                        "absolute right-2 top-2 z-10 rounded-full p-1.5 backdrop-blur-sm transition-all",
-                        o.is_favorite
-                          ? "bg-black/65 text-amber-400 opacity-100 hover:bg-black/80"
-                          : "bg-black/55 text-white/75 opacity-0 hover:text-amber-300 group-hover:opacity-100 focus-visible:opacity-100"
-                      )}
-                    >
-                      <Star size={12} className={o.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
-                    </button>
-
-                    {/* Bottom hover action bar */}
-                    {!selecting && (
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="shrink-0 font-mono text-[9px] text-white/80">
-                            {fmtSize(o.size)}
-                          </span>
-                          {o.workflow_name && (
-                            <span className="truncate rounded bg-black/55 px-1.5 py-0.5 text-[9px] text-white/85">
-                              {o.workflow_name}
-                            </span>
-                          )}
-                        </div>
-                        <span className="flex shrink-0 gap-1">
-                          {canRef && (
-                            <button
-                              type="button"
-                              onClick={(e) => void useAsInput(o, e)}
-                              className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-accent"
-                              title={t.useAsInput}
-                            >
-                              <ImageDown size={12} />
-                            </button>
-                          )}
-                          {!mediaHidden && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onPreviewOutput(o, items, isActive ? (lookup?.job ?? null) : null);
-                              }}
-                              className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-white"
-                              title={t.libraryOpenFullscreen}
-                            >
-                              <Maximize2 size={12} />
-                            </button>
-                          )}
-                          <a
-                            href={o.url}
-                            download={o.filename}
-                            onClick={(e) => e.stopPropagation()}
-                            className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-white"
-                            title={t.download}
-                          >
-                            <Download size={12} />
-                          </a>
-                          <button
-                            type="button"
-                            onClick={(e) => void removeOne(o, e)}
-                            disabled={busyDeleteKey === k}
-                            className="pointer-events-auto rounded-md bg-black/65 p-1 text-white/85 backdrop-blur-sm transition-colors hover:text-danger disabled:opacity-40"
-                            title={t.delete}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  )}
+                  <div className={gridClass}>{sec.items.map(renderCard)}</div>
+                </section>
+              ))}
             </div>
 
             {paginationMode === "continuous" && hasMore && (
@@ -1112,7 +1623,6 @@ export default function OutputsLibraryView({
             )}
           </div>
 
-          {/* Paged navigation bar */}
           {paginationMode === "paged" && total > pageSize && (
             <div className="flex items-center justify-between gap-2 border-t border-border bg-panel/60 px-5 py-2 text-[11px] text-muted">
               <button
@@ -1154,7 +1664,63 @@ export default function OutputsLibraryView({
                   {selectedMulti.size}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void batchApplyTag();
+                  }}
+                  className="flex items-center overflow-hidden rounded-lg border border-border bg-bg-elev"
+                >
+                  <input
+                    type="text"
+                    value={batchTagInput}
+                    onChange={(e) => setBatchTagInput(e.target.value)}
+                    placeholder={t.libraryAddTagPlaceholder}
+                    disabled={selectedMulti.size === 0 || batchBusy !== null}
+                    className="w-28 bg-transparent px-2 py-1 text-[11px] text-text outline-none placeholder:text-faint disabled:opacity-40"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!batchTagInput.trim() || selectedMulti.size === 0 || batchBusy !== null}
+                    className="flex items-center gap-1 border-l border-border px-2 py-1 text-[11px] font-medium text-accent hover:bg-panel-hover disabled:opacity-40"
+                  >
+                    <Tag size={10} />
+                    {batchBusy === "tag" ? "…" : t.libraryBatchAddTag}
+                  </button>
+                </form>
+
+                {collectionsList.length > 0 && (
+                  <select
+                    value=""
+                    disabled={selectedMulti.size === 0 || batchBusy !== null}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val) void batchAddCollection(val);
+                    }}
+                    className="rounded-lg border border-border bg-bg-elev px-2 py-1 text-[11px] text-muted outline-none hover:border-border-strong disabled:opacity-40"
+                  >
+                    <option value="">+ {t.libraryAddToCollection}</option>
+                    {collectionsList.map((c) => (
+                      <option key={c.collection_id} value={c.collection_id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {filters.collectionId && (
+                  <button
+                    type="button"
+                    onClick={() => void batchRemoveFromActiveCollection()}
+                    disabled={selectedMulti.size === 0 || batchBusy !== null}
+                    className="flex items-center gap-1 rounded-lg border border-border bg-bg-elev px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger disabled:opacity-40"
+                  >
+                    <FolderMinus size={11} />
+                    {t.libraryRemoveFromCollection}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => void batchFavoriteSelected(true)}
@@ -1203,7 +1769,7 @@ export default function OutputsLibraryView({
           )}
         </div>
 
-        {/* Right: Docked Metadata Inspector */}
+        {/* Right: Docked Metadata Inspector + Annotations */}
         {inspectorOpen && (
           <div className="hidden w-[390px] shrink-0 flex-col border-l border-border bg-bg/90 lg:flex xl:w-[420px]">
             {selectedItem ? (
@@ -1265,6 +1831,18 @@ export default function OutputsLibraryView({
                     <Trash2 size={13} />
                   </button>
                 </div>
+
+                <div className="max-h-[42%] shrink-0 overflow-y-auto">
+                  <MediaAnnotationsCard
+                    item={selectedItem}
+                    allTags={allTagsList}
+                    collections={collectionsList}
+                    onSaveAnnotations={handleCardSaveAnnotations}
+                    onToggleCollection={handleCardToggleCollection}
+                    onCreateAndAddCollection={onCreateAndAddCollection}
+                  />
+                </div>
+
                 <div className="min-h-0 flex-1 overflow-hidden [&>aside]:h-full [&>aside]:max-h-none [&>aside]:w-full [&>aside]:border-l-0 [&>aside]:border-t-0">
                   <JobInspectorPanel
                     client={client}

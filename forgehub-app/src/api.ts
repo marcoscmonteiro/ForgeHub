@@ -116,6 +116,9 @@ export interface OutputFile {
   workflow_name?: string | null;
   prompt_snippet?: string | null;
   meta_source?: string | null;
+  tags?: string[];
+  notes?: string;
+  collection_ids?: string[];
 }
 
 export type LibrarySort = "mtime_desc" | "mtime_asc" | "size_desc" | "name_asc" | "favorited_desc";
@@ -127,6 +130,9 @@ export interface LibraryItem extends OutputFile {
   workflow_name: string;
   prompt_snippet: string;
   meta_source: string;
+  tags: string[];
+  notes: string;
+  collection_ids: string[];
 }
 
 export interface LibraryListResponse {
@@ -148,6 +154,18 @@ export interface LibrarySubfolderFacet {
   count: number;
 }
 
+export interface LibraryTagFacet {
+  tag: string;
+  count: number;
+}
+
+export interface LibraryCollectionFacet {
+  collection_id: string;
+  name: string;
+  description: string;
+  count: number;
+}
+
 export interface LibraryFacetsResponse {
   total: number;
   total_bytes: number;
@@ -155,6 +173,8 @@ export interface LibraryFacetsResponse {
   by_kind: Record<string, number>;
   workflows: LibraryWorkflowFacet[];
   subfolders: LibrarySubfolderFacet[];
+  tags: LibraryTagFacet[];
+  collections: LibraryCollectionFacet[];
   unlinked_count: number;
 }
 
@@ -598,6 +618,8 @@ export class ForgeHubClient {
     favoriteOnly?: boolean;
     workflowId?: string;
     subfolder?: string;
+    tag?: string;
+    collectionId?: string;
     dateFrom?: number;
     dateTo?: number;
     sort?: LibrarySort;
@@ -610,6 +632,8 @@ export class ForgeHubClient {
     if (opts.favoriteOnly) sp.set("favorite_only", "true");
     if (opts.workflowId) sp.set("workflow_id", opts.workflowId);
     if (opts.subfolder) sp.set("subfolder", opts.subfolder);
+    if (opts.tag) sp.set("tag", opts.tag);
+    if (opts.collectionId) sp.set("collection_id", opts.collectionId);
     if (opts.dateFrom !== undefined) sp.set("date_from", String(opts.dateFrom));
     if (opts.dateTo !== undefined) sp.set("date_to", String(opts.dateTo));
     if (opts.sort) sp.set("sort", opts.sort);
@@ -660,6 +684,97 @@ export class ForgeHubClient {
         favorite,
       }),
     });
+  }
+
+  async updateOutputAnnotations(
+    o: Pick<OutputFile, "filename" | "subfolder">,
+    body: { notes?: string; tags?: string[] }
+  ): Promise<LibraryItem> {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    const item = await this.request<LibraryItem>(
+      `/outputs/${encodeURIComponent(o.filename)}/annotations${qs}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }
+    );
+    return this.absOutputItem(item);
+  }
+
+  async batchUpdateTags(
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>,
+    opts: { addTags?: string[]; removeTags?: string[] }
+  ): Promise<{ updated: number }> {
+    return this.request<{ updated: number }>("/library/batch-tags", {
+      method: "POST",
+      body: JSON.stringify({
+        items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        add_tags: opts.addTags ?? [],
+        remove_tags: opts.removeTags ?? [],
+      }),
+    });
+  }
+
+  async listCollections(): Promise<LibraryCollectionFacet[]> {
+    const data = await this.request<{ collections: LibraryCollectionFacet[] }>("/library/collections");
+    return data.collections ?? [];
+  }
+
+  async createCollection(name: string, description = ""): Promise<LibraryCollectionFacet> {
+    return this.request<LibraryCollectionFacet>("/library/collections", {
+      method: "POST",
+      body: JSON.stringify({ name, description }),
+    });
+  }
+
+  async updateCollection(
+    collectionId: string,
+    name: string,
+    description?: string
+  ): Promise<LibraryCollectionFacet> {
+    return this.request<LibraryCollectionFacet>(
+      `/library/collections/${encodeURIComponent(collectionId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name, description }),
+      }
+    );
+  }
+
+  async deleteCollection(collectionId: string): Promise<void> {
+    await this.request(`/library/collections/${encodeURIComponent(collectionId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async addItemsToCollection(
+    collectionId: string,
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>
+  ): Promise<{ updated: number }> {
+    return this.request<{ updated: number }>(
+      `/library/collections/${encodeURIComponent(collectionId)}/items`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        }),
+      }
+    );
+  }
+
+  async removeItemsFromCollection(
+    collectionId: string,
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>
+  ): Promise<{ removed: number }> {
+    return this.request<{ removed: number }>(
+      `/library/collections/${encodeURIComponent(collectionId)}/items/remove`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        }),
+      }
+    );
   }
 
   async listWorkflows(): Promise<Workflow[]> {

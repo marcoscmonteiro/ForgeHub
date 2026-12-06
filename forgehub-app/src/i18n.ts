@@ -344,6 +344,41 @@ export interface Translations {
   libraryBatchUnfavorite: string;
   libraryDeleteFavoritesConfirm: string;
   libraryOpenFullscreen: string;
+
+  // Library & Lightbox Phase 2
+  libraryCollections: string;
+  libraryNewCollection: string;
+  libraryCollectionNamePlaceholder: string;
+  libraryRenameCollection: string;
+  libraryDeleteCollectionConfirm: string;
+  libraryNoCollections: string;
+  libraryAddToCollection: string;
+  libraryRemoveFromCollection: string;
+  libraryTags: string;
+  libraryAddTag: string;
+  libraryAddTagPlaceholder: string;
+  libraryBatchAddTag: string;
+  libraryNotes: string;
+  libraryNotesPlaceholder: string;
+  libraryNotesSaved: string;
+  libraryLayoutGrid: string;
+  libraryLayoutMasonry: string;
+  libraryDensitySmall: string;
+  libraryDensityMedium: string;
+  libraryDensityLarge: string;
+  libraryGroupByDate: string;
+  libraryHoverPreview: string;
+  libraryDateGroupToday: string;
+  libraryDateGroupYesterday: string;
+  libraryDateGroupThisWeek: string;
+  libraryDateGroupThisMonth: string;
+  lightboxZoomIn: string;
+  lightboxZoomOut: string;
+  lightboxZoomReset: string;
+  lightboxPrevFrame: string;
+  lightboxNextFrame: string;
+  lightboxLoop: string;
+  lightboxSpeed: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -656,6 +691,40 @@ export const translations: Record<Language, Translations> = {
     libraryBatchUnfavorite: "Unfavorite",
     libraryDeleteFavoritesConfirm: "Warning: {0} selected item(s) are marked as Favorites. Delete permanently?",
     libraryOpenFullscreen: "Open fullscreen",
+
+    libraryCollections: "Collections",
+    libraryNewCollection: "New collection",
+    libraryCollectionNamePlaceholder: "Collection name…",
+    libraryRenameCollection: "Rename collection",
+    libraryDeleteCollectionConfirm: "Delete collection '{0}'? Media files on disk will not be deleted.",
+    libraryNoCollections: "No collections yet",
+    libraryAddToCollection: "Add to collection",
+    libraryRemoveFromCollection: "Remove from collection",
+    libraryTags: "Tags",
+    libraryAddTag: "Add tag",
+    libraryAddTagPlaceholder: "+ Add tag…",
+    libraryBatchAddTag: "Tag",
+    libraryNotes: "Notes",
+    libraryNotesPlaceholder: "Add personal notes (searchable)…",
+    libraryNotesSaved: "Saved",
+    libraryLayoutGrid: "Uniform grid",
+    libraryLayoutMasonry: "Masonry layout",
+    libraryDensitySmall: "Compact",
+    libraryDensityMedium: "Medium",
+    libraryDensityLarge: "Large",
+    libraryGroupByDate: "Group by date",
+    libraryHoverPreview: "Hover video preview",
+    libraryDateGroupToday: "Today",
+    libraryDateGroupYesterday: "Yesterday",
+    libraryDateGroupThisWeek: "This week",
+    libraryDateGroupThisMonth: "Earlier this month",
+    lightboxZoomIn: "Zoom in (+)",
+    lightboxZoomOut: "Zoom out (-)",
+    lightboxZoomReset: "Reset zoom (0)",
+    lightboxPrevFrame: "Previous frame (,)",
+    lightboxNextFrame: "Next frame (.)",
+    lightboxLoop: "Loop (L)",
+    lightboxSpeed: "Playback speed",
   },
 
   it: {
@@ -967,6 +1036,40 @@ export const translations: Record<Language, Translations> = {
     libraryBatchUnfavorite: "Togli preferito",
     libraryDeleteFavoritesConfirm: "Attenzione: {0} elementi selezionati sono tra i Preferiti. Eliminare definitivamente?",
     libraryOpenFullscreen: "Apri a schermo intero",
+
+    libraryCollections: "Collezioni",
+    libraryNewCollection: "Nuova collezione",
+    libraryCollectionNamePlaceholder: "Nome collezione…",
+    libraryRenameCollection: "Rinomina collezione",
+    libraryDeleteCollectionConfirm: "Eliminare la collezione '{0}'? I file su disco non verranno eliminati.",
+    libraryNoCollections: "Nessuna collezione",
+    libraryAddToCollection: "Aggiungi a collezione",
+    libraryRemoveFromCollection: "Rimuovi dalla collezione",
+    libraryTags: "Tag",
+    libraryAddTag: "Aggiungi tag",
+    libraryAddTagPlaceholder: "+ Aggiungi tag…",
+    libraryBatchAddTag: "Tag",
+    libraryNotes: "Note",
+    libraryNotesPlaceholder: "Aggiungi note personali (ricercabili)…",
+    libraryNotesSaved: "Salvato",
+    libraryLayoutGrid: "Griglia uniforme",
+    libraryLayoutMasonry: "Layout Masonry",
+    libraryDensitySmall: "Compatto",
+    libraryDensityMedium: "Medio",
+    libraryDensityLarge: "Grande",
+    libraryGroupByDate: "Raggruppa per data",
+    libraryHoverPreview: "Anteprima video al passaggio",
+    libraryDateGroupToday: "Oggi",
+    libraryDateGroupYesterday: "Ieri",
+    libraryDateGroupThisWeek: "Questa settimana",
+    libraryDateGroupThisMonth: "Questo mese",
+    lightboxZoomIn: "Ingrandisci (+)",
+    lightboxZoomOut: "Riduci (-)",
+    lightboxZoomReset: "Ripristina zoom (0)",
+    lightboxPrevFrame: "Fotogramma precedente (,)",
+    lightboxNextFrame: "Fotogramma successivo (.)",
+    lightboxLoop: "Ripeti (L)",
+    lightboxSpeed: "Velocità",
   },
 
   es: {
@@ -1278,6 +1381,40 @@ export const translations: Record<Language, Translations> = {
     libraryBatchUnfavorite: "Quitar favorito",
     libraryDeleteFavoritesConfirm: "Atención: {0} elemento(s) seleccionado(s) están marcados como Favoritos. ¿Eliminar definitivamente?",
     libraryOpenFullscreen: "Abrir en pantalla completa",
+
+    libraryCollections: "Colecciones",
+    libraryNewCollection: "Nueva colección",
+    libraryCollectionNamePlaceholder: "Nombre de la colección…",
+    libraryRenameCollection: "Renombrar colección",
+    libraryDeleteCollectionConfirm: "¿Eliminar la colección '{0}'? Los archivos en disco no se borrarán.",
+    libraryNoCollections: "Sin colecciones aún",
+    libraryAddToCollection: "Añadir a colección",
+    libraryRemoveFromCollection: "Quitar de la colección",
+    libraryTags: "Etiquetas",
+    libraryAddTag: "Añadir etiqueta",
+    libraryAddTagPlaceholder: "+ Añadir etiqueta…",
+    libraryBatchAddTag: "Etiquetar",
+    libraryNotes: "Notas",
+    libraryNotesPlaceholder: "Añadir notas personales (buscables)…",
+    libraryNotesSaved: "Guardado",
+    libraryLayoutGrid: "Cuadrícula uniforme",
+    libraryLayoutMasonry: "Diseño Masonry",
+    libraryDensitySmall: "Compacto",
+    libraryDensityMedium: "Medio",
+    libraryDensityLarge: "Grande",
+    libraryGroupByDate: "Agrupar por fecha",
+    libraryHoverPreview: "Vista previa de vídeo al pasar el ratón",
+    libraryDateGroupToday: "Hoy",
+    libraryDateGroupYesterday: "Ayer",
+    libraryDateGroupThisWeek: "Esta semana",
+    libraryDateGroupThisMonth: "Este mes",
+    lightboxZoomIn: "Acercar (+)",
+    lightboxZoomOut: "Alejar (-)",
+    lightboxZoomReset: "Restablecer zoom (0)",
+    lightboxPrevFrame: "Fotograma anterior (,)",
+    lightboxNextFrame: "Fotograma siguiente (.)",
+    lightboxLoop: "Bucle (L)",
+    lightboxSpeed: "Velocidad",
   },
 };
 

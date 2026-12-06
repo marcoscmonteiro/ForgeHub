@@ -1129,6 +1129,124 @@ export default function App() {
     [client, refreshLibraryFacets]
   );
 
+  const saveOutputAnnotations = useCallback(
+    async (o: LibraryItem, patch: { notes?: string; tags?: string[] }): Promise<LibraryItem | null> => {
+      try {
+        const updated = await client.updateOutputAnnotations(o, patch);
+        void refreshLibraryFacets();
+        return updated;
+      } catch (e) {
+        setError(String(e));
+        return null;
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const batchAddTag = useCallback(
+    async (targetItems: OutputFile[], tag: string) => {
+      if (!targetItems.length || !tag.trim()) return;
+      try {
+        await client.batchUpdateTags(targetItems, { addTags: [tag] });
+        void refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const handleCreateCollection = useCallback(
+    async (name: string) => {
+      try {
+        await client.createCollection(name);
+        await refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const handleRenameCollection = useCallback(
+    async (id: string, name: string) => {
+      try {
+        await client.updateCollection(id, name);
+        await refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const handleDeleteCollection = useCallback(
+    async (id: string) => {
+      try {
+        await client.deleteCollection(id);
+        setLibraryFilters((prev) => (prev.collectionId === id ? { ...prev, collectionId: "" } : prev));
+        setLibraryRefreshToken((n) => n + 1);
+        await refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const toggleCollectionItem = useCallback(
+    async (o: LibraryItem, collectionId: string, add: boolean) => {
+      try {
+        if (add) await client.addItemsToCollection(collectionId, [o]);
+        else await client.removeItemsFromCollection(collectionId, [o]);
+        void refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const createAndAddCollection = useCallback(
+    async (o: LibraryItem, name: string) => {
+      try {
+        const col = await client.createCollection(name);
+        await client.addItemsToCollection(col.collection_id, [o]);
+        setLibraryRefreshToken((n) => n + 1);
+        await refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const batchAddToCollection = useCallback(
+    async (targetItems: OutputFile[], collectionId: string) => {
+      if (!targetItems.length || !collectionId) return;
+      try {
+        await client.addItemsToCollection(collectionId, targetItems);
+        void refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const batchRemoveFromCollection = useCallback(
+    async (targetItems: OutputFile[], collectionId: string) => {
+      if (!targetItems.length || !collectionId) return;
+      try {
+        await client.removeItemsFromCollection(collectionId, targetItems);
+        void refreshLibraryFacets();
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
   const audioParam = (workflow?.parameters || []).find((p) => p.type === "audio");
   const videoParam = (workflow?.parameters || []).find((p) => p.type === "video");
@@ -1412,6 +1530,9 @@ export default function App() {
           reindexing={reindexing}
           reindexNotice={reindexNotice}
           onReindex={() => void handleReindexLibrary()}
+          onCreateCollection={handleCreateCollection}
+          onRenameCollection={handleRenameCollection}
+          onDeleteCollection={handleDeleteCollection}
         />
       )}
 
@@ -1447,6 +1568,12 @@ export default function App() {
           onPreviewOutput={(output, list, job) => openLightbox(output, list, job)}
           onToggleFavorite={toggleOutputFavorite}
           onBatchFavorite={batchFavoriteOutputs}
+          onSaveAnnotations={saveOutputAnnotations}
+          onBatchAddTag={batchAddTag}
+          onToggleCollectionItem={toggleCollectionItem}
+          onCreateAndAddCollection={createAndAddCollection}
+          onBatchAddToCollection={batchAddToCollection}
+          onBatchRemoveFromCollection={batchRemoveFromCollection}
           onDelete={async (o) => {
             await client.deleteOutput(o);
             const k = `${o.subfolder}/${o.filename}`;

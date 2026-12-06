@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +114,8 @@ CREATE TABLE IF NOT EXISTS media_items (
     prompt_expanded TEXT NOT NULL DEFAULT '',
     parameters_text TEXT NOT NULL DEFAULT '',
     texts_text TEXT NOT NULL DEFAULT '',
+    tags_text TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
     meta_source TEXT NOT NULL DEFAULT 'none',
     UNIQUE(subfolder, filename)
 );
@@ -123,6 +126,36 @@ CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type, mtime
 CREATE INDEX IF NOT EXISTS idx_media_items_wf ON media_items(workflow_id, mtime DESC);
 CREATE INDEX IF NOT EXISTS idx_media_items_sub ON media_items(subfolder, mtime DESC);
 
+CREATE TABLE IF NOT EXISTS media_tags (
+    subfolder TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (subfolder, filename, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_tags_tag ON media_tags(tag);
+
+CREATE TABLE IF NOT EXISTS collections (
+    collection_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_collections_name_ci ON collections(LOWER(name));
+
+CREATE TABLE IF NOT EXISTS collection_items (
+    collection_id TEXT NOT NULL,
+    subfolder TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    added_at REAL NOT NULL,
+    PRIMARY KEY (collection_id, subfolder, filename)
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_items_file ON collection_items(subfolder, filename);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
     filename,
     subfolder,
@@ -132,6 +165,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
     prompt_expanded,
     parameters_text,
     texts_text,
+    tags_text,
+    notes,
     content='media_items',
     content_rowid='id',
     tokenize='unicode61'
@@ -140,37 +175,37 @@ CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS media_items_ai AFTER INSERT ON media_items BEGIN
     INSERT INTO media_fts(
         rowid, filename, subfolder, workflow_id, workflow_name,
-        prompt, prompt_expanded, parameters_text, texts_text
+        prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
     ) VALUES (
         new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
-        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text
+        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text, new.tags_text, new.notes
     );
 END;
 
 CREATE TRIGGER IF NOT EXISTS media_items_ad AFTER DELETE ON media_items BEGIN
     INSERT INTO media_fts(
         media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
-        prompt, prompt_expanded, parameters_text, texts_text
+        prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
     ) VALUES (
         'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
-        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text
+        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text, old.tags_text, old.notes
     );
 END;
 
 CREATE TRIGGER IF NOT EXISTS media_items_au AFTER UPDATE ON media_items BEGIN
     INSERT INTO media_fts(
         media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
-        prompt, prompt_expanded, parameters_text, texts_text
+        prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
     ) VALUES (
         'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
-        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text
+        old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text, old.tags_text, old.notes
     );
     INSERT INTO media_fts(
         rowid, filename, subfolder, workflow_id, workflow_name,
-        prompt, prompt_expanded, parameters_text, texts_text
+        prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
     ) VALUES (
         new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
-        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text
+        new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text, new.tags_text, new.notes
     );
 END;
 """
@@ -338,12 +373,64 @@ def _prompt_snippet(prompt: str, expanded: str, max_len: int = 160) -> str:
     return collapsed[: max_len - 1].rstrip() + "…"
 
 
+def _normalize_tag(raw: str) -> str:
+    cleaned = " ".join(str(raw or "").strip().lstrip("#").split()).lower()
+    return cleaned[:64]
+
+
+def _sync_media_tags_text(conn: sqlite3.Connection, sub: str, filename: str) -> None:
+    rows = conn.execute(
+        "SELECT tag FROM media_tags WHERE subfolder = ? AND filename = ? ORDER BY tag ASC",
+        (sub, filename),
+    ).fetchall()
+    tags_text = " ".join(str(r["tag"]) for r in rows)
+    conn.execute(
+        "UPDATE media_items SET tags_text = ? WHERE subfolder = ? AND filename = ?",
+        (tags_text, sub, filename),
+    )
+
+
+def _enrich_media_dicts(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not items:
+        return items
+    key_set = {(it["subfolder"], it["filename"]) for it in items}
+    unique_names = list({it["filename"] for it in items})
+    tags_map: dict[tuple[str, str], list[str]] = {}
+    cols_map: dict[tuple[str, str], list[str]] = {}
+
+    for i in range(0, len(unique_names), 400):
+        chunk = unique_names[i : i + 400]
+        placeholders = ",".join("?" for _ in chunk)
+        for r in conn.execute(
+            f"SELECT subfolder, filename, tag FROM media_tags WHERE filename IN ({placeholders}) ORDER BY tag ASC",
+            chunk,
+        ).fetchall():
+            k = (str(r["subfolder"] or ""), str(r["filename"]))
+            if k in key_set:
+                tags_map.setdefault(k, []).append(str(r["tag"]))
+
+        for r in conn.execute(
+            f"SELECT subfolder, filename, collection_id FROM collection_items WHERE filename IN ({placeholders}) ORDER BY added_at ASC",
+            chunk,
+        ).fetchall():
+            k = (str(r["subfolder"] or ""), str(r["filename"]))
+            if k in key_set:
+                cols_map.setdefault(k, []).append(str(r["collection_id"]))
+
+    for it in items:
+        k = (it["subfolder"], it["filename"])
+        it["tags"] = tags_map.get(k, [])
+        it["collection_ids"] = cols_map.get(k, [])
+    return items
+
+
 def _media_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     fname = str(row["filename"])
     sub = str(row["subfolder"] or "")
     qs = f"?subfolder={urllib.parse.quote(sub)}" if sub else ""
     url = f"/outputs/{urllib.parse.quote(fname)}{qs}"
     t_url = thumb_url(fname, sub)
+    keys = row.keys()
     return {
         "filename": fname,
         "subfolder": sub,
@@ -364,6 +451,9 @@ def _media_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
             str(row["prompt_expanded"] or ""),
         ),
         "meta_source": str(row["meta_source"] or "none"),
+        "notes": str(row["notes"] or "") if "notes" in keys else "",
+        "tags": [],
+        "collection_ids": [],
     }
 
 
@@ -640,6 +730,79 @@ class JobStore:
                     "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('job_outputs_indexed', ?)",
                     (str(int(time.time())),),
                 )
+            # Safe Phase 1 -> Phase 2 migration for media_items and media_fts.
+            media_cols = {r["name"] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            for col_name, col_def in (
+                ("tags_text", "TEXT NOT NULL DEFAULT ''"),
+                ("notes", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in media_cols:
+                    conn.execute(f"ALTER TABLE media_items ADD COLUMN {col_name} {col_def}")
+            fts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(media_fts)").fetchall()}
+            if "notes" not in fts_cols or "tags_text" not in fts_cols:
+                conn.executescript(
+                    """
+                    DROP TRIGGER IF EXISTS media_items_ai;
+                    DROP TRIGGER IF EXISTS media_items_ad;
+                    DROP TRIGGER IF EXISTS media_items_au;
+                    DROP TABLE IF EXISTS media_fts;
+
+                    CREATE VIRTUAL TABLE media_fts USING fts5(
+                        filename,
+                        subfolder,
+                        workflow_id,
+                        workflow_name,
+                        prompt,
+                        prompt_expanded,
+                        parameters_text,
+                        texts_text,
+                        tags_text,
+                        notes,
+                        content='media_items',
+                        content_rowid='id',
+                        tokenize='unicode61'
+                    );
+
+                    CREATE TRIGGER media_items_ai AFTER INSERT ON media_items BEGIN
+                        INSERT INTO media_fts(
+                            rowid, filename, subfolder, workflow_id, workflow_name,
+                            prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
+                        ) VALUES (
+                            new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
+                            new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text, new.tags_text, new.notes
+                        );
+                    END;
+
+                    CREATE TRIGGER media_items_ad AFTER DELETE ON media_items BEGIN
+                        INSERT INTO media_fts(
+                            media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
+                            prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
+                        ) VALUES (
+                            'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
+                            old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text, old.tags_text, old.notes
+                        );
+                    END;
+
+                    CREATE TRIGGER media_items_au AFTER UPDATE ON media_items BEGIN
+                        INSERT INTO media_fts(
+                            media_fts, rowid, filename, subfolder, workflow_id, workflow_name,
+                            prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
+                        ) VALUES (
+                            'delete', old.id, old.filename, old.subfolder, old.workflow_id, old.workflow_name,
+                            old.prompt, old.prompt_expanded, old.parameters_text, old.texts_text, old.tags_text, old.notes
+                        );
+                        INSERT INTO media_fts(
+                            rowid, filename, subfolder, workflow_id, workflow_name,
+                            prompt, prompt_expanded, parameters_text, texts_text, tags_text, notes
+                        ) VALUES (
+                            new.id, new.filename, new.subfolder, new.workflow_id, new.workflow_name,
+                            new.prompt, new.prompt_expanded, new.parameters_text, new.texts_text, new.tags_text, new.notes
+                        );
+                    END;
+
+                    INSERT INTO media_fts(media_fts) VALUES('rebuild');
+                    """
+                )
             conn.commit()
             self._initialized_paths.add(path)
         return conn
@@ -885,7 +1048,7 @@ class JobStore:
                 conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
                 try:
                     conn.executescript(
-                        "DELETE FROM media_items; DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
+                        "DELETE FROM media_tags; DELETE FROM collection_items; DELETE FROM collections; DELETE FROM media_items; DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
                     )
                     conn.commit()
                     conn.execute("VACUUM")
@@ -1195,6 +1358,8 @@ class JobStore:
                 if not base.is_dir():
                     removed = 0
                     if existing:
+                        conn.execute("DELETE FROM media_tags")
+                        conn.execute("DELETE FROM collection_items")
                         cur = conn.execute("DELETE FROM media_items")
                         removed = int(cur.rowcount or 0)
                         conn.commit()
@@ -1250,6 +1415,14 @@ class JobStore:
                 removed = 0
                 for key in existing:
                     if key not in seen:
+                        conn.execute(
+                            "DELETE FROM media_tags WHERE subfolder = ? AND filename = ?",
+                            key,
+                        )
+                        conn.execute(
+                            "DELETE FROM collection_items WHERE subfolder = ? AND filename = ?",
+                            key,
+                        )
                         conn.execute(
                             "DELETE FROM media_items WHERE subfolder = ? AND filename = ?",
                             key,
@@ -1336,6 +1509,14 @@ class JobStore:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute(
+                    "DELETE FROM media_tags WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                )
+                conn.execute(
+                    "DELETE FROM collection_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                )
                 cur = conn.execute(
                     "DELETE FROM media_items WHERE subfolder = ? AND filename = ?",
                     (sub, filename),
@@ -1398,7 +1579,9 @@ class JobStore:
                     "SELECT * FROM media_items WHERE subfolder = ? AND filename = ?",
                     (sub, filename),
                 ).fetchone()
-                return _media_row_to_dict(updated) if updated else None
+                if not updated:
+                    return None
+                return _enrich_media_dicts(conn, [_media_row_to_dict(updated)])[0]
             finally:
                 conn.close()
 
@@ -1455,6 +1638,8 @@ class JobStore:
         favorite_only: bool = False,
         workflow_id: str | None = None,
         subfolder: str | None = None,
+        tag: str | None = None,
+        collection_id: str | None = None,
         date_from: float | None = None,
         date_to: float | None = None,
         sort: str = "mtime_desc",
@@ -1486,6 +1671,18 @@ class JobStore:
             else:
                 base_where.append("m.subfolder = ?")
                 base_params.append(_normalize_subfolder(subfolder))
+        if tag is not None and tag.strip():
+            norm_tag = _normalize_tag(tag)
+            if norm_tag:
+                base_where.append(
+                    "EXISTS (SELECT 1 FROM media_tags mt WHERE mt.subfolder = m.subfolder AND mt.filename = m.filename AND mt.tag = ?)"
+                )
+                base_params.append(norm_tag)
+        if collection_id is not None and collection_id.strip():
+            base_where.append(
+                "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.collection_id = ? AND ci.subfolder = m.subfolder AND ci.filename = m.filename)"
+            )
+            base_params.append(collection_id.strip())
         if date_from is not None:
             base_where.append("m.mtime >= ?")
             base_params.append(float(date_from))
@@ -1516,10 +1713,12 @@ class JobStore:
                         "LOWER(m.prompt) LIKE ? OR "
                         "LOWER(m.prompt_expanded) LIKE ? OR "
                         "LOWER(m.parameters_text) LIKE ? OR "
-                        "LOWER(m.texts_text) LIKE ?"
+                        "LOWER(m.texts_text) LIKE ? OR "
+                        "LOWER(m.tags_text) LIKE ? OR "
+                        "LOWER(m.notes) LIKE ?"
                         ")"
                     )
-                    params.extend([like] * 8)
+                    params.extend([like] * 10)
 
             clause = f"WHERE {' AND '.join(where)}" if where else ""
             with self._lock:
@@ -1535,7 +1734,8 @@ class JobStore:
                         f"SELECT m.* FROM media_items m {join_sql} {clause} ORDER BY {order_sql} LIMIT ? OFFSET ?",
                         [*params, limit, offset],
                     ).fetchall()
-                    return [_media_row_to_dict(r) for r in rows], total
+                    dicts = [_media_row_to_dict(r) for r in rows]
+                    return _enrich_media_dicts(conn, dicts), total
                 finally:
                     conn.close()
 
@@ -1601,6 +1801,41 @@ class JobStore:
                     ).fetchall()
                 ]
 
+                tags = [
+                    {
+                        "tag": str(r["tag"]),
+                        "count": int(r["cnt"] or 0),
+                    }
+                    for r in conn.execute(
+                        """
+                        SELECT mt.tag, COUNT(*) AS cnt
+                        FROM media_tags mt
+                        JOIN media_items m ON m.subfolder = mt.subfolder AND m.filename = mt.filename
+                        GROUP BY mt.tag
+                        ORDER BY cnt DESC, mt.tag ASC
+                        """
+                    ).fetchall()
+                ]
+
+                collections = [
+                    {
+                        "collection_id": str(r["collection_id"]),
+                        "name": str(r["name"]),
+                        "description": str(r["description"] or ""),
+                        "count": int(r["cnt"] or 0),
+                    }
+                    for r in conn.execute(
+                        """
+                        SELECT c.collection_id, c.name, c.description, COUNT(m.id) AS cnt
+                        FROM collections c
+                        LEFT JOIN collection_items ci ON ci.collection_id = c.collection_id
+                        LEFT JOIN media_items m ON m.subfolder = ci.subfolder AND m.filename = ci.filename
+                        GROUP BY c.collection_id
+                        ORDER BY LOWER(c.name) ASC
+                        """
+                    ).fetchall()
+                ]
+
                 return {
                     "total": int(agg["total"] or 0),
                     "total_bytes": int(agg["total_bytes"] or 0),
@@ -1608,7 +1843,331 @@ class JobStore:
                     "by_kind": by_kind,
                     "workflows": workflows,
                     "subfolders": subfolders,
+                    "tags": tags,
+                    "collections": collections,
                     "unlinked_count": int(agg["unlinked_count"] or 0),
                 }
+            finally:
+                conn.close()
+
+    # --- Tags, notes & virtual collections ------------------------------------
+
+    def update_media_annotations(
+        self,
+        filename: str,
+        subfolder: str = "",
+        *,
+        notes: str | None = None,
+        tags: list[str] | None = None,
+        workflow_names: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        if not filename:
+            return None
+        sub = _normalize_subfolder(subfolder)
+        wf_names = workflow_names or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT id FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                ).fetchone()
+                if row is None:
+                    try:
+                        path = output_path(filename, sub, "output")
+                    except (FileNotFoundError, ValueError):
+                        return None
+                    if not path.is_file():
+                        return None
+                    _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+
+                if notes is not None:
+                    conn.execute(
+                        "UPDATE media_items SET notes = ? WHERE subfolder = ? AND filename = ?",
+                        (notes.strip(), sub, filename),
+                    )
+
+                if tags is not None:
+                    norm_tags = list(dict.fromkeys(_normalize_tag(t) for t in tags))
+                    norm_tags = [t for t in norm_tags if t]
+                    conn.execute(
+                        "DELETE FROM media_tags WHERE subfolder = ? AND filename = ?",
+                        (sub, filename),
+                    )
+                    now = time.time()
+                    if norm_tags:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO media_tags (subfolder, filename, tag, created_at) VALUES (?, ?, ?, ?)",
+                            [(sub, filename, t, now) for t in norm_tags],
+                        )
+                    _sync_media_tags_text(conn, sub, filename)
+
+                conn.commit()
+                updated = conn.execute(
+                    "SELECT * FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, filename),
+                ).fetchone()
+                if not updated:
+                    return None
+                return _enrich_media_dicts(conn, [_media_row_to_dict(updated)])[0]
+            finally:
+                conn.close()
+
+    def batch_update_media_tags(
+        self,
+        items: list[tuple[str, str]],
+        *,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        workflow_names: dict[str, str] | None = None,
+    ) -> int:
+        if not items:
+            return 0
+        to_add = [t for t in dict.fromkeys(_normalize_tag(x) for x in (add_tags or [])) if t]
+        to_remove = [t for t in dict.fromkeys(_normalize_tag(x) for x in (remove_tags or [])) if t]
+        if not to_add and not to_remove:
+            return 0
+        wf_names = workflow_names or {}
+        now = time.time()
+        updated = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                for filename, subfolder in items:
+                    if not filename:
+                        continue
+                    sub = _normalize_subfolder(subfolder)
+                    row = conn.execute(
+                        "SELECT id FROM media_items WHERE subfolder = ? AND filename = ?",
+                        (sub, filename),
+                    ).fetchone()
+                    if row is None:
+                        try:
+                            path = output_path(filename, sub, "output")
+                        except (FileNotFoundError, ValueError):
+                            continue
+                        if not path.is_file():
+                            continue
+                        _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+
+                    if to_add:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO media_tags (subfolder, filename, tag, created_at) VALUES (?, ?, ?, ?)",
+                            [(sub, filename, t, now) for t in to_add],
+                        )
+                    if to_remove:
+                        placeholders = ",".join("?" for _ in to_remove)
+                        conn.execute(
+                            f"DELETE FROM media_tags WHERE subfolder = ? AND filename = ? AND tag IN ({placeholders})",
+                            [sub, filename, *to_remove],
+                        )
+                    _sync_media_tags_text(conn, sub, filename)
+                    updated += 1
+                conn.commit()
+                return updated
+            finally:
+                conn.close()
+
+    def list_collections(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT c.collection_id, c.name, c.description, COUNT(m.id) AS cnt
+                    FROM collections c
+                    LEFT JOIN collection_items ci ON ci.collection_id = c.collection_id
+                    LEFT JOIN media_items m ON m.subfolder = ci.subfolder AND m.filename = ci.filename
+                    GROUP BY c.collection_id
+                    ORDER BY LOWER(c.name) ASC
+                    """
+                ).fetchall()
+                return [
+                    {
+                        "collection_id": str(r["collection_id"]),
+                        "name": str(r["name"]),
+                        "description": str(r["description"] or ""),
+                        "count": int(r["cnt"] or 0),
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    def create_collection(self, name: str, description: str = "") -> dict[str, Any]:
+        cleaned = " ".join(str(name or "").strip().split())
+        if not cleaned:
+            raise ValueError("Collection name cannot be empty")
+        now = time.time()
+        col_id = f"col_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                dup = conn.execute(
+                    "SELECT collection_id FROM collections WHERE LOWER(name) = LOWER(?)",
+                    (cleaned,),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(f"Collection '{cleaned}' already exists")
+                conn.execute(
+                    """
+                    INSERT INTO collections (collection_id, name, description, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (col_id, cleaned, description.strip(), now, now),
+                )
+                conn.commit()
+                return {
+                    "collection_id": col_id,
+                    "name": cleaned,
+                    "description": description.strip(),
+                    "count": 0,
+                }
+            finally:
+                conn.close()
+
+    def rename_collection(
+        self,
+        collection_id: str,
+        name: str,
+        description: str | None = None,
+    ) -> dict[str, Any] | None:
+        cleaned = " ".join(str(name or "").strip().split())
+        if not cleaned:
+            raise ValueError("Collection name cannot be empty")
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM collections WHERE collection_id = ?",
+                    (collection_id,),
+                ).fetchone()
+                if existing is None:
+                    return None
+                dup = conn.execute(
+                    "SELECT collection_id FROM collections WHERE LOWER(name) = LOWER(?) AND collection_id != ?",
+                    (cleaned, collection_id),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(f"Collection '{cleaned}' already exists")
+                desc = existing["description"] if description is None else description.strip()
+                conn.execute(
+                    "UPDATE collections SET name = ?, description = ?, updated_at = ? WHERE collection_id = ?",
+                    (cleaned, desc, time.time(), collection_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    """
+                    SELECT c.collection_id, c.name, c.description, COUNT(m.id) AS cnt
+                    FROM collections c
+                    LEFT JOIN collection_items ci ON ci.collection_id = c.collection_id
+                    LEFT JOIN media_items m ON m.subfolder = ci.subfolder AND m.filename = ci.filename
+                    WHERE c.collection_id = ?
+                    GROUP BY c.collection_id
+                    """,
+                    (collection_id,),
+                ).fetchone()
+                return (
+                    {
+                        "collection_id": str(row["collection_id"]),
+                        "name": str(row["name"]),
+                        "description": str(row["description"] or ""),
+                        "count": int(row["cnt"] or 0),
+                    }
+                    if row
+                    else None
+                )
+            finally:
+                conn.close()
+
+    def delete_collection(self, collection_id: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM collection_items WHERE collection_id = ?", (collection_id,))
+                cur = conn.execute("DELETE FROM collections WHERE collection_id = ?", (collection_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def add_items_to_collection(
+        self,
+        collection_id: str,
+        items: list[tuple[str, str]],
+        workflow_names: dict[str, str] | None = None,
+    ) -> int | None:
+        wf_names = workflow_names or {}
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                col = conn.execute(
+                    "SELECT collection_id FROM collections WHERE collection_id = ?",
+                    (collection_id,),
+                ).fetchone()
+                if col is None:
+                    return None
+                count = 0
+                for filename, subfolder in items:
+                    if not filename:
+                        continue
+                    sub = _normalize_subfolder(subfolder)
+                    row = conn.execute(
+                        "SELECT id FROM media_items WHERE subfolder = ? AND filename = ?",
+                        (sub, filename),
+                    ).fetchone()
+                    if row is None:
+                        try:
+                            path = output_path(filename, sub, "output")
+                        except (FileNotFoundError, ValueError):
+                            continue
+                        if not path.is_file():
+                            continue
+                        _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO collection_items (collection_id, subfolder, filename, added_at) VALUES (?, ?, ?, ?)",
+                        (collection_id, sub, filename, now),
+                    )
+                    count += 1
+                conn.execute(
+                    "UPDATE collections SET updated_at = ? WHERE collection_id = ?",
+                    (now, collection_id),
+                )
+                conn.commit()
+                return count
+            finally:
+                conn.close()
+
+    def remove_items_from_collection(
+        self,
+        collection_id: str,
+        items: list[tuple[str, str]],
+    ) -> int | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                col = conn.execute(
+                    "SELECT collection_id FROM collections WHERE collection_id = ?",
+                    (collection_id,),
+                ).fetchone()
+                if col is None:
+                    return None
+                removed = 0
+                for filename, subfolder in items:
+                    if not filename:
+                        continue
+                    sub = _normalize_subfolder(subfolder)
+                    cur = conn.execute(
+                        "DELETE FROM collection_items WHERE collection_id = ? AND subfolder = ? AND filename = ?",
+                        (collection_id, sub, filename),
+                    )
+                    removed += int(cur.rowcount or 0)
+                conn.execute(
+                    "UPDATE collections SET updated_at = ? WHERE collection_id = ?",
+                    (time.time(), collection_id),
+                )
+                conn.commit()
+                return removed
             finally:
                 conn.close()

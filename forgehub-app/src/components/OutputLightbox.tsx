@@ -6,10 +6,15 @@ import {
   ImageDown,
   Music,
   PanelRight,
+  Repeat,
   SkipForward,
   Star,
+  StepBack,
+  StepForward,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -40,6 +45,8 @@ interface Props {
 }
 
 const INFO_OPEN_STORAGE_KEY = "forgehub.lightboxInfoOpen";
+const VIDEO_LOOP_STORAGE_KEY = "forgehub.lightboxVideoLoop";
+const VIDEO_RATES = [0.5, 1, 1.5, 2] as const;
 
 function loadInfoOpenPref(): boolean {
   try {
@@ -47,6 +54,14 @@ function loadInfoOpenPref(): boolean {
     return raw === null ? true : raw !== "0";
   } catch {
     return true;
+  }
+}
+
+function loadVideoLoopPref(): boolean {
+  try {
+    return localStorage.getItem(VIDEO_LOOP_STORAGE_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -131,6 +146,14 @@ export default function OutputLightbox({
   const [deleting, setDeleting] = useState(false);
   const [togglingFav, setTogglingFav] = useState(false);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
+  const [videoLoop, setVideoLoop] = useState<boolean>(loadVideoLoopPref);
+  const [videoRate, setVideoRate] = useState<(typeof VIDEO_RATES)[number]>(1);
+
   const [infoOpen, setInfoOpen] = useState<boolean>(loadInfoOpenPref);
   const [lookup, setLookup] = useState<OutputJobLookup | null>(null);
   const [loadingJob, setLoadingJob] = useState(false);
@@ -157,7 +180,21 @@ export default function OutputLightbox({
     cacheRef.current.clear();
   }, [cacheVersion]);
 
-  useEffect(() => setDims(null), [output]);
+  const outputKey = output ? keyOf(output) : "";
+  useEffect(() => {
+    setDims(null);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setIsDragging(false);
+    dragOriginRef.current = null;
+  }, [outputKey]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.loop = videoLoop;
+    v.playbackRate = videoRate;
+  }, [videoLoop, videoRate, outputKey]);
 
   // Fetch or resolve job details for the currently viewed output.
   useEffect(() => {
@@ -252,8 +289,50 @@ export default function OutputLightbox({
     }
   }, [output, onToggleFavorite, togglingFav]);
 
+  const adjustZoom = useCallback((delta: number) => {
+    setZoom((prev) => {
+      const next = Math.max(1, Math.min(6, Math.round((prev + delta) * 100) / 100));
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  }, []);
+
+  const resetZoom = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const toggleVideoLoop = useCallback(() => {
+    setVideoLoop((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(VIDEO_LOOP_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  const cycleVideoRate = useCallback(() => {
+    setVideoRate((prev) => {
+      const idx = VIDEO_RATES.indexOf(prev);
+      return VIDEO_RATES[(idx + 1) % VIDEO_RATES.length];
+    });
+  }, []);
+
+  const stepFrame = useCallback((delta: -1 | 1) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.pause();
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+    v.currentTime = Math.max(0, Math.min(dur, v.currentTime + delta / 30));
+  }, []);
+
   useEffect(() => {
     if (!output) return;
+    const isVid = isVideo(output.filename);
+    const isImg = !isVid && !isAudio(output.filename);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -275,11 +354,40 @@ export default function OutputLightbox({
       } else if ((e.key === "f" || e.key === "F") && onToggleFavorite) {
         e.preventDefault();
         void handleToggleFavorite();
+      } else if (isImg && (e.key === "+" || e.key === "=")) {
+        e.preventDefault();
+        adjustZoom(0.25);
+      } else if (isImg && e.key === "-") {
+        e.preventDefault();
+        adjustZoom(-0.25);
+      } else if (isImg && e.key === "0") {
+        e.preventDefault();
+        resetZoom();
+      } else if (isVid && e.key === ",") {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (isVid && e.key === ".") {
+        e.preventDefault();
+        stepFrame(1);
+      } else if (isVid && (e.key === "l" || e.key === "L")) {
+        e.preventDefault();
+        toggleVideoLoop();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [output, onClose, step, toggleInfoOpen, onToggleFavorite, handleToggleFavorite]);
+  }, [
+    output,
+    onClose,
+    step,
+    toggleInfoOpen,
+    onToggleFavorite,
+    handleToggleFavorite,
+    adjustZoom,
+    resetZoom,
+    stepFrame,
+    toggleVideoLoop,
+  ]);
 
   async function useAsInput(e: React.MouseEvent | null, o: OutputFile) {
     e?.stopPropagation();
@@ -444,9 +552,12 @@ export default function OutputLightbox({
               src={output.url}
               controls
               autoPlay
-              onLoadedMetadata={(e) =>
-                setDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })
-              }
+              loop={videoLoop}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.loop = videoLoop;
+                e.currentTarget.playbackRate = videoRate;
+                setDims({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight });
+              }}
               className="max-h-[calc(100vh-145px)] max-w-full rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]"
             />
           ) : isAudio(output.filename) ? (
@@ -455,14 +566,58 @@ export default function OutputLightbox({
               <audio src={output.url} controls autoPlay className="w-full" />
             </div>
           ) : (
-            <img
-              src={output.url}
-              alt={output.filename}
-              onLoad={(e) =>
-                setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
-              }
-              className="max-h-[calc(100vh-145px)] max-w-full rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)]"
-            />
+            <div
+              onWheel={(e) => {
+                e.preventDefault();
+                adjustZoom(e.deltaY < 0 ? 0.25 : -0.25);
+              }}
+              onDoubleClick={() => {
+                if (zoom > 1) resetZoom();
+                else setZoom(2);
+              }}
+              onPointerDown={(e) => {
+                if (zoom <= 1) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setIsDragging(true);
+                dragOriginRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+              }}
+              onPointerMove={(e) => {
+                if (!isDragging || !dragOriginRef.current) return;
+                setPan({
+                  x: dragOriginRef.current.panX + (e.clientX - dragOriginRef.current.x),
+                  y: dragOriginRef.current.panY + (e.clientY - dragOriginRef.current.y),
+                });
+              }}
+              onPointerUp={() => {
+                setIsDragging(false);
+                dragOriginRef.current = null;
+              }}
+              onPointerCancel={() => {
+                setIsDragging(false);
+                dragOriginRef.current = null;
+              }}
+              className={`overflow-hidden rounded-xl ring-1 ring-border-strong shadow-[var(--shadow-pop)] ${
+                zoom > 1
+                  ? isDragging
+                    ? "cursor-grabbing touch-none"
+                    : "cursor-grab touch-none"
+                  : "cursor-zoom-in"
+              }`}
+            >
+              <img
+                src={output.url}
+                alt={output.filename}
+                draggable={false}
+                onLoad={(e) =>
+                  setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+                }
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  transition: isDragging ? "none" : "transform 120ms ease-out",
+                }}
+                className="max-h-[calc(100vh-145px)] max-w-full select-none"
+              />
+            </div>
           )}
 
           {/* Media Action Bar */}
@@ -477,6 +632,79 @@ export default function OutputLightbox({
               <span className="rounded-md border border-border bg-bg-elev px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">
                 {dims.w}×{dims.h}
               </span>
+            )}
+            {!isVideo(output.filename) && !isAudio(output.filename) && (
+              <div className="flex items-center overflow-hidden rounded-lg border border-border bg-bg-elev">
+                <button
+                  type="button"
+                  onClick={() => adjustZoom(-0.25)}
+                  disabled={zoom <= 1}
+                  title={t.lightboxZoomOut}
+                  className="px-2 py-1.5 text-muted transition-colors hover:text-text disabled:opacity-35"
+                >
+                  <ZoomOut size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={resetZoom}
+                  title={t.lightboxZoomReset}
+                  className="border-x border-border px-2 py-1 font-mono text-[10px] tabular-nums text-text hover:text-accent"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustZoom(0.25)}
+                  disabled={zoom >= 6}
+                  title={t.lightboxZoomIn}
+                  className="px-2 py-1.5 text-muted transition-colors hover:text-text disabled:opacity-35"
+                >
+                  <ZoomIn size={13} />
+                </button>
+              </div>
+            )}
+            {isVideo(output.filename) && (
+              <div className="flex items-center gap-1">
+                <div className="flex items-center overflow-hidden rounded-lg border border-border bg-bg-elev">
+                  <button
+                    type="button"
+                    onClick={() => stepFrame(-1)}
+                    title={t.lightboxPrevFrame}
+                    className="px-2 py-1.5 text-muted transition-colors hover:text-text"
+                  >
+                    <StepBack size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepFrame(1)}
+                    title={t.lightboxNextFrame}
+                    className="border-l border-border px-2 py-1.5 text-muted transition-colors hover:text-text"
+                  >
+                    <StepForward size={13} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleVideoLoop}
+                  title={t.lightboxLoop}
+                  aria-pressed={videoLoop}
+                  className={`rounded-lg border p-1.5 transition-colors ${
+                    videoLoop
+                      ? "border-accent/60 bg-accent/15 text-accent-hover"
+                      : "border-border bg-bg-elev text-muted hover:text-text"
+                  }`}
+                >
+                  <Repeat size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={cycleVideoRate}
+                  title={t.lightboxSpeed}
+                  className="rounded-lg border border-border bg-bg-elev px-2 py-1 font-mono text-[10px] font-semibold tabular-nums text-text transition-colors hover:border-accent/50 hover:text-accent"
+                >
+                  {videoRate}×
+                </button>
+              </div>
             )}
             {canReference && isVideo(output.filename) && (
               <>
