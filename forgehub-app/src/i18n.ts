@@ -172,6 +172,39 @@ export interface Translations {
   s3EndpointNotFound: string;
   save: string;
   saving: string;
+  close: string;
+
+  // Settings layout & RunPod concurrency
+  settingsGroupLocal: string;
+  settingsGroupRemote: string;
+  settingsTabLocal: string;
+  settingsTabStorage: string;
+  settingsTabRunpod: string;
+  settingsTabLlm: string;
+  settingsUnsavedChanges: string;
+  settingsLocalAutoSaved: string;
+  settingsStatusConfigured: string;
+  settingsStatusKeyMissing: string;
+  batchConfirmSection: string;
+  appUpdatesSection: string;
+  runpodConcurrencySection: string;
+  runpodModeServerless: string;
+  runpodModePod: string;
+  runpodRemoteWorkersLabel: string;
+  runpodRemoteWorkersBadge: string;
+  runpodCheckEndpoint: string;
+  runpodMatchRemote: string;
+  runpodSetToOne: string;
+  runpodPodConcurrencyHint: string;
+  runpodAboveRemoteHint: string;
+  runpodHighConcurrencyHint: string;
+  runpodRemoteScaleTitle: string;
+  runpodRemoteScaleHint: string;
+  runpodSyncLocalCheckbox: string;
+  runpodApplyRemoteWorkers: string;
+  runpodApplyingRemoteWorkers: string;
+  runpodApplyRemoteConfirm: string;
+  runpodApplyRemoteDone: string;
 
   // Data storage directory
   dataDirSection: string;
@@ -407,6 +440,37 @@ export const translations: Record<Language, Translations> = {
     s3EndpointNotFound: "Endpoint not found in this RunPod account",
     save: "Save",
     saving: "Saving…",
+    close: "Close",
+    settingsGroupLocal: "ForgeHub (Local)",
+    settingsGroupRemote: "Remote & Integrations",
+    settingsTabLocal: "Visual & Interface",
+    settingsTabStorage: "Storage & Data",
+    settingsTabRunpod: "RunPod & S3",
+    settingsTabLlm: "Prompt Assist (LLM)",
+    settingsUnsavedChanges: "Unsaved remote/backend changes",
+    settingsLocalAutoSaved: "Local preferences apply automatically",
+    settingsStatusConfigured: "Configured",
+    settingsStatusKeyMissing: "API key required",
+    batchConfirmSection: "Batch safety confirmation",
+    appUpdatesSection: "Application",
+    runpodConcurrencySection: "Job concurrency & RunPod workers",
+    runpodModeServerless: "Serverless",
+    runpodModePod: "Pod (sequential queue)",
+    runpodRemoteWorkersLabel: "Remote max workers",
+    runpodRemoteWorkersBadge: "Max {0} worker(s)",
+    runpodCheckEndpoint: "Refresh from RunPod",
+    runpodMatchRemote: "Match RunPod ({0})",
+    runpodSetToOne: "Set to 1",
+    runpodPodConcurrencyHint: "Pods run ComfyUI sequentially (1 job at a time). Keeping local concurrency at 1 avoids long remote queue waits.",
+    runpodAboveRemoteHint: "Local concurrency ({0}) exceeds the endpoint's current max workers ({1}). Extra jobs will wait in RunPod's queue unless you raise max workers below.",
+    runpodHighConcurrencyHint: "High concurrency can spin up multiple GPU workers simultaneously and multiply cold-start/usage costs.",
+    runpodRemoteScaleTitle: "Update Serverless max workers on RunPod",
+    runpodRemoteScaleHint: "Directly updates workers.max on your RunPod Serverless endpoint (1–50). Affects all clients using this endpoint.",
+    runpodSyncLocalCheckbox: "Also set ForgeHub local max concurrent jobs to this value",
+    runpodApplyRemoteWorkers: "Apply to RunPod",
+    runpodApplyingRemoteWorkers: "Updating…",
+    runpodApplyRemoteConfirm: "Update RunPod Serverless endpoint '{0}' to allow up to {1} concurrent worker(s)? This changes your remote RunPod configuration and may increase GPU billing during batches.",
+    runpodApplyRemoteDone: "RunPod Serverless endpoint updated to max {0} worker(s).",
     dataDirSection: "Data storage folder",
     dataDirActive: "Active folder",
     dataDirInputLabel: "Folder path",
@@ -633,6 +697,37 @@ export const translations: Record<Language, Translations> = {
     s3EndpointNotFound: "Endpoint non trovato in questo account RunPod",
     save: "Salva",
     saving: "Salvataggio…",
+    close: "Chiudi",
+    settingsGroupLocal: "ForgeHub (Locale)",
+    settingsGroupRemote: "Remoto e Integrazioni",
+    settingsTabLocal: "Aspetto e Interfaccia",
+    settingsTabStorage: "Archiviazione e Dati",
+    settingsTabRunpod: "RunPod e S3",
+    settingsTabLlm: "Assistente Prompt (LLM)",
+    settingsUnsavedChanges: "Modifiche remote/backend non salvate",
+    settingsLocalAutoSaved: "Le preferenze locali si applicano subito",
+    settingsStatusConfigured: "Configurato",
+    settingsStatusKeyMissing: "API key richiesta",
+    batchConfirmSection: "Conferma sicurezza lotti",
+    appUpdatesSection: "Applicazione",
+    runpodConcurrencySection: "Concorrenza job e worker RunPod",
+    runpodModeServerless: "Serverless",
+    runpodModePod: "Pod (coda sequenziale)",
+    runpodRemoteWorkersLabel: "Max worker remoti",
+    runpodRemoteWorkersBadge: "Max {0} worker",
+    runpodCheckEndpoint: "Aggiorna da RunPod",
+    runpodMatchRemote: "Allinea a RunPod ({0})",
+    runpodSetToOne: "Imposta a 1",
+    runpodPodConcurrencyHint: "I Pod eseguono ComfyUI in sequenza (1 job alla volta). Tenere la concorrenza locale a 1 evita lunghe attese in coda.",
+    runpodAboveRemoteHint: "La concorrenza locale ({0}) supera il limite attuale dei worker ({1}). I job extra attenderanno in coda su RunPod finché non aumenti i worker sotto.",
+    runpodHighConcurrencyHint: "Una concorrenza elevata può avviare più worker GPU contemporaneamente, aumentando i costi di cold-start e utilizzo.",
+    runpodRemoteScaleTitle: "Aggiorna max worker Serverless su RunPod",
+    runpodRemoteScaleHint: "Aggiorna direttamente workers.max sull'endpoint Serverless RunPod (1–50). Influisce su tutti i client collegati.",
+    runpodSyncLocalCheckbox: "Imposta anche i job concorrenti locali di ForgeHub su questo valore",
+    runpodApplyRemoteWorkers: "Applica su RunPod",
+    runpodApplyingRemoteWorkers: "Aggiornamento…",
+    runpodApplyRemoteConfirm: "Aggiornare l'endpoint RunPod Serverless '{0}' fino a {1} worker concorrenti? Modifica la configurazione remota su RunPod e può aumentare i costi GPU nei lotti.",
+    runpodApplyRemoteDone: "Endpoint RunPod Serverless aggiornato a max {0} worker.",
     dataDirSection: "Cartella archiviazione dati",
     dataDirActive: "Cartella attiva",
     dataDirInputLabel: "Percorso cartella",
@@ -859,6 +954,37 @@ export const translations: Record<Language, Translations> = {
     s3EndpointNotFound: "Endpoint no encontrado en esta cuenta de RunPod",
     save: "Guardar",
     saving: "Guardando…",
+    close: "Cerrar",
+    settingsGroupLocal: "ForgeHub (Local)",
+    settingsGroupRemote: "Remoto e Integraciones",
+    settingsTabLocal: "Visual e Interfaz",
+    settingsTabStorage: "Almacenamiento y Datos",
+    settingsTabRunpod: "RunPod y S3",
+    settingsTabLlm: "Asistente Prompt (LLM)",
+    settingsUnsavedChanges: "Cambios remotos/backend sin guardar",
+    settingsLocalAutoSaved: "Las preferencias locales se aplican al instante",
+    settingsStatusConfigured: "Configurado",
+    settingsStatusKeyMissing: "API key requerida",
+    batchConfirmSection: "Confirmación de seguridad de lotes",
+    appUpdatesSection: "Aplicación",
+    runpodConcurrencySection: "Concurrencia de trabajos y workers RunPod",
+    runpodModeServerless: "Serverless",
+    runpodModePod: "Pod (cola secuencial)",
+    runpodRemoteWorkersLabel: "Máx. workers remotos",
+    runpodRemoteWorkersBadge: "Máx. {0} worker(s)",
+    runpodCheckEndpoint: "Actualizar desde RunPod",
+    runpodMatchRemote: "Igualar a RunPod ({0})",
+    runpodSetToOne: "Poner en 1",
+    runpodPodConcurrencyHint: "Los Pods ejecutan ComfyUI secuencialmente (1 trabajo a la vez). Mantener la concurrencia local en 1 evita largas esperas en cola.",
+    runpodAboveRemoteHint: "La concurrencia local ({0}) supera el límite actual de workers ({1}). Los trabajos extra esperarán en la cola de RunPod salvo que aumentes el máximo abajo.",
+    runpodHighConcurrencyHint: "Una concurrencia alta puede iniciar varios workers GPU a la vez y multiplicar los costos de arranque y uso.",
+    runpodRemoteScaleTitle: "Actualizar máx. workers Serverless en RunPod",
+    runpodRemoteScaleHint: "Actualiza directamente workers.max en tu endpoint Serverless de RunPod (1–50). Afecta a todos los clientes de este endpoint.",
+    runpodSyncLocalCheckbox: "También ajustar los trabajos concurrentes locales de ForgeHub a este valor",
+    runpodApplyRemoteWorkers: "Aplicar en RunPod",
+    runpodApplyingRemoteWorkers: "Actualizando…",
+    runpodApplyRemoteConfirm: "¿Actualizar el endpoint RunPod Serverless '{0}' para permitir hasta {1} worker(s) concurrentes? Esto modifica tu configuración remota en RunPod y puede aumentar el costo de GPU en lotes.",
+    runpodApplyRemoteDone: "Endpoint RunPod Serverless actualizado a máx. {0} worker(s).",
     dataDirSection: "Carpeta de almacenamiento de datos",
     dataDirActive: "Carpeta activa",
     dataDirInputLabel: "Ruta de la carpeta",

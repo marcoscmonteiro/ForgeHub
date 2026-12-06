@@ -73,7 +73,7 @@ class ExecuteRequest(BaseModel):
     extra_data: dict[str, Any] = Field(default_factory=dict)
     client_id: str | None = None
     repeat_count: int = Field(default=1, ge=1, le=500)
-    max_in_flight: int | None = Field(default=None, ge=1, le=10)
+    max_in_flight: int | None = Field(default=None, ge=1, le=50)
 
 
 class ExecuteResponse(BaseModel):
@@ -185,3 +185,9 @@ class BatchListResponse(BaseModel):
 class OutputJobResponse(BaseModel):
     source: Literal["job_store", "embedded_meta", "none"]
     job: JobRecord | None = None
+
+
+class UpdateEndpointWorkersRequest(BaseModel):
+    endpoint_id: str = ""
+    workers_max: int = Field(..., ge=1, le=50)
+    api_key: str | None = None

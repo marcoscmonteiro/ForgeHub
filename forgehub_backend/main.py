@@ -56,6 +56,7 @@ from forgehub_backend.models import (
     JobOutput,
     JobRecord,
     OutputJobResponse,
+    UpdateEndpointWorkersRequest,
     WorkflowListResponse,
     WorkflowMeta,
 )
@@ -441,6 +442,25 @@ async def runpod_endpoint_storage(endpoint_id: str = "", api_key: str = ""):
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+@app.patch("/runpod/endpoint-workers")
+async def runpod_endpoint_workers(body: UpdateEndpointWorkersRequest):
+    from forgehub_backend.runpod_client import update_serverless_workers
+    target = (body.endpoint_id or SETTINGS.runpod_endpoint_id or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Endpoint ID not set")
+    if is_direct_url(target):
+        raise HTTPException(
+            status_code=400,
+            detail="Remote worker scaling is only supported for RunPod Serverless endpoints, not Pod URLs.",
+        )
+    try:
+        return await update_serverless_workers(target, body.workers_max, body.api_key or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
 @app.get("/workflows")
 async def list_workflows() -> WorkflowListResponse:
     catalog = _get_catalog()
@@ -783,7 +803,7 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
         status="running",
         total_count=request.repeat_count,
         submitted_count=0,
-        max_in_flight=max(1, min(10, int(max_in_flight))),
+        max_in_flight=max(1, min(50, int(max_in_flight))),
         created_at=time.time(),
         request={
             "parameters": dict(request.parameters or {}),

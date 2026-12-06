@@ -558,6 +558,8 @@ async def test_fetch_serverless_extracts_storage_metadata():
     assert len(eps) == 1
     assert eps[0]["networkVolumeId"] == "qz5atm8f7d"
     assert eps[0]["datacenter"] == "eur-is-1"
+    assert eps[0]["workers"] == 1
+    assert eps[0]["workersMin"] is None
 
 
 @pytest.mark.asyncio
@@ -612,6 +614,8 @@ async def test_detect_endpoint_storage_matches_serverless_and_pod(monkeypatch):
                     "networkVolumeId": "qz5atm8f7d",
                     "networkVolumeName": "Minimax H3 - eur-is-1",
                     "datacenter": "eur-is-1",
+                    "workers": 4,
+                    "workersMin": 0,
                 },
                 {
                     "id": "https://scmm08mwlkrq5k-8000.proxy.runpod.net",
@@ -631,6 +635,8 @@ async def test_detect_endpoint_storage_matches_serverless_and_pod(monkeypatch):
     assert sv["found"] is True
     assert sv["networkVolumeId"] == "qz5atm8f7d"
     assert sv["datacenter"] == "eur-is-1"
+    assert sv["workers"] == 4
+    assert sv["workersMin"] == 0
 
     pod = await runpod_client.detect_endpoint_storage("https://scmm08mwlkrq5k-8000.proxy.runpod.net/", "rpa_test")
     assert pod["found"] is True
@@ -641,3 +647,88 @@ async def test_detect_endpoint_storage_matches_serverless_and_pod(monkeypatch):
     assert missing["found"] is False
     assert missing["networkVolumeId"] == ""
     assert missing["datacenter"] == ""
+    assert missing["workers"] is None
+
+
+@pytest.mark.asyncio
+async def test_update_serverless_workers_patch_and_validation(monkeypatch):
+    import json
+    from forgehub_backend import runpod_client
+
+    captured = {}
+
+    class FakeResp:
+        ok = True
+        status = 200
+        async def text(self):
+            return json.dumps({"id": "ep123", "workers": {"min": 0, "max": 6}})
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            captured["headers"] = kwargs.get("headers")
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def patch(self, url, **kwargs):
+            captured["url"] = url
+            captured["json"] = kwargs.get("json")
+            return FakeResp()
+
+    monkeypatch.setattr(runpod_client.aiohttp, "ClientSession", FakeSession)
+
+    res = await runpod_client.update_serverless_workers("ep123", 6, api_key="rpa_secret")
+    assert captured["url"] == "https://api.runpod.io/v2/serverless/ep123"
+    assert captured["json"] == {"workers": {"max": 6}}
+    assert captured["headers"]["Authorization"] == "Bearer rpa_secret"
+    assert res == {"endpointId": "ep123", "workersMax": 6, "workersMin": 0}
+
+    with pytest.raises(ValueError, match="Serverless"):
+        await runpod_client.update_serverless_workers("https://abc-8000.proxy.runpod.net", 2, api_key="rpa_secret")
+
+    with pytest.raises(ValueError, match="between 1 and 50"):
+        await runpod_client.update_serverless_workers("ep123", 0, api_key="rpa_secret")
+
+    with pytest.raises(ValueError, match="between 1 and 50"):
+        await runpod_client.update_serverless_workers("ep123", 51, api_key="rpa_secret")
+
+
+def test_patch_endpoint_workers_route_and_high_batch_concurrency(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from forgehub_backend import config as cfg
+    from forgehub_backend import runpod_client
+    from forgehub_backend.main import app
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "batch_concurrency", 1)
+    monkeypatch.setattr(SETTINGS, "runpod_endpoint_id", "ep_default")
+    monkeypatch.setattr(cfg, "SETTINGS_FILE", tmp_path / "settings.json")
+
+    async def fake_update(endpoint_id, workers_max, api_key=None):
+        if endpoint_id == "fail_ep":
+            raise RuntimeError("RunPod workers update HTTP 403: forbidden")
+        return {"endpointId": endpoint_id, "workersMax": workers_max, "workersMin": 0}
+
+    monkeypatch.setattr(runpod_client, "update_serverless_workers", fake_update)
+
+    with TestClient(app) as client:
+        r_ok = client.patch("/runpod/endpoint-workers", json={"endpoint_id": "ep_sv", "workers_max": 12})
+        assert r_ok.status_code == 200
+        assert r_ok.json() == {"endpointId": "ep_sv", "workersMax": 12, "workersMin": 0}
+
+        r_pod = client.patch(
+            "/runpod/endpoint-workers",
+            json={"endpoint_id": "https://pod1-8000.proxy.runpod.net", "workers_max": 3},
+        )
+        assert r_pod.status_code == 400
+
+        r_zero = client.patch("/runpod/endpoint-workers", json={"endpoint_id": "ep_sv", "workers_max": 0})
+        assert r_zero.status_code == 422
+
+        r_err = client.patch("/runpod/endpoint-workers", json={"endpoint_id": "fail_ep", "workers_max": 4})
+        assert r_err.status_code == 502
+
+        r_set = client.put("/settings", json={"batch_concurrency": 20})
+        assert r_set.status_code == 200
+        assert r_set.json()["batch_concurrency"] == 20
+        assert SETTINGS.batch_concurrency == 20

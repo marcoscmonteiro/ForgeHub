@@ -117,6 +117,7 @@ export interface RunpodEndpoint {
   name: string;
   gpus: string;
   workers?: number;
+  workersMin?: number | null;
   kind?: "serverless" | "pod";
   status?: string;
   port8000?: boolean;
@@ -138,7 +139,15 @@ export interface RunpodStorageDetection {
   networkVolumeId: string;
   networkVolumeName?: string;
   datacenter: string;
+  workers?: number | null;
+  workersMin?: number | null;
   warnings?: string[];
+}
+
+export interface RunpodWorkersUpdateResponse {
+  endpointId: string;
+  workersMax: number;
+  workersMin?: number | null;
 }
 
 export type DataDirSource = "default" | "config" | "cli" | "env" | "fallback";
@@ -418,6 +427,22 @@ export class ForgeHubClient {
     if (apiKey) params.set("api_key", apiKey);
     const qs = params.toString() ? `?${params.toString()}` : "";
     return this.request<RunpodStorageDetection>(`/runpod/endpoint-storage${qs}`);
+  }
+
+  async updateRunpodWorkers(
+    workersMax: number,
+    endpointId?: string,
+    apiKey?: string
+  ): Promise<RunpodWorkersUpdateResponse> {
+    return this.request<RunpodWorkersUpdateResponse>("/runpod/endpoint-workers", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint_id: endpointId || "",
+        workers_max: workersMax,
+        api_key: apiKey || undefined,
+      }),
+    });
   }
 
   async listWildcards(): Promise<string[]> {

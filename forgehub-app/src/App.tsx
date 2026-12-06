@@ -9,7 +9,7 @@ import OutputsGallery, { GALLERY_PAGE_SIZES, GalleryPaginationMode } from "./com
 import OutputLightbox from "./components/OutputLightbox";
 import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb";
 import RecipeForm from "./components/RecipeForm";
-import SettingsDialog from "./components/SettingsDialog";
+import SettingsDialog, { SettingsSection } from "./components/SettingsDialog";
 import Sidebar from "./components/Sidebar";
 import { LangContext, Language, format, getStoredLang, storeLang, useT } from "./i18n";
 
@@ -254,6 +254,7 @@ export default function App() {
   previewKeyRef.current = previewKey;
   const [heroDims, setHeroDims] = useState<{ w: number; h: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection | null>(null);
   const [onboarding, setOnboarding] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -970,7 +971,7 @@ export default function App() {
               { id: "jobs-history", icon: <History size={17} />, title: t.jobsHistory, active: historyOpen, badge: activeJobs.length > 0 ? activeJobs.length : undefined, onClick: () => setHistoryOpen((o) => !o) },
               { id: "gallery", icon: <Images size={17} />, title: t.outputsTitle, active: galleryOpen, onClick: () => setGalleryOpen((o) => !o) },
               { id: "chat", icon: <MessageSquare size={17} />, title: t.promptAssist, active: chatOpen, onClick: () => setChatOpen((o) => !o) },
-              { id: "settings", icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => setSettingsOpen(true) },
+              { id: "settings", icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => { setSettingsInitialSection(null); setSettingsOpen(true); } },
             ]).map((b) => (
               <button
                 key={b.id}
@@ -1100,7 +1101,10 @@ export default function App() {
             </span>
             <span className="flex shrink-0 items-center gap-2">
               <button
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => {
+                  setSettingsInitialSection("storage");
+                  setSettingsOpen(true);
+                }}
                 className="rounded-md border border-warning/50 bg-warning/15 px-2.5 py-1 text-[10px] font-semibold text-warning transition-colors hover:bg-warning/25"
               >
                 {t.dataDirOpenSettings}
@@ -1427,6 +1431,7 @@ export default function App() {
       <SettingsDialog
         client={client}
         open={settingsOpen}
+        initialSection={settingsInitialSection}
         onClose={() => setSettingsOpen(false)}
         onSaved={setEndpointId}
         onDataDirChanged={(s) => void handleDataDirChanged(s)}

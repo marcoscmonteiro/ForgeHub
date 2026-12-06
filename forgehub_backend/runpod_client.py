@@ -7,7 +7,7 @@ from typing import Any
 
 import aiohttp
 
-from forgehub_backend.config import SETTINGS, runpod_base_url_for
+from forgehub_backend.config import SETTINGS, is_direct_url, runpod_base_url_for
 
 
 TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
@@ -131,6 +131,7 @@ async def _fetch_serverless(session: aiohttp.ClientSession) -> list[dict[str, An
             "name": ep.get("name", ""),
             "gpus": ",".join(ep.get("gpu", {}).get("pools") or []),
             "workers": (ep.get("workers") or {}).get("max"),
+            "workersMin": (ep.get("workers") or {}).get("min"),
             "createdAt": ep.get("createdAt", ""),
             "kind": "serverless",
             "networkVolumeId": _extract_network_volume_id(ep),
@@ -258,6 +259,8 @@ async def detect_endpoint_storage(
             "networkVolumeId": "",
             "networkVolumeName": "",
             "datacenter": "",
+            "workers": None,
+            "workersMin": None,
             "warnings": warnings,
         }
 
@@ -269,7 +272,62 @@ async def detect_endpoint_storage(
         "networkVolumeId": matched.get("networkVolumeId", ""),
         "networkVolumeName": matched.get("networkVolumeName", ""),
         "datacenter": matched.get("datacenter", ""),
+        "workers": matched.get("workers"),
+        "workersMin": matched.get("workersMin"),
         "warnings": warnings,
+    }
+
+
+async def update_serverless_workers(
+    endpoint_id: str,
+    workers_max: int,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Update workers.max on a RunPod Serverless endpoint via REST API v2."""
+    target = (endpoint_id or "").strip().rstrip("/")
+    if not target:
+        raise ValueError("Endpoint ID not set")
+    if is_direct_url(target):
+        raise ValueError("Remote worker scaling is only supported for RunPod Serverless endpoints, not Pod URLs.")
+    workers_int = int(workers_max)
+    if workers_int < 1 or workers_int > 50:
+        raise ValueError("workers_max must be between 1 and 50")
+
+    key = (api_key or SETTINGS.runpod_api_key or "").strip()
+    if not key:
+        raise RuntimeError("RunPod API key not set")
+
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=20),
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+    ) as session:
+        async with session.patch(
+            f"https://api.runpod.io/v2/serverless/{target}",
+            json={"workers": {"max": workers_int}},
+        ) as resp:
+            body = await resp.text()
+            if not resp.ok:
+                raise RuntimeError(f"RunPod workers update HTTP {resp.status}: {body[:240]}")
+
+    parsed: dict[str, Any] = {}
+    if body:
+        try:
+            raw = json.loads(body)
+            if isinstance(raw, dict):
+                parsed = raw
+        except json.JSONDecodeError:
+            parsed = {}
+
+    workers_obj = parsed.get("workers") if isinstance(parsed.get("workers"), dict) else {}
+    actual_max = workers_obj.get("max") or parsed.get("workersMax") or workers_int
+    actual_min = workers_obj.get("min") if "min" in workers_obj else parsed.get("workersMin")
+    return {
+        "endpointId": target,
+        "workersMax": int(actual_max),
+        "workersMin": actual_min,
     }
 
 
