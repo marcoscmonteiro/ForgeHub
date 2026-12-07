@@ -266,3 +266,71 @@ def test_cleanup_keep_settings_false_clears_settings_and_preserves_bootstrap_dat
 
     boot_saved = json.loads((clean_storage_env / "settings.json").read_text(encoding="utf-8"))
     assert boot_saved == {"data_dir": str(tmp_path / "missing_fallback")}
+
+
+def test_cleanup_preserve_favorites_keeps_favorite_files_tags_collections_and_jobs(
+    clean_storage_env: Path,
+):
+    storage = clean_storage_env / "storage"
+    _populate_storage(storage)
+    (storage / "outputs" / "img1.png.meta.json").write_text(
+        json.dumps({"app": "forgehub", "parameters": {"prompt": "keep me"}}),
+        encoding="utf-8",
+    )
+
+    with TestClient(app) as client:
+        store = app.state.backend.store
+        store.create_job(JobRecord(
+            job_id="fav-job",
+            workflow_id="wf1",
+            status="success",
+            created_at=time.time(),
+            outputs=[JobOutput(filename="img1.png", url="/outputs/img1.png")],
+        ))
+        store.create_job(JobRecord(
+            job_id="disp-job",
+            workflow_id="wf1",
+            status="success",
+            created_at=time.time(),
+            outputs=[JobOutput(filename="vid1.mp4", subfolder="sub", url="/outputs/vid1.mp4?subfolder=sub")],
+        ))
+        client.patch("/outputs/img1.png/favorite", json={"favorite": True})
+        client.patch("/outputs/img1.png/annotations", json={"tags": ["keep"], "notes": "Favorite note"})
+        col_id = client.post("/library/collections", json={"name": "Kept"}).json()["collection_id"]
+        client.post(f"/library/collections/{col_id}/items", json={"items": [{"filename": "img1.png", "subfolder": ""}]})
+
+        summary = client.get("/settings/storage/cleanup-summary").json()
+        assert summary["favorites"]["items"] == 1
+        assert summary["favorites"]["files"] == 2  # img1.png + img1.png.meta.json
+
+        res = client.post(
+            "/settings/storage/cleanup",
+            json={"confirm": "YES", "keep_settings": True, "preserve_favorites": True},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["preserve_favorites"] is True
+        assert body["preserved_favorites"] == 1
+
+        # Favorite file & sidecar remain; non-favorite, uploads, and thumbs are deleted
+        assert (storage / "outputs" / "img1.png").is_file()
+        assert (storage / "outputs" / "img1.png.meta.json").is_file()
+        assert not (storage / "outputs" / "sub" / "vid1.mp4").exists()
+        assert not (storage / "uploads" / "ref.jpg").exists()
+        assert not (storage / "thumbs" / "t1.jpg").exists()
+
+        # Favorite metadata, collection, and linked job survived while disposable job was pruned
+        lib = client.get("/library/items").json()
+        assert lib["total"] == 1
+        assert lib["items"][0]["filename"] == "img1.png"
+        assert lib["items"][0]["tags"] == ["keep"]
+        assert lib["items"][0]["notes"] == "Favorite note"
+        assert col_id in lib["items"][0]["collection_ids"]
+        surviving_jobs = {j["job_id"] for j in client.get("/jobs").json()["jobs"]}
+        assert "fav-job" in surviving_jobs
+        assert "disp-job" not in surviving_jobs
+
+        # Portuguese lang setting persists cleanly
+        r_lang = client.put("/settings", json={"lang": "pt"})
+        assert r_lang.status_code == 200
+        assert r_lang.json()["lang"] == "pt"

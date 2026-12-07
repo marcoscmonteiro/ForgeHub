@@ -16,6 +16,7 @@ import {
 } from "./api";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
+import ExportMediaModal from "./components/ExportMediaModal";
 import JobsHistoryDrawer from "./components/JobsHistoryDrawer";
 import LibrarySidebar, { DEFAULT_LIBRARY_FILTERS, LibraryFilters } from "./components/LibrarySidebar";
 import type { AppMode } from "./components/ModeSwitcher";
@@ -312,7 +313,7 @@ export default function App() {
         : [];
       const remoteDefault = Boolean(s.favorites_only_default);
       const remoteLang: Language =
-        s.lang === "it" || s.lang === "es" || s.lang === "en" ? s.lang : "en";
+        s.lang === "it" || s.lang === "es" || s.lang === "pt" || s.lang === "en" ? s.lang : "en";
       const remoteGalleryMode: GalleryPaginationMode =
         s.outputs_pagination_mode === "paged" ? "paged" : "continuous";
       const remotePageSize =
@@ -1264,6 +1265,65 @@ export default function App() {
     [client, refreshLibraryFacets]
   );
 
+  const [exportModalState, setExportModalState] = useState<{
+    open: boolean;
+    scope: "items" | "favorites" | "collection";
+    items: OutputFile[];
+    collectionId?: string;
+  }>({ open: false, scope: "favorites", items: [] });
+
+  const revealOutputFile = useCallback(
+    async (o: OutputFile) => {
+      try {
+        const bridge = (window as { forgehub?: ForgehubBridge }).forgehub;
+        const canElectron = typeof bridge?.revealFile === "function";
+        const res = await client.revealOutput(o, !canElectron);
+        if (canElectron && res.path) {
+          await bridge!.revealFile!(res.path);
+        }
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client]
+  );
+
+  const openOutputsFolder = useCallback(async () => {
+    try {
+      const bridge = (window as { forgehub?: ForgehubBridge }).forgehub;
+      const canElectron = typeof bridge?.openPath === "function";
+      const res = await client.openOutputsDir(!canElectron);
+      if (canElectron && res.path) {
+        await bridge!.openPath!(res.path);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [client]);
+
+  const renameOutputFile = useCallback(
+    async (o: LibraryItem, newName: string): Promise<LibraryItem | null> => {
+      const oldKey = `${o.subfolder}/${o.filename}`;
+      const updated = await client.renameOutput(o, newName);
+      setOutputs((prev) => prev.map((it) => (`${it.subfolder}/${it.filename}` === oldKey ? updated : it)));
+      setLightboxState((prev) => {
+        if (!prev) return null;
+        const matchCurrent = `${prev.output.subfolder}/${prev.output.filename}` === oldKey;
+        return {
+          ...prev,
+          output: matchCurrent ? updated : prev.output,
+          list: prev.list.map((it) => (`${it.subfolder}/${it.filename}` === oldKey ? updated : it)),
+        };
+      });
+      void refreshHeroOutputs();
+      void refreshLibraryFacets();
+      setOutputsRefreshToken((n) => n + 1);
+      setHistoryRefreshToken((n) => n + 1);
+      return updated;
+    },
+    [client, refreshHeroOutputs, refreshLibraryFacets]
+  );
+
   const imageParam = (workflow?.parameters || []).find((p) => p.type === "images");
   const audioParam = (workflow?.parameters || []).find((p) => p.type === "audio");
   const videoParam = (workflow?.parameters || []).find((p) => p.type === "video");
@@ -1547,6 +1607,15 @@ export default function App() {
           reindexing={reindexing}
           reindexNotice={reindexNotice}
           onReindex={() => void handleReindexLibrary()}
+          onOpenOutputsFolder={() => void openOutputsFolder()}
+          onOpenExport={() =>
+            setExportModalState({
+              open: true,
+              scope: libraryFilters.collectionId ? "collection" : "favorites",
+              items: [],
+              collectionId: libraryFilters.collectionId || undefined,
+            })
+          }
           onCreateCollection={handleCreateCollection}
           onRenameCollection={handleRenameCollection}
           onDeleteCollection={handleDeleteCollection}
@@ -1610,6 +1679,16 @@ export default function App() {
             setHistoryExternalQuery({ q: jobId ?? "", seq: historyQuerySeqRef.current });
             setHistoryOpen(true);
           }}
+          onRevealInFolder={(o) => void revealOutputFile(o)}
+          onRenameOutput={renameOutputFile}
+          onOpenExport={(targetItems) =>
+            setExportModalState({
+              open: true,
+              scope: targetItems.length > 0 ? "items" : "favorites",
+              items: targetItems,
+              collectionId: libraryFilters.collectionId || undefined,
+            })
+          }
           onChanged={() => {
             void refreshHeroOutputs();
             void refreshLibraryFacets();
@@ -2063,6 +2142,7 @@ export default function App() {
           }
         }}
         onCancelJob={cancelJob}
+        onRevealInFolder={(o) => void revealOutputFile(o)}
         onToggleFavorite={async (o) => {
           await toggleOutputFavorite(o);
         }}
@@ -2131,6 +2211,17 @@ export default function App() {
         onBatchConfirmThresholdChange={setBatchConfirmThreshold}
         favoritesOnlyDefault={favoritesOnlyDefault}
         onFavoritesOnlyDefaultChange={setFavoritesOnlyDefault}
+      />
+
+      <ExportMediaModal
+        open={exportModalState.open}
+        client={client}
+        initialScope={exportModalState.scope}
+        selectedItems={exportModalState.items}
+        favoritesCount={libraryFacets?.favorites ?? 0}
+        collections={libraryFacets?.collections ?? []}
+        initialCollectionId={exportModalState.collectionId}
+        onClose={() => setExportModalState((prev) => ({ ...prev, open: false }))}
       />
     </div>
     </LangContext.Provider>

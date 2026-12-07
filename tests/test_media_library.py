@@ -655,3 +655,171 @@ def test_library_timeline_sparse_dates_filters_and_timezone(tmp_path: Path, monk
         r_items = client.get(f"/library/items?date_from={day_start}&date_to={day_end}").json()
         assert r_items["total"] == 1
         assert r_items["items"][0]["filename"] == "new_clip.mp4"
+
+
+def test_rename_output_syncs_disk_sidecar_db_tags_collections_and_jobs(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+    orig = out / "take_01.mp4"
+    orig.write_bytes(b"video-bytes")
+    write_output_meta(orig, {"app": "forgehub", "parameters": {"prompt": "cinematic neon"}})
+    other = out / "existing_clip.mp4"
+    other.write_bytes(b"other")
+
+    with TestClient(app) as client:
+        store = app.state.backend.store
+        store.create_job(JobRecord(
+            job_id="job-ren-1",
+            workflow_id="wf1",
+            workflow_name="WF 1",
+            status="success",
+            created_at=time.time(),
+            outputs=[JobOutput(filename="take_01.mp4", url="/outputs/take_01.mp4")],
+        ))
+        client.post("/library/reindex")
+        client.patch("/outputs/take_01.mp4/favorite", json={"favorite": True})
+        client.patch("/outputs/take_01.mp4/annotations", json={"tags": ["final"], "notes": "Keep this"})
+        col_id = client.post("/library/collections", json={"name": "Reels"}).json()["collection_id"]
+        client.post(f"/library/collections/{col_id}/items", json={"items": [{"filename": "take_01.mp4", "subfolder": ""}]})
+
+        # Conflict on existing name
+        r_conflict = client.post("/outputs/take_01.mp4/rename", json={"new_name": "existing_clip"})
+        assert r_conflict.status_code == 409
+
+        # Invalid traversal rejected
+        r_bad = client.post("/outputs/take_01.mp4/rename", json={"new_name": "../hack"})
+        assert r_bad.status_code == 400
+
+        # Valid rename preserves extension (.mp4 even when omitted or different suffix passed)
+        r_ok = client.post("/outputs/take_01.mp4/rename", json={"new_name": "cena04_master"})
+        assert r_ok.status_code == 200
+        renamed_item = r_ok.json()
+        assert renamed_item["filename"] == "cena04_master.mp4"
+        assert renamed_item["is_favorite"] is True
+        assert renamed_item["tags"] == ["final"]
+        assert renamed_item["notes"] == "Keep this"
+        assert col_id in renamed_item["collection_ids"]
+
+        assert not orig.exists()
+        assert (out / "cena04_master.mp4").is_file()
+        assert not (out / "take_01.mp4.meta.json").exists()
+        assert (out / "cena04_master.mp4.meta.json").is_file()
+
+        # FTS5 searches new name and finds 1, old name finds 0
+        assert client.get("/library/items?q=cena04_master").json()["total"] == 1
+        assert client.get("/library/items?q=take_01").json()["total"] == 0
+
+        # Job outputs_json updated too
+        job = client.get("/outputs/cena04_master.mp4/job").json()["job"]
+        assert job is not None
+        assert job["outputs"][0]["filename"] == "cena04_master.mp4"
+
+
+def test_export_reveal_and_exclude_favorites(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+    f_fav = out / "hero.png"
+    f_fav.write_bytes(b"hero-data")
+    write_output_meta(f_fav, {"app": "forgehub", "parameters": {"prompt": "hero"}})
+    f_reg = out / "draft.png"
+    f_reg.write_bytes(b"draft-data")
+
+    export_dir = tmp_path / "external_export"
+
+    with TestClient(app) as client:
+        client.patch("/outputs/hero.png/favorite", json={"favorite": True})
+        col_id = client.post("/library/collections", json={"name": "ExportCol"}).json()["collection_id"]
+        client.post(f"/library/collections/{col_id}/items", json={"items": [{"filename": "draft.png", "subfolder": ""}]})
+
+        # Reveal & open-outputs-dir validation (open_on_host=False so no GUI pops up in tests)
+        r_rev = client.post("/outputs/hero.png/reveal", json={"open_on_host": False})
+        assert r_rev.status_code == 200
+        assert Path(r_rev.json()["path"]) == f_fav.resolve()
+        assert client.post("/outputs/missing.png/reveal", json={"open_on_host": False}).status_code == 404
+        r_dir = client.post("/library/open-outputs-dir", json={"open_on_host": False})
+        assert r_dir.status_code == 200
+        assert Path(r_dir.json()["path"]) == out.resolve()
+
+        # exclude_favorites on items and timeline
+        r_ex = client.get("/library/items?exclude_favorites=true").json()
+        assert [it["filename"] for it in r_ex["items"]] == ["draft.png"]
+        assert client.get("/library/timeline?exclude_favorites=true").json()["total"] == 1
+
+        # Reject export into outputs directory itself
+        assert (
+            client.post(
+                "/library/export",
+                json={"destination_dir": str(out), "scope": "favorites"},
+            ).status_code
+            == 400
+        )
+
+        # Export favorites with meta sidecar
+        e1 = client.post(
+            "/library/export",
+            json={
+                "destination_dir": str(export_dir),
+                "scope": "favorites",
+                "include_meta": True,
+                "conflict": "skip",
+            },
+        )
+        assert e1.status_code == 200
+        assert e1.json()["copied"] == 1
+        assert (export_dir / "hero.png").is_file()
+        assert (export_dir / "hero.png.meta.json").is_file()
+
+        # Re-exporting same item with skip skips it; with rename creates hero_1.png
+        e_skip = client.post(
+            "/library/export",
+            json={
+                "destination_dir": str(export_dir),
+                "scope": "items",
+                "items": [{"filename": "hero.png", "subfolder": ""}],
+                "conflict": "skip",
+            },
+        )
+        assert e_skip.json()["copied"] == 0
+        assert e_skip.json()["skipped"] == 1
+
+        e_ren = client.post(
+            "/library/export",
+            json={
+                "destination_dir": str(export_dir),
+                "scope": "items",
+                "items": [{"filename": "hero.png", "subfolder": ""}],
+                "conflict": "rename",
+            },
+        )
+        assert e_ren.json()["copied"] == 1
+        assert (export_dir / "hero_1.png").is_file()
+
+        # Collection scope export
+        e_col = client.post(
+            "/library/export",
+            json={
+                "destination_dir": str(export_dir),
+                "scope": "collection",
+                "collection_id": col_id,
+            },
+        )
+        assert e_col.json()["copied"] == 1
+        assert (export_dir / "draft.png").is_file()

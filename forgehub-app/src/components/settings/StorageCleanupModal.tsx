@@ -11,6 +11,8 @@ interface Props {
   summary: StorageCleanupSummary | null;
   keepSettings: boolean;
   onKeepSettingsChange: (keep: boolean) => void;
+  preserveFavorites: boolean;
+  onPreserveFavoritesChange: (preserve: boolean) => void;
   confirmText: string;
   onConfirmTextChange: (text: string) => void;
   error: string;
@@ -25,6 +27,8 @@ export default function StorageCleanupModal({
   summary,
   keepSettings,
   onKeepSettingsChange,
+  preserveFavorites,
+  onPreserveFavoritesChange,
   confirmText,
   onConfirmTextChange,
   error,
@@ -88,17 +92,32 @@ export default function StorageCleanupModal({
 
             {(() => {
               const cats = summary.categories;
-              const totals = keepSettings
-                ? summary.totals_keep_settings
-                : summary.totals_reset_all;
+              const favInfo = summary.favorites;
+              const hasFavs = (favInfo?.items ?? 0) > 0;
+              const pfActive = hasFavs && preserveFavorites;
+              const outFilesToDelete = pfActive
+                ? Math.max(0, cats.outputs.files - (favInfo?.files ?? 0))
+                : cats.outputs.files;
+              const outBytesToDelete = pfActive
+                ? Math.max(0, cats.outputs.bytes - (favInfo?.bytes ?? 0))
+                : cats.outputs.bytes;
+              const totals = pfActive
+                ? keepSettings
+                  ? summary.totals_preserve_favorites_keep_settings ?? summary.totals_keep_settings
+                  : summary.totals_preserve_favorites_reset_all ?? summary.totals_reset_all
+                : keepSettings
+                  ? summary.totals_keep_settings
+                  : summary.totals_reset_all;
               const rows = [
-                { label: t.storageCleanupOutputs, files: cats.outputs.files, bytes: cats.outputs.bytes },
+                { label: t.storageCleanupOutputs, files: outFilesToDelete, bytes: outBytesToDelete },
                 { label: t.storageCleanupUploads, files: cats.uploads.files, bytes: cats.uploads.bytes },
                 { label: t.storageCleanupThumbs, files: cats.thumbs.files, bytes: cats.thumbs.bytes },
                 {
-                  label: `${t.storageCleanupDatabase} (${format(t.storageCleanupDatabaseDetail, cats.database.jobs, cats.database.batches)})`,
-                  files: cats.database.files,
-                  bytes: cats.database.bytes,
+                  label: pfActive
+                    ? t.storageCleanupDatabase
+                    : `${t.storageCleanupDatabase} (${format(t.storageCleanupDatabaseDetail, cats.database.jobs, cats.database.batches)})`,
+                  files: pfActive ? 0 : cats.database.files,
+                  bytes: pfActive ? 0 : cats.database.bytes,
                 },
               ];
               if (!keepSettings && cats.settings.exists) {
@@ -119,6 +138,16 @@ export default function StorageCleanupModal({
                         </span>
                       </div>
                     ))}
+                    {hasFavs && favInfo && (
+                      <div className="flex items-center justify-between gap-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-amber-200">
+                        <span className="min-w-0 truncate">
+                          {format(t.storageCleanupFavoritesBadge, favInfo.items, fmtSize(favInfo.bytes))}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] tabular-nums">
+                          {format(t.storageCleanupFilesCount, favInfo.files)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2 font-semibold text-text">
                     <span>{t.storageCleanupTotal}</span>
@@ -133,6 +162,30 @@ export default function StorageCleanupModal({
             <div className="text-[10px] text-faint">
               {t.storageCleanupPreservedHint}
             </div>
+
+            {(summary.favorites?.items ?? 0) > 0 && summary.favorites && (
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-400/35 bg-amber-400/10 px-2.5 py-2 text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={preserveFavorites}
+                  onChange={(e) => onPreserveFavoritesChange(e.target.checked)}
+                  disabled={running}
+                  className="mt-0.5 accent-[var(--color-accent)]"
+                />
+                <span>
+                  <span className="block font-medium text-amber-200">
+                    {format(
+                      t.storageCleanupPreserveFavorites,
+                      summary.favorites.items,
+                      fmtSize(summary.favorites.bytes)
+                    )}
+                  </span>
+                  <span className="block text-[10px] text-amber-200/75">
+                    {t.storageCleanupPreserveFavoritesHint}
+                  </span>
+                </span>
+              </label>
+            )}
 
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-bg-elev/40 px-2.5 py-2 text-[11px]">
               <input

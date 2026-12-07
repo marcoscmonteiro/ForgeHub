@@ -248,6 +248,36 @@ class CollectionItemsRequest(BaseModel):
     items: list[BatchFavoriteItem] = Field(default_factory=list)
 
 
+class RevealOutputRequest(BaseModel):
+    open_on_host: bool = False
+
+
+class RevealOutputResponse(BaseModel):
+    path: str
+    revealed: bool = False
+
+
+class RenameOutputRequest(BaseModel):
+    new_name: str
+
+
+class LibraryExportRequest(BaseModel):
+    destination_dir: str
+    scope: Literal["items", "favorites", "collection"] = "items"
+    items: list[BatchFavoriteItem] = Field(default_factory=list)
+    collection_id: str | None = None
+    include_meta: bool = False
+    conflict: Literal["skip", "rename"] = "skip"
+
+
+class LibraryExportResponse(BaseModel):
+    destination_dir: str
+    copied: int = 0
+    skipped: int = 0
+    errors: list[str] = Field(default_factory=list)
+    total_bytes: int = 0
+
+
 class ReindexResponse(BaseModel):
     scanned: int = 0
     indexed: int = 0

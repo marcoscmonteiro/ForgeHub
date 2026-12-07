@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FolderOpen,
   ImageDown,
   Music,
   PanelRight,
@@ -36,6 +37,7 @@ interface Props {
   onImportJob?: (job: JobRecord) => void | Promise<void>;
   onUsePromptOnly?: (prompt: string) => void;
   onCancelJob?: (jobId: string) => Promise<void>;
+  onRevealInFolder?: (o: OutputFile) => void;
   onToggleFavorite?: (o: OutputFile) => Promise<void>;
   onDelete?: (o: OutputFile) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
@@ -134,6 +136,7 @@ export default function OutputLightbox({
   onImportJob,
   onUsePromptOnly,
   onCancelJob,
+  onRevealInFolder,
   onToggleFavorite,
   onDelete,
   onDeleteJob,
@@ -753,6 +756,16 @@ export default function OutputLightbox({
                 }`}
               >
                 <Star size={15} className={output.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
+              </button>
+            )}
+            {onRevealInFolder && (
+              <button
+                type="button"
+                onClick={() => onRevealInFolder(output)}
+                title={t.libraryShowInFolder}
+                className="flex items-center gap-1.5 rounded-lg border border-border bg-bg-elev px-2.5 py-1.5 font-medium text-muted transition-colors hover:border-accent/50 hover:text-text"
+              >
+                <FolderOpen size={15} />
               </button>
             )}
             <a

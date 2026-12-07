@@ -40,6 +40,8 @@ export interface ForgehubBridge {
   checkForUpdates?: () => Promise<UpdateInfo>;
   openExternal?: (url: string) => void;
   selectDirectory?: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
+  revealFile?: (filePath: string) => Promise<boolean>;
+  openPath?: (dirPath: string) => Promise<boolean>;
 }
 
 export interface ChatChoice {
@@ -179,6 +181,28 @@ export interface LibraryFacetsResponse {
   unlinked_count: number;
 }
 
+export interface RevealOutputResponse {
+  path: string;
+  revealed: boolean;
+}
+
+export interface LibraryExportRequest {
+  destination_dir: string;
+  scope: "items" | "favorites" | "collection";
+  items?: Array<{ filename: string; subfolder: string }>;
+  collection_id?: string;
+  include_meta?: boolean;
+  conflict?: "skip" | "rename";
+}
+
+export interface LibraryExportResponse {
+  destination_dir: string;
+  copied: number;
+  skipped: number;
+  errors: string[];
+  total_bytes: number;
+}
+
 export interface LibraryTimelineDay {
   day: string;
   count: number;
@@ -284,7 +308,7 @@ export interface ForgeHubSettings {
   enhancer_send_images?: boolean;
   favorite_workflows?: string[];
   favorites_only_default?: boolean;
-  lang?: "en" | "it" | "es";
+  lang?: "en" | "it" | "es" | "pt";
   outputs_pagination_mode?: "continuous" | "paged";
   outputs_page_size?: number;
   batch_confirm_threshold?: number;
@@ -323,8 +347,11 @@ export interface StorageCleanupSummary {
     database: StorageCategoryStats & { jobs: number; batches: number };
     settings: StorageCategoryStats & { exists: boolean };
   };
+  favorites?: { items: number; files: number; bytes: number };
   totals_keep_settings: StorageCategoryStats;
   totals_reset_all: StorageCategoryStats;
+  totals_preserve_favorites_keep_settings?: StorageCategoryStats;
+  totals_preserve_favorites_reset_all?: StorageCategoryStats;
 }
 
 export interface StorageCleanupResult {
@@ -332,6 +359,8 @@ export interface StorageCleanupResult {
   deleted_bytes: number;
   skipped_errors: string[];
   keep_settings: boolean;
+  preserve_favorites?: boolean;
+  preserved_favorites?: number;
   settings: ForgeHubSettings;
 }
 
@@ -538,13 +567,18 @@ export class ForgeHubClient {
     return this.request<StorageCleanupSummary>("/settings/storage/cleanup-summary");
   }
 
-  async cleanupStorage(opts: { confirm: string; keepSettings: boolean }): Promise<StorageCleanupResult> {
+  async cleanupStorage(opts: {
+    confirm: string;
+    keepSettings: boolean;
+    preserveFavorites?: boolean;
+  }): Promise<StorageCleanupResult> {
     const res = await this.request<StorageCleanupResult>("/settings/storage/cleanup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         confirm: opts.confirm,
         keep_settings: opts.keepSettings,
+        preserve_favorites: opts.preserveFavorites ?? false,
       }),
     });
     if (typeof res.settings?.data_dir_generation === "number") {
@@ -639,6 +673,7 @@ export class ForgeHubClient {
     q?: string;
     kind?: "all" | "image" | "video" | "audio";
     favoriteOnly?: boolean;
+    excludeFavorites?: boolean;
     workflowId?: string;
     subfolder?: string;
     tag?: string;
@@ -653,6 +688,7 @@ export class ForgeHubClient {
     if (opts.q && opts.q.trim()) sp.set("q", opts.q.trim());
     if (opts.kind && opts.kind !== "all") sp.set("kind", opts.kind);
     if (opts.favoriteOnly) sp.set("favorite_only", "true");
+    if (opts.excludeFavorites) sp.set("exclude_favorites", "true");
     if (opts.workflowId) sp.set("workflow_id", opts.workflowId);
     if (opts.subfolder) sp.set("subfolder", opts.subfolder);
     if (opts.tag) sp.set("tag", opts.tag);
@@ -680,6 +716,7 @@ export class ForgeHubClient {
     q?: string;
     kind?: "all" | "image" | "video" | "audio";
     favoriteOnly?: boolean;
+    excludeFavorites?: boolean;
     workflowId?: string;
     subfolder?: string;
     tag?: string;
@@ -690,6 +727,7 @@ export class ForgeHubClient {
     if (opts.q && opts.q.trim()) sp.set("q", opts.q.trim());
     if (opts.kind && opts.kind !== "all") sp.set("kind", opts.kind);
     if (opts.favoriteOnly) sp.set("favorite_only", "true");
+    if (opts.excludeFavorites) sp.set("exclude_favorites", "true");
     if (opts.workflowId) sp.set("workflow_id", opts.workflowId);
     if (opts.subfolder) sp.set("subfolder", opts.subfolder);
     if (opts.tag) sp.set("tag", opts.tag);
@@ -704,6 +742,53 @@ export class ForgeHubClient {
   async reindexLibrary(force = false): Promise<ReindexResponse> {
     const qs = force ? "?force=true" : "";
     return this.request<ReindexResponse>(`/library/reindex${qs}`, { method: "POST" });
+  }
+
+  async revealOutput(
+    o: Pick<OutputFile, "filename" | "subfolder">,
+    openOnHost = false
+  ): Promise<RevealOutputResponse> {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    return this.request<RevealOutputResponse>(
+      `/outputs/${encodeURIComponent(o.filename)}/reveal${qs}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ open_on_host: openOnHost }),
+      }
+    );
+  }
+
+  async openOutputsDir(openOnHost = false): Promise<RevealOutputResponse> {
+    return this.request<RevealOutputResponse>("/library/open-outputs-dir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ open_on_host: openOnHost }),
+    });
+  }
+
+  async renameOutput(
+    o: Pick<OutputFile, "filename" | "subfolder">,
+    newName: string
+  ): Promise<LibraryItem> {
+    const qs = o.subfolder ? `?subfolder=${encodeURIComponent(o.subfolder)}` : "";
+    const item = await this.request<LibraryItem>(
+      `/outputs/${encodeURIComponent(o.filename)}/rename${qs}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_name: newName }),
+      }
+    );
+    return this.absOutputItem(item);
+  }
+
+  async exportLibraryMedia(req: LibraryExportRequest): Promise<LibraryExportResponse> {
+    return this.request<LibraryExportResponse>("/library/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
   }
 
   async setOutputFavorite(

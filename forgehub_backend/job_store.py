@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -1635,6 +1636,7 @@ class JobStore:
         *,
         kind: str | None = None,
         favorite_only: bool = False,
+        exclude_favorites: bool = False,
         workflow_id: str | None = None,
         subfolder: str | None = None,
         tag: str | None = None,
@@ -1650,6 +1652,8 @@ class JobStore:
             base_params.append(kind_norm)
         if favorite_only:
             base_where.append("m.is_favorite = 1")
+        elif exclude_favorites:
+            base_where.append("m.is_favorite = 0")
         if workflow_id is not None and workflow_id != "":
             if workflow_id == "__none__":
                 base_where.append("m.workflow_id = ''")
@@ -1723,6 +1727,7 @@ class JobStore:
         q: str | None = None,
         kind: str | None = None,
         favorite_only: bool = False,
+        exclude_favorites: bool = False,
         workflow_id: str | None = None,
         subfolder: str | None = None,
         tag: str | None = None,
@@ -1741,6 +1746,7 @@ class JobStore:
         base_where, base_params = self._build_media_where(
             kind=kind,
             favorite_only=favorite_only,
+            exclude_favorites=exclude_favorites,
             workflow_id=workflow_id,
             subfolder=subfolder,
             tag=tag,
@@ -1893,6 +1899,7 @@ class JobStore:
         q: str | None = None,
         kind: str | None = None,
         favorite_only: bool = False,
+        exclude_favorites: bool = False,
         workflow_id: str | None = None,
         subfolder: str | None = None,
         tag: str | None = None,
@@ -1905,6 +1912,7 @@ class JobStore:
         base_where, base_params = self._build_media_where(
             kind=kind,
             favorite_only=favorite_only,
+            exclude_favorites=exclude_favorites,
             workflow_id=workflow_id,
             subfolder=subfolder,
             tag=tag,
@@ -2419,5 +2427,226 @@ class JobStore:
                 )
                 conn.commit()
                 return removed
+            finally:
+                conn.close()
+
+    def get_collection_item_keys(self, collection_id: str) -> list[tuple[str, str]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT subfolder, filename FROM collection_items WHERE collection_id = ? ORDER BY added_at DESC",
+                    (collection_id,),
+                ).fetchall()
+                return [(str(r["subfolder"] or ""), str(r["filename"])) for r in rows]
+            finally:
+                conn.close()
+
+    def get_favorite_storage_stats(self) -> dict[str, int]:
+        with self._lock:
+            if not self.db_path.is_file():
+                return {"items": 0, "files": 0, "bytes": 0}
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT subfolder, filename FROM media_items WHERE is_favorite = 1"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        items = 0
+        files = 0
+        total_bytes = 0
+        for r in rows:
+            sub = str(r["subfolder"] or "")
+            fname = str(r["filename"] or "")
+            if not fname:
+                continue
+            try:
+                p = output_path(fname, sub, "output")
+            except (FileNotFoundError, ValueError):
+                continue
+            if not p.is_file():
+                continue
+            items += 1
+            files += 1
+            try:
+                total_bytes += os.lstat(p).st_size
+            except OSError:
+                pass
+            meta_p = p.parent / f"{p.name}.meta.json"
+            if meta_p.is_file():
+                files += 1
+                try:
+                    total_bytes += os.lstat(meta_p).st_size
+                except OSError:
+                    pass
+        return {"items": items, "files": files, "bytes": total_bytes}
+
+    def prune_non_favorites(self) -> dict[str, int]:
+        """Remove non-favorite media, tags, collections links, and unlinked jobs while keeping favorites."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                fav_rows = conn.execute(
+                    "SELECT subfolder, filename, job_id FROM media_items WHERE is_favorite = 1"
+                ).fetchall()
+                fav_keys = {(str(r["subfolder"] or ""), str(r["filename"])) for r in fav_rows}
+
+                protected_jobs: set[str] = {
+                    str(r["job_id"]) for r in fav_rows if r["job_id"]
+                }
+                for jr in conn.execute(
+                    """
+                    SELECT DISTINCT jo.job_id
+                    FROM job_outputs jo
+                    JOIN media_items m ON m.subfolder = jo.subfolder AND m.filename = jo.filename
+                    WHERE m.is_favorite = 1
+                    """
+                ).fetchall():
+                    if jr["job_id"]:
+                        protected_jobs.add(str(jr["job_id"]))
+
+                conn.execute(
+                    """
+                    DELETE FROM media_tags
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM media_items m
+                        WHERE m.subfolder = media_tags.subfolder AND m.filename = media_tags.filename AND m.is_favorite = 1
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    DELETE FROM collection_items
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM media_items m
+                        WHERE m.subfolder = collection_items.subfolder AND m.filename = collection_items.filename AND m.is_favorite = 1
+                    )
+                    """
+                )
+                conn.execute("DELETE FROM media_items WHERE is_favorite = 0")
+                conn.execute(
+                    """
+                    DELETE FROM job_outputs
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM media_items m
+                        WHERE m.subfolder = job_outputs.subfolder AND m.filename = job_outputs.filename AND m.is_favorite = 1
+                    )
+                    """
+                )
+
+                if protected_jobs:
+                    placeholders = ",".join("?" for _ in protected_jobs)
+                    conn.execute(
+                        f"DELETE FROM jobs WHERE job_id NOT IN ({placeholders})",
+                        list(protected_jobs),
+                    )
+                else:
+                    conn.execute("DELETE FROM jobs")
+
+                conn.execute(
+                    "DELETE FROM batches WHERE batch_id NOT IN (SELECT DISTINCT batch_id FROM jobs WHERE batch_id IS NOT NULL)"
+                )
+                conn.commit()
+                try:
+                    conn.execute("VACUUM")
+                except sqlite3.OperationalError:
+                    pass
+                return {"preserved_favorites": len(fav_keys), "preserved_jobs": len(protected_jobs)}
+            finally:
+                conn.close()
+
+    def rename_media_item(
+        self,
+        old_filename: str,
+        new_filename: str,
+        subfolder: str = "",
+        workflow_names: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        if not old_filename or not new_filename:
+            return None
+        sub = _normalize_subfolder(subfolder)
+        wf_names = workflow_names or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT id FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, old_filename),
+                ).fetchone()
+                if row is None:
+                    try:
+                        path = output_path(new_filename, sub, "output")
+                    except (FileNotFoundError, ValueError):
+                        return None
+                    if not path.is_file():
+                        return None
+                    _upsert_media_file_in_conn(conn, path, sub, new_filename, wf_names)
+                elif old_filename != new_filename:
+                    conn.execute(
+                        "UPDATE media_items SET filename = ? WHERE subfolder = ? AND filename = ?",
+                        (new_filename, sub, old_filename),
+                    )
+                    conn.execute(
+                        "UPDATE media_tags SET filename = ? WHERE subfolder = ? AND filename = ?",
+                        (new_filename, sub, old_filename),
+                    )
+                    conn.execute(
+                        "UPDATE collection_items SET filename = ? WHERE subfolder = ? AND filename = ?",
+                        (new_filename, sub, old_filename),
+                    )
+                    affected_jobs = [
+                        str(r["job_id"])
+                        for r in conn.execute(
+                            "SELECT DISTINCT job_id FROM job_outputs WHERE subfolder = ? AND filename = ?",
+                            (sub, old_filename),
+                        ).fetchall()
+                        if r["job_id"]
+                    ]
+                    conn.execute(
+                        "UPDATE job_outputs SET filename = ? WHERE subfolder = ? AND filename = ?",
+                        (new_filename, sub, old_filename),
+                    )
+                    qs = f"?subfolder={urllib.parse.quote(sub)}" if sub else ""
+                    new_url = f"/outputs/{urllib.parse.quote(new_filename)}{qs}"
+                    new_thumb = thumb_url(new_filename, sub)
+                    for jid in affected_jobs:
+                        jrow = conn.execute(
+                            "SELECT outputs_json FROM jobs WHERE job_id = ?",
+                            (jid,),
+                        ).fetchone()
+                        if not jrow:
+                            continue
+                        try:
+                            outs = json.loads(jrow["outputs_json"] or "[]")
+                        except json.JSONDecodeError:
+                            continue
+                        changed = False
+                        for entry in outs:
+                            if not isinstance(entry, dict):
+                                continue
+                            if (
+                                _normalize_subfolder(str(entry.get("subfolder") or "")) == sub
+                                and str(entry.get("filename") or "") == old_filename
+                            ):
+                                entry["filename"] = new_filename
+                                entry["url"] = new_url
+                                entry["thumb"] = new_thumb
+                                changed = True
+                        if changed:
+                            conn.execute(
+                                "UPDATE jobs SET outputs_json = ? WHERE job_id = ?",
+                                (json.dumps(outs, ensure_ascii=False), jid),
+                            )
+
+                conn.commit()
+                updated = conn.execute(
+                    "SELECT * FROM media_items WHERE subfolder = ? AND filename = ?",
+                    (sub, new_filename),
+                ).fetchone()
+                if not updated:
+                    return None
+                return _enrich_media_dicts(conn, [_media_row_to_dict(updated)])[0]
             finally:
                 conn.close()

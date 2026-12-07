@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -522,6 +523,171 @@ def delete_output_file(filename: str, subfolder: str = "") -> None:
             t.unlink(missing_ok=True)
 
 
+def reveal_path_on_host(path: Path, *, is_dir: bool = False) -> bool:
+    """Open Explorer/Finder/file manager at path (selecting file if is_dir is False)."""
+    try:
+        target = path.resolve()
+    except OSError:
+        return False
+    if is_dir:
+        if not target.is_dir():
+            return False
+    elif not target.exists():
+        return False
+    try:
+        if os.name == "nt":
+            if is_dir:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["explorer", "/select,", str(target)])
+        elif sys.platform == "darwin":
+            cmd = ["open", str(target)] if is_dir else ["open", "-R", str(target)]
+            subprocess.Popen(cmd)
+        else:
+            subprocess.Popen(["xdg-open", str(target if is_dir else target.parent)])
+        return True
+    except Exception:
+        return False
+
+
+def rename_output_file(
+    filename: str,
+    new_name: str,
+    subfolder: str = "",
+) -> tuple[Path, str]:
+    """Safely rename an output file (preserving extension) plus its sidecar and clearing thumbs."""
+    old_path = output_path(filename, subfolder, "output")
+    if not old_path.is_file():
+        raise FileNotFoundError(f"Output not found: {filename}")
+
+    raw = (new_name or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise ValueError("Invalid filename")
+
+    orig_ext = old_path.suffix
+    stem_raw = raw[: -len(orig_ext)] if orig_ext and raw.lower().endswith(orig_ext.lower()) else raw
+    clean_stem = _safe_filename(stem_raw).strip(".")
+    if not clean_stem:
+        raise ValueError("Invalid filename")
+
+    final_name = f"{clean_stem}{orig_ext}"
+    if final_name == old_path.name:
+        return old_path, old_path.name
+
+    parent_dir = old_path.parent.resolve()
+    new_path = (parent_dir / final_name).resolve()
+    if new_path.parent != parent_dir:
+        raise ValueError("Invalid destination path")
+
+    same_ci = old_path.name.lower() == final_name.lower()
+    if new_path.exists() and not same_ci:
+        raise FileExistsError(f"File '{final_name}' already exists")
+
+    with _STORE_LOCK:
+        old_meta = parent_dir / f"{old_path.name}{_META_SUFFIX}"
+        new_meta = parent_dir / f"{final_name}{_META_SUFFIX}"
+        if same_ci:
+            tmp_main = parent_dir / f".ren_{uuid.uuid4().hex[:8]}_{final_name}"
+            old_path.rename(tmp_main)
+            tmp_main.rename(new_path)
+            if old_meta.is_file():
+                tmp_meta = parent_dir / f".ren_{uuid.uuid4().hex[:8]}_{final_name}{_META_SUFFIX}"
+                old_meta.rename(tmp_meta)
+                tmp_meta.rename(new_meta)
+        else:
+            old_path.rename(new_path)
+            if old_meta.is_file():
+                if new_meta.exists():
+                    new_meta.unlink(missing_ok=True)
+                old_meta.rename(new_meta)
+
+        thumb_dir = SETTINGS.storage_dir / "thumbs"
+        if thumb_dir.is_dir():
+            for t in thumb_dir.glob(f"{_thumb_name(old_path)}_*.jpg"):
+                t.unlink(missing_ok=True)
+
+    return new_path, final_name
+
+
+def export_output_files(
+    pairs: list[tuple[str, str]],
+    destination_dir: str,
+    *,
+    include_meta: bool = False,
+    conflict: str = "skip",
+) -> dict:
+    """Copy selected output files directly into destination_dir."""
+    raw_dest = (destination_dir or "").strip()
+    if not raw_dest:
+        raise ValueError("Destination folder is required")
+    dest = Path(raw_dest).expanduser().resolve()
+    if dest.exists() and not dest.is_dir():
+        raise ValueError("Destination path is not a directory")
+
+    outputs_base = _output_base("output")
+    if dest == outputs_base or outputs_base in dest.parents:
+        raise ValueError("Destination cannot be inside ForgeHub outputs directory")
+
+    dest.mkdir(parents=True, exist_ok=True)
+
+    seen: set[tuple[str, str]] = set()
+    copied = 0
+    skipped = 0
+    total_bytes = 0
+    errors: list[str] = []
+
+    for subfolder, filename in pairs:
+        sub = (subfolder or "").replace("\\", "/").strip("/")
+        key = (sub, filename)
+        if not filename or key in seen:
+            continue
+        seen.add(key)
+
+        try:
+            src = output_path(filename, sub, "output")
+        except (FileNotFoundError, ValueError) as exc:
+            errors.append(f"{filename}: {exc}")
+            continue
+        if not src.is_file():
+            errors.append(f"{filename}: file not found")
+            continue
+
+        target = dest / src.name
+        if target.exists():
+            if conflict == "skip":
+                skipped += 1
+                continue
+            idx = 1
+            while True:
+                candidate = dest / f"{src.stem}_{idx}{src.suffix}"
+                if not candidate.exists():
+                    target = candidate
+                    break
+                idx += 1
+
+        try:
+            shutil.copy2(src, target)
+            copied += 1
+            total_bytes += int(target.stat().st_size)
+            if include_meta:
+                meta_src = src.parent / f"{src.name}{_META_SUFFIX}"
+                if meta_src.is_file():
+                    meta_target = dest / f"{target.name}{_META_SUFFIX}"
+                    if not meta_target.exists() or conflict == "rename":
+                        shutil.copy2(meta_src, meta_target)
+                        total_bytes += int(meta_target.stat().st_size)
+        except OSError as exc:
+            errors.append(f"{filename}: {exc}")
+
+    return {
+        "destination_dir": str(dest),
+        "copied": copied,
+        "skipped": skipped,
+        "errors": errors,
+        "total_bytes": total_bytes,
+    }
+
+
 VIDEO_THUMB_EXTS = (".mp4", ".webm", ".mov")
 IMAGE_THUMB_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 THUMB_EXTS = VIDEO_THUMB_EXTS + IMAGE_THUMB_EXTS
@@ -652,6 +818,12 @@ def get_storage_cleanup_summary(store, settings_file: Path) -> dict:
     keep_files = out_files + up_files + th_files + db_files
     keep_bytes = out_bytes + up_bytes + th_bytes + db_bytes
 
+    fav_stats = store.get_favorite_storage_stats()
+    non_fav_out_files = max(0, out_files - fav_stats["files"])
+    non_fav_out_bytes = max(0, out_bytes - fav_stats["bytes"])
+    pf_keep_files = non_fav_out_files + up_files + th_files
+    pf_keep_bytes = non_fav_out_bytes + up_bytes + th_bytes
+
     return {
         "categories": {
             "outputs": {"files": out_files, "bytes": out_bytes},
@@ -665,16 +837,34 @@ def get_storage_cleanup_summary(store, settings_file: Path) -> dict:
             },
             "settings": {"files": cfg_files, "bytes": cfg_bytes, "exists": cfg_exists},
         },
+        "favorites": fav_stats,
         "totals_keep_settings": {"files": keep_files, "bytes": keep_bytes},
         "totals_reset_all": {"files": keep_files + cfg_files, "bytes": keep_bytes + cfg_bytes},
+        "totals_preserve_favorites_keep_settings": {"files": pf_keep_files, "bytes": pf_keep_bytes},
+        "totals_preserve_favorites_reset_all": {
+            "files": pf_keep_files + cfg_files,
+            "bytes": pf_keep_bytes + cfg_bytes,
+        },
     }
 
 
-def cleanup_storage_files() -> dict:
-    """Delete outputs, uploads, and thumbnails inside SETTINGS.storage_dir."""
+def cleanup_storage_files(preserve_keys: set[tuple[str, str]] | None = None) -> dict:
+    """Delete outputs, uploads, and thumbnails inside SETTINGS.storage_dir (optionally keeping favorites)."""
     deleted_files = 0
     deleted_bytes = 0
     skipped_errors: list[str] = []
+
+    protected_paths: set[Path] = set()
+    if preserve_keys:
+        for sub, fname in preserve_keys:
+            if not fname:
+                continue
+            try:
+                p = output_path(fname, sub, "output").resolve()
+                protected_paths.add(p)
+                protected_paths.add((p.parent / f"{p.name}{_META_SUFFIX}").resolve())
+            except (FileNotFoundError, ValueError):
+                continue
 
     for sub in ("outputs", "uploads", "thumbs"):
         base = SETTINGS.storage_dir / sub
@@ -684,6 +874,12 @@ def cleanup_storage_files() -> dict:
             root_path = Path(root)
             for name in filenames:
                 p = root_path / name
+                if sub == "outputs" and protected_paths:
+                    try:
+                        if p.resolve() in protected_paths:
+                            continue
+                    except OSError:
+                        pass
                 try:
                     size = os.lstat(p).st_size
                 except OSError:

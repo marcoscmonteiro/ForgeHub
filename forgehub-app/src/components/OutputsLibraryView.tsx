@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Columns3,
   Download,
   Eye,
@@ -14,6 +15,8 @@ import {
   Filter,
   FolderHeart,
   FolderMinus,
+  FolderOpen,
+  FolderUp,
   History,
   ImageDown,
   Images,
@@ -23,6 +26,7 @@ import {
   Loader2,
   Maximize2,
   PanelRight,
+  Pencil,
   PlayCircle,
   Search,
   Settings,
@@ -58,6 +62,7 @@ import DateTimelineBar from "./DateTimelineBar";
 import JobInspectorPanel from "./JobInspectorPanel";
 import type { LibraryFilters } from "./LibrarySidebar";
 import MediaAnnotationsCard from "./MediaAnnotationsCard";
+import OutputCompareModal from "./OutputCompareModal";
 import type { GalleryPaginationMode } from "./OutputsGallery";
 import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
 
@@ -111,6 +116,9 @@ interface Props {
   onDeleteJob?: (jobId: string) => Promise<void>;
   onCancelJob?: (jobId: string) => Promise<void>;
   onOpenInHistory?: (jobId?: string) => void;
+  onRevealInFolder?: (o: OutputFile) => void;
+  onRenameOutput?: (o: LibraryItem, newName: string) => Promise<LibraryItem | null>;
+  onOpenExport?: (items: OutputFile[]) => void;
   onChanged?: () => void;
   activeJobsBar?: React.ReactNode;
 }
@@ -309,6 +317,9 @@ export default function OutputsLibraryView({
   onDeleteJob,
   onCancelJob,
   onOpenInHistory,
+  onRevealInFolder,
+  onRenameOutput,
+  onOpenExport,
   onChanged,
   activeJobsBar,
 }: Props) {
@@ -337,6 +348,11 @@ export default function OutputsLibraryView({
   const [selectedMulti, setSelectedMulti] = useState<Set<string>>(new Set());
   const lastAnchorKeyRef = useRef<string | null>(null);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [comparePair, setComparePair] = useState<[LibraryItem, LibraryItem] | null>(null);
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState("");
 
   const [marqueeBox, setMarqueeBox] = useState<{
     left: number;
@@ -452,6 +468,7 @@ export default function OutputsLibraryView({
     filters.q,
     filters.kind,
     filters.favoriteOnly,
+    filters.excludeFavorites,
     filters.workflowId,
     filters.subfolder,
     filters.tag,
@@ -483,6 +500,7 @@ export default function OutputsLibraryView({
         q: parsedSearch.textQuery,
         kind: filters.kind,
         favoriteOnly: filters.favoriteOnly,
+        excludeFavorites: filters.excludeFavorites,
         workflowId: filters.workflowId || undefined,
         subfolder: filters.subfolder || undefined,
         tag: filters.tag || undefined,
@@ -504,6 +522,7 @@ export default function OutputsLibraryView({
     parsedSearch.textQuery,
     filters.kind,
     filters.favoriteOnly,
+    filters.excludeFavorites,
     filters.workflowId,
     filters.subfolder,
     filters.tag,
@@ -538,6 +557,7 @@ export default function OutputsLibraryView({
           q: parsedSearch.textQuery,
           kind: filters.kind,
           favoriteOnly: filters.favoriteOnly,
+          excludeFavorites: filters.excludeFavorites,
           workflowId: filters.workflowId || undefined,
           subfolder: filters.subfolder || undefined,
           tag: filters.tag || undefined,
@@ -580,6 +600,7 @@ export default function OutputsLibraryView({
       parsedSearch.textQuery,
       filters.kind,
       filters.favoriteOnly,
+      filters.excludeFavorites,
       filters.workflowId,
       filters.subfolder,
       filters.tag,
@@ -882,7 +903,7 @@ export default function OutputsLibraryView({
 
   // Full 2D keyboard navigation in Library grid
   useEffect(() => {
-    if (lightboxOpen) return;
+    if (lightboxOpen || comparePair) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (batchModalOpen) {
@@ -899,6 +920,15 @@ export default function OutputsLibraryView({
       }
       if (isEditableTarget(e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if ((e.key === "c" || e.key === "C") && selecting && selectedMulti.size === 2) {
+        const pair = items.filter((it) => selectedMulti.has(keyOf(it)));
+        if (pair.length === 2) {
+          e.preventDefault();
+          setComparePair([pair[0], pair[1]]);
+          return;
+        }
+      }
 
       if (e.key === "/") {
         e.preventDefault();
@@ -937,7 +967,10 @@ export default function OutputsLibraryView({
     return () => window.removeEventListener("keydown", onKey);
   }, [
     lightboxOpen,
+    comparePair,
+    batchModalOpen,
     selecting,
+    selectedMulti,
     items,
     selectedKey,
     selectedItem,
@@ -964,6 +997,7 @@ export default function OutputsLibraryView({
         q: parsedSearch.textQuery,
         kind: filters.kind,
         favoriteOnly: filters.favoriteOnly,
+        excludeFavorites: filters.excludeFavorites,
         workflowId: filters.workflowId || undefined,
         subfolder: filters.subfolder || undefined,
         tag: filters.tag || undefined,
@@ -1397,6 +1431,7 @@ export default function OutputsLibraryView({
     filters.q.trim() !== "" ||
     filters.kind !== "all" ||
     filters.favoriteOnly ||
+    filters.excludeFavorites ||
     filters.workflowId !== "" ||
     filters.subfolder !== "" ||
     filters.tag !== "" ||
@@ -1908,6 +1943,17 @@ export default function OutputsLibraryView({
               <X size={11} />
             </button>
           )}
+          {filters.excludeFavorites && (
+            <button
+              type="button"
+              onClick={() => onUpdateFilters({ excludeFavorites: false })}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-amber-300 hover:bg-amber-400/20"
+            >
+              <Filter size={10} />
+              <span>{t.libraryExcludeFavoritesChip}</span>
+              <X size={11} />
+            </button>
+          )}
           {filters.collectionId && (
             <button
               type="button"
@@ -2197,6 +2243,18 @@ export default function OutputsLibraryView({
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {selectedMultiItems.length === 2 && (
+                  <button
+                    type="button"
+                    disabled={batchBusy !== null}
+                    onClick={() => setComparePair([selectedMultiItems[0], selectedMultiItems[1]])}
+                    className="flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-40"
+                  >
+                    <Columns2 size={11} />
+                    {t.libraryCompare}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={selectedMulti.size === 0 || batchBusy !== null}
@@ -2212,6 +2270,18 @@ export default function OutputsLibraryView({
                   <Layers size={11} />
                   {t.libraryBatchEdit} ({selectedMulti.size})
                 </button>
+
+                {onOpenExport && (
+                  <button
+                    type="button"
+                    disabled={selectedMulti.size === 0 || batchBusy !== null}
+                    onClick={() => onOpenExport(selectedMultiItems)}
+                    className="flex items-center gap-1 rounded-lg border border-border bg-bg-elev px-2.5 py-1 text-[11px] font-medium text-text transition-colors hover:border-accent/50 hover:text-accent-hover disabled:opacity-40"
+                  >
+                    <FolderUp size={11} />
+                    {t.libraryExport}
+                  </button>
+                )}
 
                 {filters.collectionId && (
                   <button
@@ -2289,62 +2359,169 @@ export default function OutputsLibraryView({
               />
             ) : selectedItem ? (
               <>
-                <div className="flex items-center gap-1.5 border-b border-border bg-panel/70 px-3 py-2">
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text" title={selectedItem.filename}>
-                    {selectedItem.filename}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleFavorite(selectedItem)}
-                    disabled={busyFavKey === keyOf(selectedItem)}
-                    title={selectedItem.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
-                    aria-pressed={selectedItem.is_favorite}
-                    className={clsx(
-                      "rounded-md border p-1.5 transition-colors disabled:opacity-40",
-                      selectedItem.is_favorite
-                        ? "border-amber-400/50 bg-amber-400/15 text-amber-300"
-                        : "border-border bg-bg-elev text-muted hover:border-amber-400/40 hover:text-amber-300"
-                    )}
-                  >
-                    <Star size={13} className={selectedItem.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
-                  </button>
-                  {!mediaHidden && (
-                    <button
-                      type="button"
-                      onClick={() => onPreviewOutput(selectedItem, items, lookup?.job ?? null)}
-                      title={t.libraryOpenFullscreen}
-                      className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+                <div className="border-b border-border bg-panel/70 px-3 py-2">
+                  {renamingKey === keyOf(selectedItem) ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!onRenameOutput || renameBusy) return;
+                        const trimmed = renameValue.trim();
+                        if (!trimmed) return;
+                        const oldK = keyOf(selectedItem);
+                        setRenameBusy(true);
+                        setRenameError("");
+                        onRenameOutput(selectedItem, trimmed)
+                          .then((updated) => {
+                            if (!updated) return;
+                            const newK = keyOf(updated);
+                            jobCacheRef.current.delete(oldK);
+                            setItems((prev) => prev.map((it) => (keyOf(it) === oldK ? updated : it)));
+                            setSelectedKey(newK);
+                            setRenamingKey(null);
+                          })
+                          .catch((err) => {
+                            setRenameError(err instanceof Error ? err.message : t.libraryRenameError);
+                          })
+                          .finally(() => setRenameBusy(false));
+                      }}
+                      className="flex items-center gap-1"
                     >
-                      <Maximize2 size={13} />
-                    </button>
+                      {(() => {
+                        const dot = selectedItem.filename.lastIndexOf(".");
+                        const ext = dot > 0 ? selectedItem.filename.slice(dot) : "";
+                        return (
+                          <>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={renameValue}
+                              disabled={renameBusy}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setRenamingKey(null);
+                                  setRenameError("");
+                                }
+                              }}
+                              placeholder={t.libraryRenamePlaceholder}
+                              className="min-w-0 flex-1 rounded-md border border-accent/50 bg-bg-elev px-2 py-1 font-mono text-[11px] text-text outline-none"
+                            />
+                            {ext && (
+                              <span className="shrink-0 font-mono text-[10px] text-faint">{ext}</span>
+                            )}
+                          </>
+                        );
+                      })()}
+                      <button
+                        type="submit"
+                        disabled={!renameValue.trim() || renameBusy}
+                        className="rounded-md border border-accent/50 bg-accent/15 p-1 text-accent-hover hover:bg-accent/25 disabled:opacity-40"
+                      >
+                        <Check size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={renameBusy}
+                        onClick={() => {
+                          setRenamingKey(null);
+                          setRenameError("");
+                        }}
+                        className="rounded-md border border-border p-1 text-muted hover:text-text"
+                      >
+                        <X size={12} />
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-text"
+                        title={selectedItem.filename}
+                      >
+                        {selectedItem.filename}
+                      </span>
+                      {onRenameOutput && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const dot = selectedItem.filename.lastIndexOf(".");
+                            const stem = dot > 0 ? selectedItem.filename.slice(0, dot) : selectedItem.filename;
+                            setRenamingKey(keyOf(selectedItem));
+                            setRenameValue(stem);
+                            setRenameError("");
+                          }}
+                          title={t.libraryRename}
+                          className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFavorite(selectedItem)}
+                        disabled={busyFavKey === keyOf(selectedItem)}
+                        title={selectedItem.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
+                        aria-pressed={selectedItem.is_favorite}
+                        className={clsx(
+                          "rounded-md border p-1.5 transition-colors disabled:opacity-40",
+                          selectedItem.is_favorite
+                            ? "border-amber-400/50 bg-amber-400/15 text-amber-300"
+                            : "border-border bg-bg-elev text-muted hover:border-amber-400/40 hover:text-amber-300"
+                        )}
+                      >
+                        <Star size={13} className={selectedItem.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
+                      </button>
+                      {!mediaHidden && (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewOutput(selectedItem, items, lookup?.job ?? null)}
+                          title={t.libraryOpenFullscreen}
+                          className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+                        >
+                          <Maximize2 size={13} />
+                        </button>
+                      )}
+                      {canRefSelected && (
+                        <button
+                          type="button"
+                          onClick={() => void useAsInput(selectedItem)}
+                          title={t.useAsInput}
+                          className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-accent"
+                        >
+                          <ImageDown size={13} />
+                        </button>
+                      )}
+                      {onRevealInFolder && (
+                        <button
+                          type="button"
+                          onClick={() => onRevealInFolder(selectedItem)}
+                          title={t.libraryShowInFolder}
+                          className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      )}
+                      <a
+                        href={selectedItem.url}
+                        download={selectedItem.filename}
+                        title={t.download}
+                        className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+                      >
+                        <Download size={13} />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void removeOne(selectedItem)}
+                        disabled={busyDeleteKey === keyOf(selectedItem)}
+                        title={t.delete}
+                        className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-danger/50 hover:text-danger disabled:opacity-40"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   )}
-                  {canRefSelected && (
-                    <button
-                      type="button"
-                      onClick={() => void useAsInput(selectedItem)}
-                      title={t.useAsInput}
-                      className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-accent"
-                    >
-                      <ImageDown size={13} />
-                    </button>
+                  {renameError && (
+                    <div className="mt-1 text-[10px] text-danger">{renameError}</div>
                   )}
-                  <a
-                    href={selectedItem.url}
-                    download={selectedItem.filename}
-                    title={t.download}
-                    className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
-                  >
-                    <Download size={13} />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void removeOne(selectedItem)}
-                    disabled={busyDeleteKey === keyOf(selectedItem)}
-                    title={t.delete}
-                    className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-danger/50 hover:text-danger disabled:opacity-40"
-                  >
-                    <Trash2 size={13} />
-                  </button>
                 </div>
 
                 <div className="max-h-[42%] shrink-0 overflow-y-auto">
@@ -2433,6 +2610,44 @@ export default function OutputsLibraryView({
           </div>,
           document.body
         )}
+
+      {/* A/B Comparison Modal */}
+      {comparePair && (
+        <OutputCompareModal
+          client={client}
+          pair={comparePair}
+          onClose={() => setComparePair(null)}
+          onToggleFavorite={async (target) => {
+            const updated = await onToggleFavorite(target);
+            const nextFav = updated ? updated.is_favorite : !target.is_favorite;
+            const tk = keyOf(target);
+            setItems((prev) =>
+              prev.map((it) => (keyOf(it) === tk ? { ...it, is_favorite: nextFav } : it))
+            );
+            setComparePair((prev) =>
+              prev
+                ? [
+                    keyOf(prev[0]) === tk ? { ...prev[0], is_favorite: nextFav } : prev[0],
+                    keyOf(prev[1]) === tk ? { ...prev[1], is_favorite: nextFav } : prev[1],
+                  ]
+                : null
+            );
+          }}
+          onDelete={async (target) => {
+            const tk = keyOf(target);
+            await onDelete(target);
+            jobCacheRef.current.delete(tk);
+            setItems((prev) => prev.filter((it) => keyOf(it) !== tk));
+            setTotal((n) => Math.max(0, n - 1));
+            setSelectedMulti((prev) => {
+              const next = new Set(prev);
+              next.delete(tk);
+              return next;
+            });
+            onChanged?.();
+          }}
+        />
+      )}
     </div>
   );
 }

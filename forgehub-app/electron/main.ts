@@ -295,6 +295,20 @@ ipcMain.handle("dialog:select-directory", async (_e, defaultPath?: string) => {
     ? { canceled: true }
     : { canceled: false, path: res.filePaths[0] };
 });
+ipcMain.handle("shell:reveal-file", (_e, filePath: string) => {
+  if (typeof filePath === "string" && filePath && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+    return true;
+  }
+  return false;
+});
+ipcMain.handle("shell:open-path", async (_e, dirPath: string) => {
+  if (typeof dirPath === "string" && dirPath && fs.existsSync(dirPath)) {
+    const err = await shell.openPath(dirPath);
+    return !err;
+  }
+  return false;
+});
 
 app.whenReady().then(createWindow);
 

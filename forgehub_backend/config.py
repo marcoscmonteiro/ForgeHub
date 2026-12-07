@@ -299,7 +299,7 @@ def apply_overrides(data: dict):
                 setattr(SETTINGS, key, cleaned)
         elif key == "lang":
             val = str(value).strip().lower()
-            if val in ("en", "it", "es"):
+            if val in ("en", "it", "es", "pt"):
                 setattr(SETTINGS, key, val)
         elif key == "outputs_pagination_mode":
             val = str(value).strip().lower()

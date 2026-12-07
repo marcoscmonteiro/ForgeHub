@@ -3,8 +3,11 @@ import {
   Calendar,
   Check,
   Film,
+  Filter,
   Folder,
   FolderHeart,
+  FolderOpen,
+  FolderUp,
   HardDrive,
   ImageDown,
   Images,
@@ -21,6 +24,7 @@ import {
 import { useState } from "react";
 import type { LibraryFacetsResponse, LibrarySort } from "../api";
 import { format, useT } from "../i18n";
+import { toLocalYmd } from "../utils/libraryDates";
 import { formatBytes } from "./ActiveJobsBar";
 import ModeSwitcher, { AppMode } from "./ModeSwitcher";
 
@@ -30,6 +34,7 @@ export interface LibraryFilters {
   q: string;
   kind: "all" | "image" | "video" | "audio";
   favoriteOnly: boolean;
+  excludeFavorites: boolean;
   workflowId: string;
   subfolder: string;
   tag: string;
@@ -44,6 +49,7 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   q: "",
   kind: "all",
   favoriteOnly: false,
+  excludeFavorites: false,
   workflowId: "",
   subfolder: "",
   tag: "",
@@ -64,6 +70,8 @@ interface Props {
   reindexing: boolean;
   reindexNotice: string | null;
   onReindex: () => void;
+  onOpenOutputsFolder?: () => void;
+  onOpenExport?: () => void;
   onCreateCollection: (name: string) => Promise<void>;
   onRenameCollection: (id: string, name: string) => Promise<void>;
   onDeleteCollection: (id: string) => Promise<void>;
@@ -79,6 +87,8 @@ export default function LibrarySidebar({
   reindexing,
   reindexNotice,
   onReindex,
+  onOpenOutputsFolder,
+  onOpenExport,
   onCreateCollection,
   onRenameCollection,
   onDeleteCollection,
@@ -150,8 +160,8 @@ export default function LibrarySidebar({
       label: t.libraryAllMedia,
       icon: <Images size={13} />,
       count: totalCount,
-      active: !filters.favoriteOnly && filters.kind === "all",
-      onClick: () => onUpdateFilters({ favoriteOnly: false, kind: "all" }),
+      active: !filters.favoriteOnly && !filters.excludeFavorites && filters.kind === "all",
+      onClick: () => onUpdateFilters({ favoriteOnly: false, excludeFavorites: false, kind: "all" }),
     },
     {
       id: "favorites",
@@ -159,7 +169,11 @@ export default function LibrarySidebar({
       icon: <Star size={13} className={filters.favoriteOnly ? "fill-amber-400 text-amber-400" : "text-amber-400/80"} />,
       count: favCount,
       active: filters.favoriteOnly,
-      onClick: () => onUpdateFilters({ favoriteOnly: !filters.favoriteOnly }),
+      onClick: () =>
+        onUpdateFilters({
+          favoriteOnly: !filters.favoriteOnly,
+          excludeFavorites: false,
+        }),
     },
     {
       id: "image",
@@ -222,6 +236,38 @@ export default function LibrarySidebar({
               </span>
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              if (filters.excludeFavorites) {
+                onUpdateFilters({
+                  excludeFavorites: false,
+                  datePreset: "all",
+                  dateFrom: "",
+                  dateTo: "",
+                });
+              } else {
+                const cutoff = new Date(Date.now() - 30 * 86400_000);
+                onUpdateFilters({
+                  favoriteOnly: false,
+                  excludeFavorites: true,
+                  datePreset: "custom",
+                  dateFrom: "",
+                  dateTo: toLocalYmd(cutoff),
+                  sort: "size_desc",
+                });
+              }
+            }}
+            className={clsx(
+              "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all duration-150",
+              filters.excludeFavorites
+                ? "bg-amber-400/14 text-amber-300 ring-1 ring-amber-400/45"
+                : "text-muted hover:bg-panel-hover hover:text-text",
+            )}
+          >
+            <Filter size={12} className={filters.excludeFavorites ? "text-amber-300" : "text-muted"} />
+            <span className="min-w-0 flex-1 truncate text-left">{t.libraryCleanupPreset}</span>
+          </button>
         </div>
 
         {/* Date Period */}
@@ -615,16 +661,38 @@ export default function LibrarySidebar({
               {format(t.libraryStorageUsage, totalCount, formatBytes(facets?.total_bytes ?? 0))}
             </span>
           </span>
-          <button
-            type="button"
-            onClick={onReindex}
-            disabled={reindexing}
-            title={t.libraryReindex}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-panel px-2 py-1 text-[10px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-50"
-          >
-            <RefreshCw size={11} className={reindexing ? "animate-spin text-accent" : ""} />
-            {reindexing ? t.libraryReindexing : t.libraryReindex}
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {onOpenOutputsFolder && (
+              <button
+                type="button"
+                onClick={onOpenOutputsFolder}
+                title={t.libraryOpenOutputsFolder}
+                className="inline-flex items-center rounded-md border border-border bg-panel p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+              >
+                <FolderOpen size={11} />
+              </button>
+            )}
+            {onOpenExport && (
+              <button
+                type="button"
+                onClick={onOpenExport}
+                title={t.libraryExport}
+                className="inline-flex items-center rounded-md border border-border bg-panel p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
+              >
+                <FolderUp size={11} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onReindex}
+              disabled={reindexing}
+              title={t.libraryReindex}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-panel px-2 py-1 text-[10px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-50"
+            >
+              <RefreshCw size={11} className={reindexing ? "animate-spin text-accent" : ""} />
+              {reindexing ? t.libraryReindexing : t.libraryReindex}
+            </button>
+          </div>
         </div>
 
         {reindexNotice && (

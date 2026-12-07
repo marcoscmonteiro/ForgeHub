@@ -8,4 +8,6 @@ contextBridge.exposeInMainWorld("forgehub", {
   checkForUpdates: () => ipcRenderer.invoke("update:check"),
   openExternal: (url: string) => ipcRenderer.send("update:open", url),
   selectDirectory: (defaultPath?: string) => ipcRenderer.invoke("dialog:select-directory", defaultPath),
+  revealFile: (filePath: string) => ipcRenderer.invoke("shell:reveal-file", filePath),
+  openPath: (dirPath: string) => ipcRenderer.invoke("shell:open-path", dirPath),
 });

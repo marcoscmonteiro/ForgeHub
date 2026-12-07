@@ -36,9 +36,12 @@ from forgehub_backend.executor import get_backend
 from forgehub_backend.files import (
     cleanup_storage_files,
     delete_output_file,
+    export_output_files,
     get_storage_cleanup_summary,
     output_path,
     read_output_file,
+    rename_output_file,
+    reveal_path_on_host,
     save_uploaded_b64,
     save_uploaded_image,
     thumb_url,
@@ -65,6 +68,8 @@ from forgehub_backend.models import (
     JobOutput,
     JobRecord,
     LibraryCollectionFacet,
+    LibraryExportRequest,
+    LibraryExportResponse,
     LibraryFacetsResponse,
     LibraryItem,
     LibraryListResponse,
@@ -72,6 +77,9 @@ from forgehub_backend.models import (
     MediaAnnotationsRequest,
     OutputJobResponse,
     ReindexResponse,
+    RenameOutputRequest,
+    RevealOutputRequest,
+    RevealOutputResponse,
     UpdateEndpointWorkersRequest,
     WorkflowListResponse,
     WorkflowMeta,
@@ -378,6 +386,7 @@ async def post_storage_cleanup(body: dict):
         )
 
     keep_settings = bool(body.get("keep_settings", True))
+    preserve_favorites = bool(body.get("preserve_favorites", False))
     store = backend.store if backend is not None and hasattr(backend, "store") else JobStore()
 
     db_path = store.db_path
@@ -391,11 +400,19 @@ async def post_storage_cleanup(body: dict):
             except OSError:
                 pass
 
-    file_res = await asyncio.to_thread(cleanup_storage_files)
-    await asyncio.to_thread(store.reset)
-
-    deleted_files = int(file_res["deleted_files"]) + db_files
-    deleted_bytes = int(file_res["deleted_bytes"]) + db_bytes
+    preserved_favorites = 0
+    if preserve_favorites:
+        fav_keys = await asyncio.to_thread(store.get_favorite_keys)
+        file_res = await asyncio.to_thread(cleanup_storage_files, fav_keys)
+        prune_stats = await asyncio.to_thread(store.prune_non_favorites)
+        preserved_favorites = int(prune_stats["preserved_favorites"])
+        deleted_files = int(file_res["deleted_files"])
+        deleted_bytes = int(file_res["deleted_bytes"])
+    else:
+        file_res = await asyncio.to_thread(cleanup_storage_files)
+        await asyncio.to_thread(store.reset)
+        deleted_files = int(file_res["deleted_files"]) + db_files
+        deleted_bytes = int(file_res["deleted_bytes"]) + db_bytes
 
     if not keep_settings:
         cleared_cfg = clear_runtime_settings()
@@ -405,7 +422,10 @@ async def post_storage_cleanup(body: dict):
     SETTINGS.data_dir_generation += 1
 
     if backend is not None:
-        if hasattr(backend, "reset_for_data_dir_change"):
+        if preserve_favorites:
+            if hasattr(backend, "reload_clients"):
+                await backend.reload_clients()
+        elif hasattr(backend, "reset_for_data_dir_change"):
             await backend.reset_for_data_dir_change()
         elif hasattr(backend, "reload_clients"):
             await backend.reload_clients()
@@ -415,6 +435,8 @@ async def post_storage_cleanup(body: dict):
         "deleted_bytes": deleted_bytes,
         "skipped_errors": file_res["skipped_errors"],
         "keep_settings": keep_settings,
+        "preserve_favorites": preserve_favorites,
+        "preserved_favorites": preserved_favorites,
         "settings": await get_settings(),
     }
 
@@ -1328,6 +1350,7 @@ async def library_items(
     q: str | None = None,
     kind: str | None = None,
     favorite_only: bool = False,
+    exclude_favorites: bool = False,
     workflow_id: str | None = None,
     subfolder: str | None = None,
     tag: str | None = None,
@@ -1347,6 +1370,7 @@ async def library_items(
         q=q,
         kind=kind,
         favorite_only=favorite_only,
+        exclude_favorites=exclude_favorites,
         workflow_id=workflow_id,
         subfolder=subfolder,
         tag=tag,
@@ -1378,6 +1402,7 @@ async def library_timeline(
     q: str | None = None,
     kind: str | None = None,
     favorite_only: bool = False,
+    exclude_favorites: bool = False,
     workflow_id: str | None = None,
     subfolder: str | None = None,
     tag: str | None = None,
@@ -1390,6 +1415,7 @@ async def library_timeline(
         q=q,
         kind=kind,
         favorite_only=favorite_only,
+        exclude_favorites=exclude_favorites,
         workflow_id=workflow_id,
         subfolder=subfolder,
         tag=tag,
@@ -1397,6 +1423,96 @@ async def library_timeline(
         tz_offset_minutes=tz_offset_minutes,
     )
     return LibraryTimelineResponse(**data)
+
+
+@app.post("/outputs/{filename}/reveal")
+async def reveal_output_route(
+    filename: str,
+    subfolder: str = "",
+    body: RevealOutputRequest | None = None,
+) -> RevealOutputResponse:
+    try:
+        path = output_path(filename, subfolder, "output")
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status_code=404, detail="Output not found")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Output not found")
+    revealed = False
+    if body and body.open_on_host:
+        revealed = await asyncio.to_thread(reveal_path_on_host, path, is_dir=False)
+    return RevealOutputResponse(path=str(path.resolve()), revealed=revealed)
+
+
+@app.post("/library/open-outputs-dir")
+async def open_outputs_dir_route(
+    body: RevealOutputRequest | None = None,
+) -> RevealOutputResponse:
+    outputs_dir = (SETTINGS.storage_dir / "outputs").resolve()
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    revealed = False
+    if body and body.open_on_host:
+        revealed = await asyncio.to_thread(reveal_path_on_host, outputs_dir, is_dir=True)
+    return RevealOutputResponse(path=str(outputs_dir), revealed=revealed)
+
+
+@app.post("/outputs/{filename}/rename")
+async def rename_output_route(
+    filename: str,
+    body: RenameOutputRequest,
+    subfolder: str = "",
+) -> LibraryItem:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    try:
+        _, final_name = await asyncio.to_thread(rename_output_file, filename, body.new_name, subfolder)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Output not found")
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    updated = await asyncio.to_thread(
+        store.rename_media_item,
+        filename,
+        final_name,
+        subfolder,
+        wf_names,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Output not found")
+    return LibraryItem(**updated)
+
+
+@app.post("/library/export")
+async def export_library_route(body: LibraryExportRequest) -> LibraryExportResponse:
+    store = _get_store()
+    pairs: list[tuple[str, str]]
+    if body.scope == "favorites":
+        favs = await asyncio.to_thread(store.get_favorite_keys)
+        pairs = sorted(favs)
+    elif body.scope == "collection":
+        if not body.collection_id or not body.collection_id.strip():
+            raise HTTPException(status_code=400, detail="collection_id is required for collection export")
+        pairs = await asyncio.to_thread(store.get_collection_item_keys, body.collection_id.strip())
+    else:
+        pairs = [(it.subfolder, it.filename) for it in body.items]
+
+    if not pairs:
+        raise HTTPException(status_code=400, detail="No media items selected to export")
+
+    try:
+        res = await asyncio.to_thread(
+            export_output_files,
+            pairs,
+            body.destination_dir,
+            include_meta=body.include_meta,
+            conflict=body.conflict,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return LibraryExportResponse(**res)
 
 
 @app.post("/library/reindex")

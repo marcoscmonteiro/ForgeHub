@@ -188,6 +188,7 @@ export default function SettingsDialog({
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [cleanupSummary, setCleanupSummary] = useState<StorageCleanupSummary | null>(null);
   const [cleanupKeepSettings, setCleanupKeepSettings] = useState(true);
+  const [cleanupPreserveFavorites, setCleanupPreserveFavorites] = useState(true);
   const [cleanupConfirmText, setCleanupConfirmText] = useState("");
   const [cleanupRunning, setCleanupRunning] = useState(false);
   const [cleanupError, setCleanupError] = useState("");
@@ -462,6 +463,7 @@ export default function SettingsDialog({
     try {
       const sum = await client.getStorageCleanupSummary();
       setCleanupSummary(sum);
+      setCleanupPreserveFavorites((sum.favorites?.items ?? 0) > 0);
     } catch (e) {
       setCleanupError(extractApiError(e));
     } finally {
@@ -477,6 +479,7 @@ export default function SettingsDialog({
       const res = await client.cleanupStorage({
         confirm: "YES",
         keepSettings: cleanupKeepSettings,
+        preserveFavorites: cleanupPreserveFavorites && (cleanupSummary?.favorites?.items ?? 0) > 0,
       });
       applyLoadedSettings(res.settings);
       onStorageCleaned?.(res.settings);
@@ -484,11 +487,15 @@ export default function SettingsDialog({
       setCleanupConfirmText("");
       const fmtSize = res.deleted_bytes <= 0 ? "0 B" : formatBytes(res.deleted_bytes);
       const baseMsg = format(t.storageCleanupDone, res.deleted_files, fmtSize);
+      const favMsg =
+        res.preserve_favorites && (res.preserved_favorites ?? 0) > 0
+          ? format(t.storageCleanupPreservedDone, res.preserved_favorites)
+          : "";
       const warnMsg =
         res.skipped_errors.length > 0
           ? ` ${format(t.storageCleanupSkipped, res.skipped_errors.length)}`
           : "";
-      setCleanupSuccess(`${baseMsg}${warnMsg}`);
+      setCleanupSuccess(`${baseMsg}${favMsg}${warnMsg}`);
     } catch (e) {
       setCleanupError(extractApiError(e));
     } finally {
@@ -1531,6 +1538,8 @@ export default function SettingsDialog({
         summary={cleanupSummary}
         keepSettings={cleanupKeepSettings}
         onKeepSettingsChange={setCleanupKeepSettings}
+        preserveFavorites={cleanupPreserveFavorites}
+        onPreserveFavoritesChange={setCleanupPreserveFavorites}
         confirmText={cleanupConfirmText}
         onConfirmTextChange={setCleanupConfirmText}
         error={cleanupError}
