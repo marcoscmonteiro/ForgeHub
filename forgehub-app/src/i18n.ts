@@ -379,6 +379,22 @@ export interface Translations {
   lightboxNextFrame: string;
   lightboxLoop: string;
   lightboxSpeed: string;
+
+  // Batch curation panel
+  libraryBatchEdit: string;
+  libraryBatchTitle: string;
+  libraryBatchSummary: string;
+  libraryBatchTagsApplyAll: string;
+  libraryBatchTagsRemoveAll: string;
+  libraryBatchNotesCount: string;
+  libraryBatchNotesAppend: string;
+  libraryBatchNotesReplace: string;
+  libraryBatchNotesClear: string;
+  libraryBatchNotesClearConfirm: string;
+  libraryBatchNotesReplaceWarn: string;
+  libraryBatchApplyNotes: string;
+  libraryBatchCreateAndAdd: string;
+  libraryBatchApplied: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -725,6 +741,21 @@ export const translations: Record<Language, Translations> = {
     lightboxNextFrame: "Next frame (.)",
     lightboxLoop: "Loop (L)",
     lightboxSpeed: "Playback speed",
+
+    libraryBatchEdit: "Batch edit",
+    libraryBatchTitle: "Batch Edit ({0})",
+    libraryBatchSummary: "{0} selected · {1} · {2} fav",
+    libraryBatchTagsApplyAll: "Apply to all",
+    libraryBatchTagsRemoveAll: "Remove from all",
+    libraryBatchNotesCount: "{0}/{1} already have notes",
+    libraryBatchNotesAppend: "Append",
+    libraryBatchNotesReplace: "Replace",
+    libraryBatchNotesClear: "Clear notes",
+    libraryBatchNotesClearConfirm: "Clear personal notes from all {0} selected item(s)?",
+    libraryBatchNotesReplaceWarn: "Replace mode will overwrite existing notes on {0} item(s).",
+    libraryBatchApplyNotes: "Apply notes",
+    libraryBatchCreateAndAdd: "New collection & add all…",
+    libraryBatchApplied: "Applied",
   },
 
   it: {
@@ -1070,6 +1101,21 @@ export const translations: Record<Language, Translations> = {
     lightboxNextFrame: "Fotogramma successivo (.)",
     lightboxLoop: "Ripeti (L)",
     lightboxSpeed: "Velocità",
+
+    libraryBatchEdit: "Modifica in blocco",
+    libraryBatchTitle: "Modifica in blocco ({0})",
+    libraryBatchSummary: "{0} selezionati · {1} · {2} pref.",
+    libraryBatchTagsApplyAll: "Applica a tutti",
+    libraryBatchTagsRemoveAll: "Rimuovi da tutti",
+    libraryBatchNotesCount: "{0}/{1} hanno già note",
+    libraryBatchNotesAppend: "Aggiungi",
+    libraryBatchNotesReplace: "Sostituisci",
+    libraryBatchNotesClear: "Cancella note",
+    libraryBatchNotesClearConfirm: "Cancellare le note personali da tutti i {0} elementi selezionati?",
+    libraryBatchNotesReplaceWarn: "La modalità Sostituisci sovrascriverà le note esistenti su {0} elementi.",
+    libraryBatchApplyNotes: "Applica note",
+    libraryBatchCreateAndAdd: "Nuova collezione e aggiungi…",
+    libraryBatchApplied: "Applicato",
   },
 
   es: {
@@ -1415,6 +1461,21 @@ export const translations: Record<Language, Translations> = {
     lightboxNextFrame: "Fotograma siguiente (.)",
     lightboxLoop: "Bucle (L)",
     lightboxSpeed: "Velocidad",
+
+    libraryBatchEdit: "Edición por lotes",
+    libraryBatchTitle: "Edición por lotes ({0})",
+    libraryBatchSummary: "{0} seleccionados · {1} · {2} fav.",
+    libraryBatchTagsApplyAll: "Aplicar a todos",
+    libraryBatchTagsRemoveAll: "Quitar de todos",
+    libraryBatchNotesCount: "{0}/{1} ya tienen notas",
+    libraryBatchNotesAppend: "Añadir",
+    libraryBatchNotesReplace: "Reemplazar",
+    libraryBatchNotesClear: "Borrar notas",
+    libraryBatchNotesClearConfirm: "¿Borrar las notas personales de los {0} elementos seleccionados?",
+    libraryBatchNotesReplaceWarn: "El modo Reemplazar sobrescribirá las notas existentes en {0} elemento(s).",
+    libraryBatchApplyNotes: "Aplicar notas",
+    libraryBatchCreateAndAdd: "Nueva colección y añadir…",
+    libraryBatchApplied: "Aplicado",
   },
 };
 

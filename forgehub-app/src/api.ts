@@ -122,6 +122,7 @@ export interface OutputFile {
 }
 
 export type LibrarySort = "mtime_desc" | "mtime_asc" | "size_desc" | "name_asc" | "favorited_desc";
+export type BatchNotesMode = "append" | "replace" | "clear";
 
 export interface LibraryItem extends OutputFile {
   media_type: "image" | "video" | "audio" | "file" | string;
@@ -711,6 +712,31 @@ export class ForgeHubClient {
         items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
         add_tags: opts.addTags ?? [],
         remove_tags: opts.removeTags ?? [],
+      }),
+    });
+  }
+
+  async batchUpdateAnnotations(
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>,
+    opts: {
+      addTags?: string[];
+      removeTags?: string[];
+      addCollectionIds?: string[];
+      removeCollectionIds?: string[];
+      notesMode?: BatchNotesMode;
+      notes?: string;
+    }
+  ): Promise<{ updated: number }> {
+    return this.request<{ updated: number }>("/library/batch-annotations", {
+      method: "POST",
+      body: JSON.stringify({
+        items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        add_tags: opts.addTags ?? [],
+        remove_tags: opts.removeTags ?? [],
+        add_collection_ids: opts.addCollectionIds ?? [],
+        remove_collection_ids: opts.removeCollectionIds ?? [],
+        notes_mode: opts.notesMode ?? null,
+        notes: opts.notes ?? null,
       }),
     });
   }

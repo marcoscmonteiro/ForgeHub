@@ -202,6 +202,16 @@ class BatchTagsRequest(BaseModel):
     remove_tags: list[str] = Field(default_factory=list)
 
 
+class BatchAnnotationsRequest(BaseModel):
+    items: list[BatchFavoriteItem] = Field(default_factory=list)
+    add_tags: list[str] = Field(default_factory=list)
+    remove_tags: list[str] = Field(default_factory=list)
+    add_collection_ids: list[str] = Field(default_factory=list)
+    remove_collection_ids: list[str] = Field(default_factory=list)
+    notes_mode: Literal["append", "replace", "clear"] | None = None
+    notes: str | None = None
+
+
 class CollectionCreateRequest(BaseModel):
     name: str
     description: str = ""

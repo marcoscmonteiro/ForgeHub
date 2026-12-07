@@ -1968,6 +1968,132 @@ class JobStore:
             finally:
                 conn.close()
 
+    def batch_update_media_annotations(
+        self,
+        items: list[tuple[str, str]],
+        *,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        add_collection_ids: list[str] | None = None,
+        remove_collection_ids: list[str] | None = None,
+        notes_mode: str | None = None,
+        notes: str | None = None,
+        workflow_names: dict[str, str] | None = None,
+    ) -> int:
+        if not items:
+            return 0
+        to_add = [t for t in dict.fromkeys(_normalize_tag(x) for x in (add_tags or [])) if t]
+        to_remove = [t for t in dict.fromkeys(_normalize_tag(x) for x in (remove_tags or [])) if t]
+        req_add_cols = [c.strip() for c in dict.fromkeys(add_collection_ids or []) if c and c.strip()]
+        req_rem_cols = [c.strip() for c in dict.fromkeys(remove_collection_ids or []) if c and c.strip()]
+        cleaned_notes = (notes or "").strip()
+        effective_mode = notes_mode if notes_mode in ("append", "replace", "clear") else None
+        if effective_mode == "append" and not cleaned_notes:
+            effective_mode = None
+
+        if not to_add and not to_remove and not req_add_cols and not req_rem_cols and effective_mode is None:
+            return 0
+
+        wf_names = workflow_names or {}
+        now = time.time()
+        updated = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                valid_add_cols: list[str] = []
+                if req_add_cols:
+                    placeholders = ",".join("?" for _ in req_add_cols)
+                    found_cols = {
+                        str(r["collection_id"])
+                        for r in conn.execute(
+                            f"SELECT collection_id FROM collections WHERE collection_id IN ({placeholders})",
+                            req_add_cols,
+                        ).fetchall()
+                    }
+                    valid_add_cols = [c for c in req_add_cols if c in found_cols]
+
+                if not to_add and not to_remove and not valid_add_cols and not req_rem_cols and effective_mode is None:
+                    return 0
+
+                touched_cols: set[str] = set()
+                for filename, subfolder in items:
+                    if not filename:
+                        continue
+                    sub = _normalize_subfolder(subfolder)
+                    row = conn.execute(
+                        "SELECT id, notes FROM media_items WHERE subfolder = ? AND filename = ?",
+                        (sub, filename),
+                    ).fetchone()
+                    cur_notes = ""
+                    if row is None:
+                        try:
+                            path = output_path(filename, sub, "output")
+                        except (FileNotFoundError, ValueError):
+                            continue
+                        if not path.is_file():
+                            continue
+                        _upsert_media_file_in_conn(conn, path, sub, filename, wf_names)
+                    else:
+                        cur_notes = str(row["notes"] or "")
+
+                    if to_add:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO media_tags (subfolder, filename, tag, created_at) VALUES (?, ?, ?, ?)",
+                            [(sub, filename, t, now) for t in to_add],
+                        )
+                    if to_remove:
+                        placeholders = ",".join("?" for _ in to_remove)
+                        conn.execute(
+                            f"DELETE FROM media_tags WHERE subfolder = ? AND filename = ? AND tag IN ({placeholders})",
+                            [sub, filename, *to_remove],
+                        )
+                    if to_add or to_remove:
+                        _sync_media_tags_text(conn, sub, filename)
+
+                    if valid_add_cols:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO collection_items (collection_id, subfolder, filename, added_at) VALUES (?, ?, ?, ?)",
+                            [(cid, sub, filename, now) for cid in valid_add_cols],
+                        )
+                        touched_cols.update(valid_add_cols)
+                    if req_rem_cols:
+                        placeholders = ",".join("?" for _ in req_rem_cols)
+                        conn.execute(
+                            f"DELETE FROM collection_items WHERE subfolder = ? AND filename = ? AND collection_id IN ({placeholders})",
+                            [sub, filename, *req_rem_cols],
+                        )
+                        touched_cols.update(req_rem_cols)
+
+                    if effective_mode == "append":
+                        next_notes = f"{cur_notes.rstrip()}\n{cleaned_notes}" if cur_notes.strip() else cleaned_notes
+                        conn.execute(
+                            "UPDATE media_items SET notes = ? WHERE subfolder = ? AND filename = ?",
+                            (next_notes, sub, filename),
+                        )
+                    elif effective_mode == "replace":
+                        conn.execute(
+                            "UPDATE media_items SET notes = ? WHERE subfolder = ? AND filename = ?",
+                            (cleaned_notes, sub, filename),
+                        )
+                    elif effective_mode == "clear":
+                        conn.execute(
+                            "UPDATE media_items SET notes = '' WHERE subfolder = ? AND filename = ?",
+                            (sub, filename),
+                        )
+
+                    updated += 1
+
+                if touched_cols:
+                    placeholders = ",".join("?" for _ in touched_cols)
+                    conn.execute(
+                        f"UPDATE collections SET updated_at = ? WHERE collection_id IN ({placeholders})",
+                        [now, *touched_cols],
+                    )
+                conn.commit()
+                return updated
+            finally:
+                conn.close()
+
     def list_collections(self) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._connect()

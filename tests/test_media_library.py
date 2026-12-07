@@ -470,3 +470,97 @@ def test_tags_notes_and_collections_api(tmp_path: Path, monkeypatch):
         assert client.delete("/outputs/p1.png").status_code == 200
         facets_final = client.get("/library/facets").json()
         assert {t["tag"]: t["count"] for t in facets_final["tags"]} == {"approved": 1, "motion": 1}
+
+
+def test_batch_annotations_tags_collections_and_notes_modes(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+    (out / "m1.png").write_bytes(b"m1")
+    (out / "m2.mp4").write_bytes(b"m2")
+
+    with TestClient(app) as client:
+        # Give m1 an initial note and tag
+        client.patch(
+            "/outputs/m1.png/annotations",
+            json={"tags": ["seed_a", "legacy_tag"], "notes": "Existing note"},
+        )
+        col_a = client.post("/library/collections", json={"name": "Col A"}).json()["collection_id"]
+        col_b = client.post("/library/collections", json={"name": "Col B"}).json()["collection_id"]
+
+        items_payload = [
+            {"filename": "m1.png", "subfolder": ""},
+            {"filename": "m2.mp4", "subfolder": ""},
+        ]
+
+        # Batch add/remove tags, add collection, and append notes
+        r1 = client.post(
+            "/library/batch-annotations",
+            json={
+                "items": items_payload,
+                "add_tags": ["#Hero", "BatchTag"],
+                "remove_tags": ["legacy_tag"],
+                "add_collection_ids": [col_a, col_b],
+                "notes_mode": "append",
+                "notes": "Appended line",
+            },
+        )
+        assert r1.status_code == 200
+        assert r1.json() == {"updated": 2}
+
+        listed = client.get("/library/items").json()["items"]
+        by_name = {it["filename"]: it for it in listed}
+        assert by_name["m1.png"]["tags"] == ["batchtag", "hero", "seed_a"]
+        assert by_name["m2.mp4"]["tags"] == ["batchtag", "hero"]
+        assert set(by_name["m1.png"]["collection_ids"]) == {col_a, col_b}
+        assert set(by_name["m2.mp4"]["collection_ids"]) == {col_a, col_b}
+        assert by_name["m1.png"]["notes"] == "Existing note\nAppended line"
+        assert by_name["m2.mp4"]["notes"] == "Appended line"
+
+        # FTS5 matches newly appended note & added batch tag; removed tag no longer matches
+        assert client.get("/library/items?q=Appended").json()["total"] == 2
+        assert client.get("/library/items?q=batchtag").json()["total"] == 2
+        assert client.get("/library/items?q=legacy_tag").json()["total"] == 0
+
+        # Replace notes + remove col_a
+        r2 = client.post(
+            "/library/batch-annotations",
+            json={
+                "items": items_payload,
+                "remove_collection_ids": [col_a],
+                "notes_mode": "replace",
+                "notes": "Uniform replaced note",
+            },
+        )
+        assert r2.status_code == 200
+        listed2 = {it["filename"]: it for it in client.get("/library/items").json()["items"]}
+        assert listed2["m1.png"]["notes"] == "Uniform replaced note"
+        assert listed2["m2.mp4"]["notes"] == "Uniform replaced note"
+        assert listed2["m1.png"]["collection_ids"] == [col_b]
+        assert client.get("/library/items?q=Existing").json()["total"] == 0
+        assert client.get("/library/items?q=Uniform").json()["total"] == 2
+
+        # Force reindex preserves batch annotations
+        client.post("/library/reindex?force=true")
+        listed_re = {it["filename"]: it for it in client.get("/library/items").json()["items"]}
+        assert listed_re["m1.png"]["notes"] == "Uniform replaced note"
+        assert listed_re["m2.mp4"]["tags"] == ["batchtag", "hero"]
+
+        # Clear notes
+        r3 = client.post(
+            "/library/batch-annotations",
+            json={"items": items_payload, "notes_mode": "clear"},
+        )
+        assert r3.status_code == 200
+        listed3 = {it["filename"]: it for it in client.get("/library/items").json()["items"]}
+        assert listed3["m1.png"]["notes"] == ""
+        assert listed3["m2.mp4"]["notes"] == ""
+        assert client.get("/library/items?q=Uniform").json()["total"] == 0

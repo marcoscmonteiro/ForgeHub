@@ -45,6 +45,7 @@ from forgehub_backend.files import (
     thumbnail_path,
 )
 from forgehub_backend.models import (
+    BatchAnnotationsRequest,
     BatchFavoriteRequest,
     BatchListResponse,
     BatchRecord,
@@ -1444,6 +1445,25 @@ async def library_batch_tags(body: BatchTagsRequest):
         pairs,
         add_tags=body.add_tags,
         remove_tags=body.remove_tags,
+        workflow_names=wf_names,
+    )
+    return {"updated": updated}
+
+
+@app.post("/library/batch-annotations")
+async def library_batch_annotations(body: BatchAnnotationsRequest):
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    pairs = [(it.filename, it.subfolder) for it in body.items]
+    updated = await asyncio.to_thread(
+        store.batch_update_media_annotations,
+        pairs,
+        add_tags=body.add_tags,
+        remove_tags=body.remove_tags,
+        add_collection_ids=body.add_collection_ids,
+        remove_collection_ids=body.remove_collection_ids,
+        notes_mode=body.notes_mode,
+        notes=body.notes,
         workflow_names=wf_names,
     )
     return {"updated": updated}

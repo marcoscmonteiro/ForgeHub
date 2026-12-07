@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BatchNotesMode,
   BatchRecord,
   EnhancerEngine,
   ForgeHubClient,
@@ -1143,14 +1144,43 @@ export default function App() {
     [client, refreshLibraryFacets]
   );
 
-  const batchAddTag = useCallback(
-    async (targetItems: OutputFile[], tag: string) => {
-      if (!targetItems.length || !tag.trim()) return;
+  const batchUpdateAnnotations = useCallback(
+    async (
+      targetItems: OutputFile[],
+      opts: {
+        addTags?: string[];
+        removeTags?: string[];
+        addCollectionIds?: string[];
+        removeCollectionIds?: string[];
+        notesMode?: BatchNotesMode;
+        notes?: string;
+      }
+    ) => {
+      if (!targetItems.length) return;
       try {
-        await client.batchUpdateTags(targetItems, { addTags: [tag] });
+        await client.batchUpdateAnnotations(targetItems, opts);
         void refreshLibraryFacets();
       } catch (e) {
         setError(String(e));
+        throw e;
+      }
+    },
+    [client, refreshLibraryFacets]
+  );
+
+  const createAndAddBatchCollection = useCallback(
+    async (targetItems: OutputFile[], name: string): Promise<string | null> => {
+      if (!name.trim()) return null;
+      try {
+        const col = await client.createCollection(name);
+        if (targetItems.length) {
+          await client.addItemsToCollection(col.collection_id, targetItems);
+        }
+        await refreshLibraryFacets();
+        return col.collection_id;
+      } catch (e) {
+        setError(String(e));
+        return null;
       }
     },
     [client, refreshLibraryFacets]
@@ -1214,19 +1244,6 @@ export default function App() {
         await client.addItemsToCollection(col.collection_id, [o]);
         setLibraryRefreshToken((n) => n + 1);
         await refreshLibraryFacets();
-      } catch (e) {
-        setError(String(e));
-      }
-    },
-    [client, refreshLibraryFacets]
-  );
-
-  const batchAddToCollection = useCallback(
-    async (targetItems: OutputFile[], collectionId: string) => {
-      if (!targetItems.length || !collectionId) return;
-      try {
-        await client.addItemsToCollection(collectionId, targetItems);
-        void refreshLibraryFacets();
       } catch (e) {
         setError(String(e));
       }
@@ -1569,10 +1586,10 @@ export default function App() {
           onToggleFavorite={toggleOutputFavorite}
           onBatchFavorite={batchFavoriteOutputs}
           onSaveAnnotations={saveOutputAnnotations}
-          onBatchAddTag={batchAddTag}
+          onBatchAnnotations={batchUpdateAnnotations}
           onToggleCollectionItem={toggleCollectionItem}
           onCreateAndAddCollection={createAndAddCollection}
-          onBatchAddToCollection={batchAddToCollection}
+          onCreateAndAddBatchCollection={createAndAddBatchCollection}
           onBatchRemoveFromCollection={batchRemoveFromCollection}
           onDelete={async (o) => {
             await client.deleteOutput(o);

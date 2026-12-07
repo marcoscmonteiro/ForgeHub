@@ -14,6 +14,7 @@ import {
   ImageDown,
   Images,
   LayoutGrid,
+  Layers,
   ListChecks,
   Loader2,
   Maximize2,
@@ -27,7 +28,9 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
+  BatchNotesMode,
   ForgeHubClient,
   JobRecord,
   LibraryFacetsResponse,
@@ -37,6 +40,7 @@ import type {
   OutputJobLookup,
 } from "../api";
 import { format, useT, type Translations } from "../i18n";
+import BatchAnnotationsPanel from "./BatchAnnotationsPanel";
 import JobInspectorPanel from "./JobInspectorPanel";
 import type { LibraryFilters } from "./LibrarySidebar";
 import MediaAnnotationsCard from "./MediaAnnotationsCard";
@@ -74,10 +78,20 @@ interface Props {
   onToggleFavorite: (o: OutputFile) => Promise<LibraryItem | null>;
   onBatchFavorite: (items: OutputFile[], favorite: boolean) => Promise<void>;
   onSaveAnnotations: (o: LibraryItem, patch: { notes?: string; tags?: string[] }) => Promise<LibraryItem | null>;
-  onBatchAddTag: (items: OutputFile[], tag: string) => Promise<void>;
+  onBatchAnnotations: (
+    items: OutputFile[],
+    opts: {
+      addTags?: string[];
+      removeTags?: string[];
+      addCollectionIds?: string[];
+      removeCollectionIds?: string[];
+      notesMode?: BatchNotesMode;
+      notes?: string;
+    }
+  ) => Promise<void>;
   onToggleCollectionItem: (o: LibraryItem, collectionId: string, add: boolean) => Promise<void>;
   onCreateAndAddCollection: (o: LibraryItem, name: string) => Promise<void>;
-  onBatchAddToCollection: (items: OutputFile[], collectionId: string) => Promise<void>;
+  onCreateAndAddBatchCollection: (items: OutputFile[], name: string) => Promise<string | null>;
   onBatchRemoveFromCollection: (items: OutputFile[], collectionId: string) => Promise<void>;
   onDelete: (o: OutputFile) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
@@ -222,10 +236,10 @@ export default function OutputsLibraryView({
   onToggleFavorite,
   onBatchFavorite,
   onSaveAnnotations,
-  onBatchAddTag,
+  onBatchAnnotations,
   onToggleCollectionItem,
   onCreateAndAddCollection,
-  onBatchAddToCollection,
+  onCreateAndAddBatchCollection,
   onBatchRemoveFromCollection,
   onDelete,
   onDeleteJob,
@@ -258,11 +272,21 @@ export default function OutputsLibraryView({
   const [selecting, setSelecting] = useState(false);
   const [selectedMulti, setSelectedMulti] = useState<Set<string>>(new Set());
   const lastAnchorKeyRef = useRef<string | null>(null);
-  const [batchTagInput, setBatchTagInput] = useState("");
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const gridWrapRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [busyDeleteKey, setBusyDeleteKey] = useState<string | null>(null);
   const [busyFavKey, setBusyFavKey] = useState<string | null>(null);
-  const [batchBusy, setBatchBusy] = useState<"fav" | "unfav" | "tag" | "col" | "download" | "delete" | null>(null);
+  const [batchBusy, setBatchBusy] = useState<"fav" | "unfav" | "col" | "download" | "delete" | null>(null);
 
   const [lookup, setLookup] = useState<OutputJobLookup | null>(null);
   const [loadingJob, setLoadingJob] = useState(false);
@@ -329,6 +353,7 @@ export default function OutputsLibraryView({
         window.clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = null;
       }
+      dragCleanupRef.current?.();
     };
   }, []);
 
@@ -593,15 +618,158 @@ export default function OutputsLibraryView({
     [selectedKey, selectAndScroll]
   );
 
+  useEffect(() => {
+    if (!selecting || selectedMulti.size === 0) {
+      setBatchModalOpen(false);
+    }
+  }, [selecting, selectedMulti.size]);
+
+  const handleGridPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const container = scrollRef.current;
+      const wrap = gridWrapRef.current;
+      if (!container || !wrap) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-no-marquee], input, textarea, select, a")) return;
+
+      const cRect = container.getBoundingClientRect();
+      if (
+        e.clientX > cRect.left + container.clientWidth ||
+        e.clientY > cRect.top + container.clientHeight
+      ) {
+        return;
+      }
+
+      dragCleanupRef.current?.();
+
+      const wRect0 = wrap.getBoundingClientRect();
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      const startX = startClientX - wRect0.left;
+      const startY = startClientY - wRect0.top;
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      const baseSelection = additive ? new Set(selectedMulti) : new Set<string>();
+      const wasSelecting = selecting;
+
+      let curClientX = startClientX;
+      let curClientY = startClientY;
+      let active = false;
+      let rafId = 0;
+
+      const updateMarquee = () => {
+        const wRect = wrap.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(wrap.scrollWidth, curClientX - wRect.left));
+        const curY = Math.max(0, Math.min(wrap.scrollHeight, curClientY - wRect.top));
+        const left = Math.min(startX, curX);
+        const top = Math.min(startY, curY);
+        const right = Math.max(startX, curX);
+        const bottom = Math.max(startY, curY);
+
+        setMarqueeBox({ left, top, width: right - left, height: bottom - top });
+
+        const hits = new Set(baseSelection);
+        const cards = wrap.querySelectorAll<HTMLElement>("[data-library-card]");
+        cards.forEach((el) => {
+          const k = el.dataset.libraryCard;
+          if (!k) return;
+          const cr = el.getBoundingClientRect();
+          const cLeft = cr.left - wRect.left;
+          const cTop = cr.top - wRect.top;
+          const cRight = cr.right - wRect.left;
+          const cBottom = cr.bottom - wRect.top;
+          if (!(cRight < left || cLeft > right || cBottom < top || cTop > bottom)) {
+            hits.add(k);
+          }
+        });
+        setSelectedMulti(hits);
+        if (hits.size > 0) setSelecting(true);
+      };
+
+      const stepAutoScroll = () => {
+        if (!active) return;
+        const rect = container.getBoundingClientRect();
+        const edge = 40;
+        let dy = 0;
+        if (curClientY < rect.top + edge) {
+          dy = -Math.ceil(((rect.top + edge - curClientY) / edge) * 12);
+        } else if (curClientY > rect.bottom - edge) {
+          dy = Math.ceil(((curClientY - (rect.bottom - edge)) / edge) * 12);
+        }
+        if (dy !== 0) {
+          container.scrollTop += dy;
+          updateMarquee();
+        }
+        rafId = window.requestAnimationFrame(stepAutoScroll);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("keydown", onEsc, true);
+        if (rafId) window.cancelAnimationFrame(rafId);
+        dragCleanupRef.current = null;
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        curClientX = ev.clientX;
+        curClientY = ev.clientY;
+        if (!active) {
+          if (Math.hypot(curClientX - startClientX, curClientY - startClientY) < 6) return;
+          active = true;
+          suppressNextClickRef.current = true;
+          window.getSelection()?.removeAllRanges();
+          rafId = window.requestAnimationFrame(stepAutoScroll);
+        }
+        updateMarquee();
+      };
+
+      const onUp = () => {
+        cleanup();
+        setMarqueeBox(null);
+        if (active) {
+          window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 0);
+        }
+      };
+
+      const onEsc = (ev: KeyboardEvent) => {
+        if (ev.key !== "Escape" || !active) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup();
+        setMarqueeBox(null);
+        setSelectedMulti(baseSelection);
+        setSelecting(wasSelecting);
+        suppressNextClickRef.current = false;
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("keydown", onEsc, true);
+    },
+    [selectedMulti, selecting]
+  );
+
   // Full 2D keyboard navigation in Library grid
   useEffect(() => {
     if (lightboxOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selecting) {
-        e.preventDefault();
-        setSelecting(false);
-        setSelectedMulti(new Set());
-        return;
+      if (e.key === "Escape") {
+        if (batchModalOpen) {
+          e.preventDefault();
+          setBatchModalOpen(false);
+          return;
+        }
+        if (selecting) {
+          e.preventDefault();
+          setSelecting(false);
+          setSelectedMulti(new Set());
+          return;
+        }
       }
       if (isEditableTarget(e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -734,34 +902,70 @@ export default function OutputsLibraryView({
     }
   }
 
-  function handleMultiClick(o: LibraryItem, e: React.MouseEvent) {
+  function handleCardClick(o: LibraryItem, e: React.MouseEvent) {
+    if (suppressNextClickRef.current) return;
     const k = keyOf(o);
-    if (e.shiftKey && lastAnchorKeyRef.current) {
-      const aIdx = items.findIndex((it) => keyOf(it) === lastAnchorKeyRef.current);
+    if (selecting) {
+      if (e.shiftKey && lastAnchorKeyRef.current) {
+        const aIdx = items.findIndex((it) => keyOf(it) === lastAnchorKeyRef.current);
+        const bIdx = items.findIndex((it) => keyOf(it) === k);
+        if (aIdx !== -1 && bIdx !== -1) {
+          const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+          setSelectedMulti((prev) => {
+            const next = new Set(prev);
+            for (let i = lo; i <= hi; i++) next.add(keyOf(items[i]));
+            return next;
+          });
+          return;
+        }
+      }
+      setSelectedMulti((prev) => {
+        const next = new Set(prev);
+        if (next.has(k)) next.delete(k);
+        else next.add(k);
+        return next;
+      });
+      lastAnchorKeyRef.current = k;
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      setSelecting(true);
+      setSelectedMulti(() => {
+        const next = new Set<string>();
+        if (selectedKey && selectedKey !== k) next.add(selectedKey);
+        next.add(k);
+        return next;
+      });
+      lastAnchorKeyRef.current = k;
+      return;
+    }
+
+    if (e.shiftKey) {
+      const anchor = selectedKey ?? lastAnchorKeyRef.current ?? k;
+      const aIdx = items.findIndex((it) => keyOf(it) === anchor);
       const bIdx = items.findIndex((it) => keyOf(it) === k);
+      setSelecting(true);
       if (aIdx !== -1 && bIdx !== -1) {
         const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
-        setSelectedMulti((prev) => {
-          const next = new Set(prev);
-          for (let i = lo; i <= hi; i++) next.add(keyOf(items[i]));
-          return next;
-        });
-        return;
+        const next = new Set<string>();
+        for (let i = lo; i <= hi; i++) next.add(keyOf(items[i]));
+        setSelectedMulti(next);
+      } else {
+        setSelectedMulti(new Set([k]));
       }
+      lastAnchorKeyRef.current = k;
+      return;
     }
-    setSelectedMulti((prev) => {
-      const next = new Set(prev);
-      if (next.has(k)) next.delete(k);
-      else next.add(k);
-      return next;
-    });
+
+    setSelectedKey(k);
     lastAnchorKeyRef.current = k;
   }
 
   function exitSelect() {
     setSelecting(false);
     setSelectedMulti(new Set());
-    setBatchTagInput("");
+    setBatchModalOpen(false);
     lastAnchorKeyRef.current = null;
   }
 
@@ -771,8 +975,8 @@ export default function OutputsLibraryView({
     );
   }
 
-  async function batchFavoriteSelected(favorite: boolean) {
-    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
+  async function batchFavoriteSelected(favorite: boolean, explicitTargets?: OutputFile[]) {
+    const targets = explicitTargets ?? items.filter((o) => selectedMulti.has(keyOf(o)));
     if (!targets.length) return;
     setBatchBusy(favorite ? "fav" : "unfav");
     try {
@@ -794,47 +998,83 @@ export default function OutputsLibraryView({
     }
   }
 
-  async function batchApplyTag() {
-    const cleaned = batchTagInput.trim().replace(/^#+/, "").toLowerCase();
-    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
-    if (!cleaned || !targets.length) return;
-    setBatchBusy("tag");
-    try {
-      await onBatchAddTag(targets, cleaned);
+  const handleBatchAnnotationsUpdate = useCallback(
+    async (
+      targets: OutputFile[],
+      opts: {
+        addTags?: string[];
+        removeTags?: string[];
+        addCollectionIds?: string[];
+        removeCollectionIds?: string[];
+        notesMode?: BatchNotesMode;
+        notes?: string;
+      }
+    ) => {
+      await onBatchAnnotations(targets, opts);
       const targetKeys = new Set(targets.map(keyOf));
-      setItems((prev) =>
-        prev.map((item) => {
-          if (!targetKeys.has(keyOf(item))) return item;
-          const prevTags = item.tags ?? [];
-          if (prevTags.includes(cleaned)) return item;
-          return { ...item, tags: [...prevTags, cleaned].sort() };
-        })
-      );
-      setBatchTagInput("");
-    } finally {
-      setBatchBusy(null);
-    }
-  }
+      const addTags = opts.addTags ?? [];
+      const remTags = new Set(opts.removeTags ?? []);
+      const addCols = opts.addCollectionIds ?? [];
+      const remCols = new Set(opts.removeCollectionIds ?? []);
+      const cleanedNotes = (opts.notes ?? "").trim();
 
-  async function batchAddCollection(collectionId: string) {
-    const targets = items.filter((o) => selectedMulti.has(keyOf(o)));
-    if (!collectionId || !targets.length) return;
-    setBatchBusy("col");
-    try {
-      await onBatchAddToCollection(targets, collectionId);
+      setItems((prev) => {
+        const nextList: LibraryItem[] = [];
+        for (const it of prev) {
+          if (!targetKeys.has(keyOf(it))) {
+            nextList.push(it);
+            continue;
+          }
+          let nextTags = (it.tags ?? []).filter((t) => !remTags.has(t));
+          for (const tg of addTags) {
+            if (!nextTags.includes(tg)) nextTags.push(tg);
+          }
+          nextTags = nextTags.sort();
+
+          let nextCols = (it.collection_ids ?? []).filter((c) => !remCols.has(c));
+          for (const cid of addCols) {
+            if (!nextCols.includes(cid)) nextCols.push(cid);
+          }
+
+          let nextNotes = it.notes ?? "";
+          if (opts.notesMode === "append" && cleanedNotes) {
+            nextNotes = nextNotes.trim() ? `${nextNotes.trimEnd()}\n${cleanedNotes}` : cleanedNotes;
+          } else if (opts.notesMode === "replace") {
+            nextNotes = cleanedNotes;
+          } else if (opts.notesMode === "clear") {
+            nextNotes = "";
+          }
+
+          if (filters.tag && !nextTags.includes(filters.tag)) continue;
+          if (filters.collectionId && !nextCols.includes(filters.collectionId)) continue;
+          nextList.push({
+            ...it,
+            tags: nextTags,
+            collection_ids: nextCols,
+            notes: nextNotes,
+          });
+        }
+        return nextList;
+      });
+    },
+    [filters.collectionId, filters.tag, onBatchAnnotations]
+  );
+
+  const handleBatchCreateAndAddCollection = useCallback(
+    async (targets: OutputFile[], name: string) => {
+      const colId = await onCreateAndAddBatchCollection(targets, name);
+      if (!colId) return;
       const targetKeys = new Set(targets.map(keyOf));
       setItems((prev) =>
-        prev.map((item) => {
-          if (!targetKeys.has(keyOf(item))) return item;
-          const cols = item.collection_ids ?? [];
-          if (cols.includes(collectionId)) return item;
-          return { ...item, collection_ids: [...cols, collectionId] };
+        prev.map((it) => {
+          if (!targetKeys.has(keyOf(it))) return it;
+          const cols = it.collection_ids ?? [];
+          return cols.includes(colId) ? it : { ...it, collection_ids: [...cols, colId] };
         })
       );
-    } finally {
-      setBatchBusy(null);
-    }
-  }
+    },
+    [onCreateAndAddBatchCollection]
+  );
 
   async function batchRemoveFromActiveCollection() {
     if (!filters.collectionId) return;
@@ -979,6 +1219,11 @@ export default function OutputsLibraryView({
 
   const allTagsList = useMemo(() => (facets?.tags ?? []).map((x) => x.tag), [facets?.tags]);
   const collectionsList = facets?.collections ?? [];
+  const selectedMultiItems = useMemo(
+    () => items.filter((it) => selectedMulti.has(keyOf(it))),
+    [items, selectedMulti]
+  );
+  const showBatchInInspector = inspectorOpen && selecting && selectedMultiItems.length > 0;
 
   const canRefSelected =
     !!selectedItem &&
@@ -1061,20 +1306,14 @@ export default function OutputsLibraryView({
       >
         <button
           type="button"
-          onClick={(e) => {
-            if (selecting) {
-              handleMultiClick(o, e);
-            } else {
-              setSelectedKey(k);
-            }
-          }}
+          onClick={(e) => handleCardClick(o, e)}
           onDoubleClick={() => {
             if (!selecting && !mediaHidden) {
               onPreviewOutput(o, items, isActive ? (lookup?.job ?? null) : null);
             }
           }}
           className={clsx(
-            "block w-full",
+            "block w-full select-none [&_img]:pointer-events-none [&_img]:select-none",
             naturalMasonry ? "" : "h-full",
             mediaHidden && !selecting ? "cursor-default" : "cursor-pointer"
           )}
@@ -1148,6 +1387,7 @@ export default function OutputsLibraryView({
         {/* Top-right favorite star */}
         <button
           type="button"
+          data-no-marquee="true"
           onClick={(e) => void handleToggleFavorite(o, e)}
           disabled={busyFavKey === k}
           title={o.is_favorite ? t.libraryFavoriteRemove : t.libraryFavoriteAdd}
@@ -1165,7 +1405,10 @@ export default function OutputsLibraryView({
 
         {/* Bottom hover action bar */}
         {!selecting && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          <div
+            data-no-marquee="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+          >
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="shrink-0 font-mono text-[9px] text-white/80">
                 {fmtSize(o.size)}
@@ -1544,7 +1787,23 @@ export default function OutputsLibraryView({
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div ref={scrollRef} className="flex-1 overflow-y-auto p-5">
+          <div
+            ref={scrollRef}
+            onPointerDown={handleGridPointerDown}
+            className="flex-1 overflow-y-auto select-none"
+          >
+            <div ref={gridWrapRef} className="relative min-h-full p-5">
+            {marqueeBox && (
+              <div
+                style={{
+                  left: marqueeBox.left,
+                  top: marqueeBox.top,
+                  width: marqueeBox.width,
+                  height: marqueeBox.height,
+                }}
+                className="pointer-events-none absolute z-20 rounded-md border border-accent bg-accent/15 shadow-[0_0_12px_rgb(124_92_255/0.25)]"
+              />
+            )}
             {mediaHidden && items.length > 0 && (
               <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-border bg-panel/60 px-3 py-2 text-[11px] text-muted">
                 <span className="flex items-center gap-1.5">
@@ -1554,6 +1813,7 @@ export default function OutputsLibraryView({
                 {onToggleMediaHidden && (
                   <button
                     type="button"
+                    data-no-marquee="true"
                     onClick={onToggleMediaHidden}
                     className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-medium text-text transition-colors hover:border-accent/50 hover:text-accent"
                   >
@@ -1580,6 +1840,7 @@ export default function OutputsLibraryView({
                 {hasActiveFilters && (
                   <button
                     type="button"
+                    data-no-marquee="true"
                     onClick={() => {
                       setSearchInput("");
                       onClearFilters();
@@ -1612,6 +1873,7 @@ export default function OutputsLibraryView({
               <div className="mt-4 flex justify-center">
                 <button
                   type="button"
+                  data-no-marquee="true"
                   disabled={loadingMore}
                   onClick={() => void handleLoadMore()}
                   className="flex w-full max-w-sm items-center justify-center gap-2 rounded-lg border border-border bg-panel px-4 py-2 text-[12px] font-semibold text-muted transition-colors hover:border-accent/60 hover:bg-panel-hover hover:text-text disabled:opacity-50"
@@ -1621,6 +1883,7 @@ export default function OutputsLibraryView({
                 </button>
               </div>
             )}
+            </div>
           </div>
 
           {paginationMode === "paged" && total > pageSize && (
@@ -1665,49 +1928,21 @@ export default function OutputsLibraryView({
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void batchApplyTag();
+                <button
+                  type="button"
+                  disabled={selectedMulti.size === 0 || batchBusy !== null}
+                  onClick={() => {
+                    if (window.innerWidth >= 1024) {
+                      setInspectorOpen(true);
+                    } else {
+                      setBatchModalOpen(true);
+                    }
                   }}
-                  className="flex items-center overflow-hidden rounded-lg border border-border bg-bg-elev"
+                  className="flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/15 px-3 py-1 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/25 disabled:opacity-40"
                 >
-                  <input
-                    type="text"
-                    value={batchTagInput}
-                    onChange={(e) => setBatchTagInput(e.target.value)}
-                    placeholder={t.libraryAddTagPlaceholder}
-                    disabled={selectedMulti.size === 0 || batchBusy !== null}
-                    className="w-28 bg-transparent px-2 py-1 text-[11px] text-text outline-none placeholder:text-faint disabled:opacity-40"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!batchTagInput.trim() || selectedMulti.size === 0 || batchBusy !== null}
-                    className="flex items-center gap-1 border-l border-border px-2 py-1 text-[11px] font-medium text-accent hover:bg-panel-hover disabled:opacity-40"
-                  >
-                    <Tag size={10} />
-                    {batchBusy === "tag" ? "…" : t.libraryBatchAddTag}
-                  </button>
-                </form>
-
-                {collectionsList.length > 0 && (
-                  <select
-                    value=""
-                    disabled={selectedMulti.size === 0 || batchBusy !== null}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val) void batchAddCollection(val);
-                    }}
-                    className="rounded-lg border border-border bg-bg-elev px-2 py-1 text-[11px] text-muted outline-none hover:border-border-strong disabled:opacity-40"
-                  >
-                    <option value="">+ {t.libraryAddToCollection}</option>
-                    {collectionsList.map((c) => (
-                      <option key={c.collection_id} value={c.collection_id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                  <Layers size={11} />
+                  {t.libraryBatchEdit} ({selectedMulti.size})
+                </button>
 
                 {filters.collectionId && (
                   <button
@@ -1769,10 +2004,21 @@ export default function OutputsLibraryView({
           )}
         </div>
 
-        {/* Right: Docked Metadata Inspector + Annotations */}
+        {/* Right: Docked Batch Curation OR Single-Item Metadata Inspector */}
         {inspectorOpen && (
           <div className="hidden w-[390px] shrink-0 flex-col border-l border-border bg-bg/90 lg:flex xl:w-[420px]">
-            {selectedItem ? (
+            {showBatchInInspector ? (
+              <BatchAnnotationsPanel
+                items={selectedMultiItems}
+                allTags={allTagsList}
+                collections={collectionsList}
+                mediaHidden={mediaHidden}
+                onBatchAnnotations={handleBatchAnnotationsUpdate}
+                onCreateAndAddBatchCollection={handleBatchCreateAndAddCollection}
+                onBatchFavorite={(targets, fav) => batchFavoriteSelected(fav, targets)}
+                onClose={toggleInspectorOpen}
+              />
+            ) : selectedItem ? (
               <>
                 <div className="flex items-center gap-1.5 border-b border-border bg-panel/70 px-3 py-2">
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text" title={selectedItem.filename}>
@@ -1892,6 +2138,32 @@ export default function OutputsLibraryView({
           </div>
         )}
       </div>
+
+      {/* Narrow-screen fallback modal for Batch Edit */}
+      {batchModalOpen && selectedMultiItems.length > 0 &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm lg:hidden"
+            onClick={() => setBatchModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[88vh] w-full max-w-md overflow-hidden rounded-2xl border border-border-strong bg-bg shadow-[var(--shadow-pop)]"
+            >
+              <BatchAnnotationsPanel
+                items={selectedMultiItems}
+                allTags={allTagsList}
+                collections={collectionsList}
+                mediaHidden={mediaHidden}
+                onBatchAnnotations={handleBatchAnnotationsUpdate}
+                onCreateAndAddBatchCollection={handleBatchCreateAndAddCollection}
+                onBatchFavorite={(targets, fav) => batchFavoriteSelected(fav, targets)}
+                onClose={() => setBatchModalOpen(false)}
+              />
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
