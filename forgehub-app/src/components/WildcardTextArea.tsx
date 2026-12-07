@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { BookmarkPlus, Braces, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ForgeHubClient } from "../api";
 import { useT } from "../i18n";
@@ -11,13 +11,24 @@ interface Props {
   presetPrefix?: string; // e.g. "qwen21/" → shows quick-insert chips for __prefix/*__ wildcards
   compact?: boolean;
   refreshToken?: number;
+  onOpenManager?: (prefix?: string) => void;
+  onSaveSelectionAsWildcard?: (selectedText: string, prefix?: string) => void;
 }
 
 // Textarea with TagForge wildcard autocomplete: typing "__" opens a
 // dropdown filtrato sul token corrente; Enter/Tab/click inseriscono __key__.
 // → (o click sulla chevron) apre le opzioni della wildcard selezionata e
 // permette di inserire un valore letterale invece del placeholder random.
-export default function WildcardTextArea({ client, value, onChange, presetPrefix, compact, refreshToken = 0 }: Props) {
+export default function WildcardTextArea({
+  client,
+  value,
+  onChange,
+  presetPrefix,
+  compact,
+  refreshToken = 0,
+  onOpenManager,
+  onSaveSelectionAsWildcard,
+}: Props) {
   const t = useT();
   const [catalog, setCatalog] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -25,8 +36,20 @@ export default function WildcardTextArea({ client, value, onChange, presetPrefix
   const [index, setIndex] = useState(0);
   const [browse, setBrowse] = useState<{ wildcard: string; options: string[]; span: { start: number; end: number } } | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
+  const [selectedText, setSelectedText] = useState("");
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  const syncSelection = () => {
+    const el = areaRef.current;
+    if (!el) {
+      setSelectedText("");
+      return;
+    }
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    setSelectedText(end > start ? value.slice(start, end).trim() : "");
+  };
 
   useEffect(() => {
     client.listWildcards().then(setCatalog).catch(() => setCatalog([]));
@@ -144,35 +167,63 @@ export default function WildcardTextArea({ client, value, onChange, presetPrefix
     ? browse.options.filter((o) => !optionFilter || o.toLowerCase().includes(optionFilter.toLowerCase())).slice(0, 40)
     : [];
 
+  const hasUtilityBar = presets.length > 0 || Boolean(onOpenManager) || Boolean(selectedText && onSaveSelectionAsWildcard);
+
   return (
-    <div className={`relative ${presets.length ? "rounded-xl border border-border bg-panel shadow-[var(--shadow-panel)] transition-colors focus-within:border-accent/60 focus-within:shadow-[var(--shadow-glow)]" : ""}`}>
-      {presets.length > 0 && (
-        <div className="flex gap-1.5 overflow-x-auto border-b border-border px-2.5 py-2">
-          {presets.map((w) => {
-            const name = w.slice(2 + presetPrefix!.length, -2);
-            const active = value.includes(w);
-            return (
-              <button
-                key={w}
-                type="button"
-                title={w}
-                onClick={() => {
-                  if (active) {
-                    onChange(value.split(w).join("").replace(/ {2,}/g, " ").trim());
-                  } else {
-                    insertWildcard(w);
-                  }
-                }}
-                className={`shrink-0 rounded-md border px-2 py-1 font-mono text-[10px] transition-all duration-150 ${
-                  active
-                    ? "border-accent/60 bg-accent/15 text-accent-hover shadow-[0_0_8px_rgb(124_92_255/0.15)]"
-                    : "border-border bg-bg-elev text-muted hover:border-border-strong hover:text-text"
-                }`}
-              >
-                {name}
-              </button>
-            );
-          })}
+    <div className={`relative ${hasUtilityBar ? "rounded-xl border border-border bg-panel shadow-[var(--shadow-panel)] transition-colors focus-within:border-accent/60 focus-within:shadow-[var(--shadow-glow)]" : ""}`}>
+      {hasUtilityBar && (
+        <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2">
+          <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto">
+            {presets.map((w) => {
+              const name = w.slice(2 + presetPrefix!.length, -2);
+              const active = value.includes(w);
+              return (
+                <button
+                  key={w}
+                  type="button"
+                  title={w}
+                  onClick={() => {
+                    if (active) {
+                      onChange(value.split(w).join("").replace(/ {2,}/g, " ").trim());
+                    } else {
+                      insertWildcard(w);
+                    }
+                  }}
+                  className={`shrink-0 rounded-md border px-2 py-1 font-mono text-[10px] transition-all duration-150 ${
+                    active
+                      ? "border-accent/60 bg-accent/15 text-accent-hover shadow-[0_0_8px_rgb(124_92_255/0.15)]"
+                      : "border-border bg-bg-elev text-muted hover:border-border-strong hover:text-text"
+                  }`}
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+          {selectedText && onSaveSelectionAsWildcard && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onSaveSelectionAsWildcard(selectedText, presetPrefix);
+              }}
+              className="flex shrink-0 items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-1 text-[10.5px] font-medium text-accent-hover transition-colors hover:bg-accent/20"
+            >
+              <BookmarkPlus size={11} />
+              {t.wildcardsSaveSelection}
+            </button>
+          )}
+          {onOpenManager && (
+            <button
+              type="button"
+              onClick={() => onOpenManager(presetPrefix)}
+              title={t.wildcardsManager}
+              className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-bg-elev px-2 py-1 text-[10.5px] font-medium text-muted transition-colors hover:border-border-strong hover:text-text"
+            >
+              <Braces size={11} />
+              {t.wildcardsManageBtn}
+            </button>
+          )}
         </div>
       )}
       <TextArea
@@ -180,13 +231,16 @@ export default function WildcardTextArea({ client, value, onChange, presetPrefix
         value={value}
         className={[
           compact ? "!min-h-[42px]" : "",
-          presets.length ? "!border-0 !bg-transparent" : "",
+          hasUtilityBar ? "!border-0 !bg-transparent" : "",
         ].join(" ").trim() || undefined}
         placeholder={t.promptPlaceholder}
         onChange={(e) => {
           onChange(e.target.value);
           updateSuggestions(e.target.value, e.target.selectionStart ?? e.target.value.length);
         }}
+        onSelect={syncSelection}
+        onMouseUp={syncSelection}
+        onKeyUp={syncSelection}
         onKeyDown={(e) => {
           if (browse) {
             if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, filteredOptions.length - 1)); }

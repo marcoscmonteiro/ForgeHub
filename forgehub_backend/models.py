@@ -608,3 +608,59 @@ class VideoExtractFrameResponse(BaseModel):
     url: str
     download_url: str
     output: LibraryItem | None = None
+
+
+class WildcardItemPayload(BaseModel):
+    text: str
+    weight: float = 1.0
+
+
+class WildcardEntrySaveRequest(BaseModel):
+    key: str
+    items: list[WildcardItemPayload] = Field(default_factory=list)
+    target_file: str | None = None
+
+
+class WildcardForkRequest(BaseModel):
+    source_key: str
+    target_key: str | None = None
+
+
+class WildcardRenameRequest(BaseModel):
+    old_key: str
+    new_key: str
+
+
+class WildcardFileSaveRequest(BaseModel):
+    rel_path: str
+    content: str
+
+
+class WildcardValidateRequest(BaseModel):
+    mode: Literal["yaml", "txt", "items"]
+    content: str | None = None
+    items: list[WildcardItemPayload] | None = None
+    key: str | None = None
+
+
+class WildcardPreviewRequest(BaseModel):
+    template: str
+    count: int = 5
+    seed: int | None = None
+
+
+class WildcardImportRequest(BaseModel):
+    filename: str
+    content: str
+    target_namespace: str = "custom"
+    conflict: Literal["skip", "overwrite", "rename"] = "rename"
+    apply_namespace_to_yaml: bool = False
+
+
+class WildcardAiGenerateRequest(BaseModel):
+    instruction: str
+    key: str = ""
+    existing_items: list[str] = Field(default_factory=list)
+    count: int = 10
+    use_syntax: bool = False
+    model: str = ""

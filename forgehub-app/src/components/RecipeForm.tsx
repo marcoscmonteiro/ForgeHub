@@ -167,9 +167,12 @@ interface Props {
   onImportJob?: (job: JobRecord) => void;
   onOpenHistory?: () => void;
   dataDirVersion?: number;
+  wildcardsVersion?: number;
   chatEnabled?: boolean;
   defaultEnhancerEngine?: EnhancerEngine;
   onOpenLlmSettings?: () => void;
+  onOpenWildcards?: (prefix?: string) => void;
+  onSaveSelectionAsWildcard?: (selectedText: string, prefix?: string) => void;
 }
 
 export default function RecipeForm({
@@ -186,9 +189,12 @@ export default function RecipeForm({
   onImportJob,
   onOpenHistory,
   dataDirVersion = 0,
+  wildcardsVersion = 0,
   chatEnabled = false,
   defaultEnhancerEngine = "qwenvl",
   onOpenLlmSettings,
+  onOpenWildcards,
+  onSaveSelectionAsWildcard,
 }: Props) {
   const t = useT();
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -453,7 +459,17 @@ export default function RecipeForm({
     }
     // text — prompt gets the wildcard-autocomplete textarea
     if (p.key === "prompt") {
-      return <WildcardTextArea client={client} value={String(v ?? "")} presetPrefix={p.wildcard_prefix} refreshToken={dataDirVersion} onChange={(nv) => setValue(p.key, nv)} />;
+      return (
+        <WildcardTextArea
+          client={client}
+          value={String(v ?? "")}
+          presetPrefix={p.wildcard_prefix}
+          refreshToken={dataDirVersion + wildcardsVersion * 1000}
+          onChange={(nv) => setValue(p.key, nv)}
+          onOpenManager={onOpenWildcards}
+          onSaveSelectionAsWildcard={onSaveSelectionAsWildcard}
+        />
+      );
     }
     return String(v ?? "").length > 60 ? (
       <TextArea value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)} />

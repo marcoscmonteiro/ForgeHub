@@ -667,6 +667,108 @@ export interface VideoExtractFrameResponse {
   output?: LibraryItem | null;
 }
 
+export type WildcardSource = "user" | "garage" | "bundled";
+
+export interface WildcardTreeEntry {
+  key: string;
+  token: string;
+  source: WildcardSource;
+  overridden: boolean;
+  readonly: boolean;
+  file: string;
+  rel_file: string;
+  format: "yaml" | "txt" | string;
+  count: number;
+  base_source?: WildcardSource | null;
+  base_count?: number | null;
+}
+
+export interface WildcardTreeCounts {
+  total: number;
+  user: number;
+  overrides: number;
+  garage: number;
+  bundled: number;
+}
+
+export interface WildcardTreeResponse {
+  entries: WildcardTreeEntry[];
+  counts: WildcardTreeCounts;
+  user_dir: string;
+}
+
+export interface WildcardItem {
+  text: string;
+  weight: number;
+  raw?: string;
+}
+
+export interface WildcardUsedBy {
+  wildcards: string[];
+  workflows: Array<{ id: string; name: string; field: string }>;
+}
+
+export interface WildcardEntryDetail {
+  key: string;
+  token: string;
+  source: WildcardSource;
+  overridden: boolean;
+  readonly: boolean;
+  file: string;
+  rel_file: string;
+  format: "yaml" | "txt" | string;
+  items: WildcardItem[];
+  base_source?: WildcardSource | null;
+  base_items?: WildcardItem[] | null;
+  used_by: WildcardUsedBy;
+}
+
+export interface WildcardFileResponse {
+  path: string;
+  rel_path: string;
+  source: WildcardSource;
+  readonly: boolean;
+  format: "yaml" | "txt" | string;
+  content: string;
+}
+
+export interface WildcardValidateResponse {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  keys: string[];
+  duplicate_count: number;
+}
+
+export interface WildcardPreviewSample {
+  seed: number;
+  text: string;
+  unresolved: string[];
+}
+
+export interface WildcardPreviewResponse {
+  samples: WildcardPreviewSample[];
+  has_unresolved: boolean;
+}
+
+export interface WildcardImportResponse {
+  imported: string[];
+  skipped: string[];
+  renamed: Record<string, string>;
+  errors: string[];
+}
+
+export interface WildcardExportResponse {
+  filename: string;
+  mime: string;
+  content: string;
+}
+
+export interface WildcardAiGenerateResponse {
+  items: WildcardItem[];
+  raw_count: number;
+}
+
 export class ForgeHubClient {
   // Empty baseUrl = same-origin relative URLs (GUI served by the backend itself).
   private baseUrl: string;
@@ -848,6 +950,127 @@ export class ForgeHubClient {
   async listWildcardValues(key: string): Promise<string[]> {
     const data = await this.request<{ values: string[] }>(`/wildcards/values?key=${encodeURIComponent(key)}`);
     return data.values;
+  }
+
+  async getWildcardTree(params: {
+    q?: string;
+    search_content?: boolean;
+    source?: "all" | "user" | "overrides" | "garage" | "bundled";
+    prefix?: string;
+  } = {}): Promise<WildcardTreeResponse> {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set("q", params.q);
+    if (params.search_content) sp.set("search_content", "true");
+    if (params.source && params.source !== "all") sp.set("source", params.source);
+    if (params.prefix) sp.set("prefix", params.prefix);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return this.request<WildcardTreeResponse>(`/wildcards/tree${qs}`);
+  }
+
+  async getWildcardEntry(key: string): Promise<WildcardEntryDetail> {
+    return this.request<WildcardEntryDetail>(`/wildcards/entry?key=${encodeURIComponent(key)}`);
+  }
+
+  async saveWildcardEntry(payload: {
+    key: string;
+    items: Array<{ text: string; weight: number }>;
+    target_file?: string;
+  }): Promise<WildcardEntryDetail> {
+    return this.request<WildcardEntryDetail>("/wildcards/entry", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteWildcardEntry(key: string): Promise<{ deleted: string; restored_base: boolean }> {
+    return this.request<{ deleted: string; restored_base: boolean }>(
+      `/wildcards/entry?key=${encodeURIComponent(key)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async forkWildcardEntry(source_key: string, target_key?: string): Promise<WildcardEntryDetail> {
+    return this.request<WildcardEntryDetail>("/wildcards/entry/fork", {
+      method: "POST",
+      body: JSON.stringify({ source_key, target_key: target_key || null }),
+    });
+  }
+
+  async renameWildcardEntry(old_key: string, new_key: string): Promise<{ entry: WildcardEntryDetail; used_by_old: WildcardUsedBy }> {
+    return this.request<{ entry: WildcardEntryDetail; used_by_old: WildcardUsedBy }>("/wildcards/entry/rename", {
+      method: "POST",
+      body: JSON.stringify({ old_key, new_key }),
+    });
+  }
+
+  async getWildcardFile(params: { key?: string; rel_path?: string }): Promise<WildcardFileResponse> {
+    const sp = new URLSearchParams();
+    if (params.key) sp.set("key", params.key);
+    if (params.rel_path) sp.set("rel_path", params.rel_path);
+    return this.request<WildcardFileResponse>(`/wildcards/file?${sp.toString()}`);
+  }
+
+  async saveWildcardFile(rel_path: string, content: string): Promise<{ rel_path: string; keys: string[]; warnings: string[] }> {
+    return this.request<{ rel_path: string; keys: string[]; warnings: string[] }>("/wildcards/file", {
+      method: "PUT",
+      body: JSON.stringify({ rel_path, content }),
+    });
+  }
+
+  async validateWildcards(payload: {
+    mode: "yaml" | "txt" | "items";
+    content?: string;
+    items?: Array<{ text: string; weight: number }>;
+    key?: string;
+  }): Promise<WildcardValidateResponse> {
+    return this.request<WildcardValidateResponse>("/wildcards/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async previewWildcards(template: string, count = 5, seed?: number | null): Promise<WildcardPreviewResponse> {
+    return this.request<WildcardPreviewResponse>("/wildcards/preview", {
+      method: "POST",
+      body: JSON.stringify({ template, count, seed: seed ?? null }),
+    });
+  }
+
+  async importWildcards(payload: {
+    filename: string;
+    content: string;
+    target_namespace?: string;
+    conflict?: "skip" | "overwrite" | "rename";
+    apply_namespace_to_yaml?: boolean;
+  }): Promise<WildcardImportResponse> {
+    return this.request<WildcardImportResponse>("/wildcards/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async exportWildcards(
+    scope: "key" | "namespace" | "user_all",
+    key = "",
+    fmt: "yaml" | "txt" = "yaml",
+  ): Promise<WildcardExportResponse> {
+    const sp = new URLSearchParams({ scope, fmt });
+    if (key) sp.set("key", key);
+    return this.request<WildcardExportResponse>(`/wildcards/export?${sp.toString()}`);
+  }
+
+  async aiGenerateWildcards(payload: {
+    instruction: string;
+    key?: string;
+    existing_items?: string[];
+    count?: number;
+    use_syntax?: boolean;
+    model?: string;
+  }): Promise<WildcardAiGenerateResponse> {
+    return this.request<WildcardAiGenerateResponse>("/wildcards/ai-generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   async listOutputsPage(opts: {

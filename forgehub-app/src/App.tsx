@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Scissors, Settings, X } from "lucide-react";
+import { AlertTriangle, Braces, Check, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Scissors, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BatchNotesMode,
@@ -30,6 +30,7 @@ import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb"
 import RecipeForm from "./components/RecipeForm";
 import SettingsDialog, { SettingsSection } from "./components/SettingsDialog";
 import Sidebar from "./components/Sidebar";
+import WildcardManagerModal from "./components/wildcards/WildcardManagerModal";
 import RestoreProjectConfirmModal from "./components/editor/RestoreProjectConfirmModal";
 import VideoEditorView from "./components/editor/VideoEditorView";
 import {
@@ -859,6 +860,10 @@ export default function App() {
     reason: string;
   } | null>(null);
   const [dataDirVersion, setDataDirVersion] = useState(0);
+  const [wildcardsOpen, setWildcardsOpen] = useState(false);
+  const [wildcardsInitialPrefix, setWildcardsInitialPrefix] = useState("");
+  const [wildcardsInitialDraft, setWildcardsInitialDraft] = useState("");
+  const [wildcardsVersion, setWildcardsVersion] = useState(0);
 
   const openLightbox = useCallback(
     (output: OutputFile, list: OutputFile[], initialJob?: JobRecord | null) => {
@@ -2177,6 +2182,18 @@ export default function App() {
               { id: "outputs-visibility", icon: outputsHidden ? <EyeOff size={17} /> : <Eye size={17} />, title: outputsHidden ? t.showOutputs : t.hideOutputs, active: outputsHidden, onClick: toggleOutputsHidden },
               { id: "jobs-history", icon: <History size={17} />, title: t.jobsHistory, active: historyOpen, badge: activeJobs.length > 0 ? activeJobs.length : undefined, onClick: () => setHistoryOpen((o) => !o) },
               { id: "gallery", icon: <Images size={17} />, title: t.outputsTitle, active: galleryOpen, onClick: () => setGalleryOpen((o) => !o) },
+              {
+                id: "wildcards",
+                icon: <Braces size={17} />,
+                title: t.wildcardsManager,
+                active: wildcardsOpen,
+                onClick: () => {
+                  const wp = workflow?.parameters?.find((p) => p.key === "prompt")?.wildcard_prefix || "";
+                  setWildcardsInitialPrefix(wp);
+                  setWildcardsInitialDraft("");
+                  setWildcardsOpen(true);
+                },
+              },
               { id: "chat", icon: <MessageSquare size={17} />, title: t.promptAssist, active: chatOpen, onClick: () => setChatOpen((o) => !o) },
               { id: "settings", icon: <Settings size={17} />, title: t.settings, active: settingsOpen, onClick: () => { setSettingsInitialSection(null); setSettingsOpen(true); } },
             ]).map((b) => (
@@ -2511,11 +2528,22 @@ export default function App() {
                   onImportJob={(job) => void importJobToForm(job)}
                   onOpenHistory={() => setHistoryOpen(true)}
                   dataDirVersion={dataDirVersion}
+                  wildcardsVersion={wildcardsVersion}
                   chatEnabled={chatEnabled}
                   defaultEnhancerEngine={defaultEnhancerEngine}
                   onOpenLlmSettings={() => {
                     setSettingsInitialSection("llm");
                     setSettingsOpen(true);
+                  }}
+                  onOpenWildcards={(prefix) => {
+                    setWildcardsInitialPrefix(prefix || "");
+                    setWildcardsInitialDraft("");
+                    setWildcardsOpen(true);
+                  }}
+                  onSaveSelectionAsWildcard={(selectedText, prefix) => {
+                    setWildcardsInitialPrefix(prefix || "");
+                    setWildcardsInitialDraft(selectedText);
+                    setWildcardsOpen(true);
                   }}
                 />
               )}
@@ -2710,6 +2738,33 @@ export default function App() {
         onBatchConfirmThresholdChange={setBatchConfirmThreshold}
         favoritesOnlyDefault={favoritesOnlyDefault}
         onFavoritesOnlyDefaultChange={setFavoritesOnlyDefault}
+      />
+
+      <WildcardManagerModal
+        client={client}
+        open={wildcardsOpen}
+        onClose={() => {
+          setWildcardsOpen(false);
+          setWildcardsInitialDraft("");
+        }}
+        initialPrefix={wildcardsInitialPrefix}
+        initialDraftText={wildcardsInitialDraft}
+        onInsertInPrompt={
+          (workflow?.parameters || []).some((p) => p.key === "prompt")
+            ? (token) => {
+                const cur = String(values.prompt ?? "");
+                const sep = cur && !/\s$/.test(cur) ? " " : "";
+                setValue("prompt", `${cur}${sep}${token}`);
+                setWildcardsOpen(false);
+              }
+            : undefined
+        }
+        onChanged={() => setWildcardsVersion((n) => n + 1)}
+        onOpenLlmSettings={() => {
+          setWildcardsOpen(false);
+          setSettingsInitialSection("llm");
+          setSettingsOpen(true);
+        }}
       />
 
       <ExportMediaModal

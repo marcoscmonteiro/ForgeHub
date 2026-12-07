@@ -97,6 +97,14 @@ from forgehub_backend.models import (
     VideoProbeResponse,
     VideoRenderRequest,
     VideoRenderStatus,
+    WildcardAiGenerateRequest,
+    WildcardEntrySaveRequest,
+    WildcardFileSaveRequest,
+    WildcardForkRequest,
+    WildcardImportRequest,
+    WildcardPreviewRequest,
+    WildcardRenameRequest,
+    WildcardValidateRequest,
     WorkflowListResponse,
     WorkflowMeta,
 )
@@ -746,10 +754,10 @@ def _expand_wildcards(parameters: dict[str, Any]) -> dict[str, Any]:
     """Expand TagForge-style __wildcards__ and {a|b} groups in string params
     before the job leaves ForgeHub — works identically for direct and
     serverless backends."""
-    if not SETTINGS.wildcard_dirs:
+    from forgehub_backend.wildcards import WildcardLoader, get_wildcard_sources
+
+    if not get_wildcard_sources():
         return parameters
-    import time
-    from forgehub_backend.wildcards import WildcardLoader
 
     def _expand(value: Any) -> Any:
         if isinstance(value, str) and ("__" in value or ("{" in value and "|" in value)):
@@ -768,23 +776,187 @@ def _expand_wildcards(parameters: dict[str, Any]) -> dict[str, Any]:
     return expanded
 
 
+def _wildcard_op(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/wildcards")
 async def list_wildcards():
-    if not SETTINGS.wildcard_dirs:
+    from forgehub_backend.wildcards import WildcardLoader, get_wildcard_sources
+    if not get_wildcard_sources():
         return {"wildcards": []}
-    from forgehub_backend.wildcards import WildcardLoader
     return {"wildcards": WildcardLoader.get_wildcards_list()}
 
 
 @app.get("/wildcards/values")
 async def wildcard_values(key: str = ""):
-    if not SETTINGS.wildcard_dirs:
+    from forgehub_backend.wildcards import WildcardLoader, get_wildcard_sources
+    if not get_wildcard_sources():
         return {"values": []}
-    from forgehub_backend.wildcards import WildcardLoader
     key = key.strip().strip("_")
     if not key:
         return {"values": []}
     return {"values": WildcardLoader.get_wildcard_value(key) or []}
+
+
+@app.get("/wildcards/tree")
+async def wildcard_tree(
+    q: str = "",
+    search_content: bool = False,
+    source: str = "all",
+    prefix: str = "",
+):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(
+        wildcard_store.get_tree,
+        query=q,
+        search_content=search_content,
+        source=source,
+        prefix=prefix,
+    )
+
+
+@app.get("/wildcards/entry")
+async def wildcard_entry(key: str = ""):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(wildcard_store.get_entry, key)
+
+
+@app.put("/wildcards/entry")
+async def save_wildcard_entry(request: WildcardEntrySaveRequest):
+    from forgehub_backend import wildcard_store
+    items = [it.model_dump() for it in request.items]
+    return _wildcard_op(
+        wildcard_store.save_entry,
+        request.key,
+        items,
+        target_file=request.target_file,
+    )
+
+
+@app.delete("/wildcards/entry")
+async def delete_wildcard_entry(key: str = ""):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(wildcard_store.delete_entry, key)
+
+
+@app.post("/wildcards/entry/fork")
+async def fork_wildcard_entry(request: WildcardForkRequest):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(
+        wildcard_store.fork_entry,
+        request.source_key,
+        target_key=request.target_key,
+    )
+
+
+@app.post("/wildcards/entry/rename")
+async def rename_wildcard_entry(request: WildcardRenameRequest):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(
+        wildcard_store.rename_entry,
+        request.old_key,
+        request.new_key,
+    )
+
+
+@app.get("/wildcards/file")
+async def read_wildcard_file(key: str = "", rel_path: str = ""):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(wildcard_store.read_raw_file, key=key, rel_path=rel_path)
+
+
+@app.put("/wildcards/file")
+async def write_wildcard_file(request: WildcardFileSaveRequest):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(wildcard_store.write_raw_file, request.rel_path, request.content)
+
+
+@app.post("/wildcards/validate")
+async def validate_wildcards(request: WildcardValidateRequest):
+    from forgehub_backend import wildcard_store
+    items = [it.model_dump() for it in request.items] if request.items is not None else None
+    return _wildcard_op(
+        wildcard_store.validate_content,
+        request.mode,
+        content=request.content,
+        items=items,
+        key=request.key,
+    )
+
+
+@app.post("/wildcards/preview")
+async def preview_wildcards(request: WildcardPreviewRequest):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(
+        wildcard_store.preview_expansion,
+        request.template,
+        count=request.count,
+        seed=request.seed,
+    )
+
+
+@app.post("/wildcards/import")
+async def import_wildcards_route(request: WildcardImportRequest):
+    from forgehub_backend import wildcard_store
+    return _wildcard_op(
+        wildcard_store.import_wildcards,
+        request.filename,
+        request.content,
+        target_namespace=request.target_namespace,
+        conflict=request.conflict,
+        apply_namespace_to_yaml=request.apply_namespace_to_yaml,
+    )
+
+
+@app.get("/wildcards/export")
+async def export_wildcards_route(
+    scope: str = "user_all",
+    key: str = "",
+    fmt: str = "yaml",
+):
+    from forgehub_backend import wildcard_store
+    if scope not in ("key", "namespace", "user_all"):
+        raise HTTPException(status_code=400, detail="Invalid export scope")
+    if fmt not in ("yaml", "txt"):
+        raise HTTPException(status_code=400, detail="Invalid export format")
+    return _wildcard_op(
+        wildcard_store.export_wildcards,
+        scope=scope,
+        key=key,
+        fmt=fmt,
+    )
+
+
+@app.post("/wildcards/ai-generate")
+async def ai_generate_wildcards_route(request: WildcardAiGenerateRequest):
+    from forgehub_backend import wildcard_store
+    if _chat_unavailable():
+        raise HTTPException(
+            status_code=503,
+            detail="Prompt Assist is disabled (configure an LLM in Settings → Prompt Assist)",
+        )
+    try:
+        return await wildcard_store.ai_generate_items(
+            CHAT_PROXY,
+            request.instruction,
+            key=request.key,
+            existing_items=request.existing_items,
+            count=request.count,
+            use_syntax=request.use_syntax,
+            model=request.model,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI generation failed: {exc}")
 
 
 async def _submit_single_job(

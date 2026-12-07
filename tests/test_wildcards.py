@@ -43,6 +43,25 @@ def test_seed_reproducible_and_unknown_left_literal():
     assert WildcardLoader.process("__does/not/exist__", seed=1) == "__does/not/exist__"
 
 
+def test_branch_matching_without_glob():
+    result = WildcardLoader.process("__pmp/act__", seed=1)
+    assert result in {"missionary", "on back", "doggystyle"}
+
+
+def test_windows_semicolon_wildcard_dirs(tmp_path: Path, monkeypatch):
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "alpha.txt").write_text("one\n", encoding="utf-8")
+    (dir_b / "beta.txt").write_text("two\n", encoding="utf-8")
+    sep = ";" if __import__("os").name == "nt" else ":"
+    monkeypatch.setattr(SETTINGS, "wildcard_dirs", f"{dir_a}{sep}{dir_b}")
+    WildcardLoader.unload()
+    assert WildcardLoader.process("__alpha__", seed=1) == "one"
+    assert WildcardLoader.process("__beta__", seed=1) == "two"
+
+
 def test_expand_endpoint_applies_to_params():
     from forgehub_backend.main import _expand_wildcards
     out = _expand_wildcards({"prompt": "__poses__", "seconds": 5})

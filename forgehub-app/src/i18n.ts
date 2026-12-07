@@ -668,6 +668,86 @@ export interface Translations {
   ctxBatchHeader: string;
   ctxBatchAddToEditor: string;
   ctxBatchOpenInEditor: string;
+
+  // Wildcards Manager & Editor
+  wildcardsManager: string;
+  wildcardsManageBtn: string;
+  wildcardsSaveSelection: string;
+  wildcardsSearchPlaceholder: string;
+  wildcardsSearchContent: string;
+  wildcardsFilterAll: string;
+  wildcardsFilterCustom: string;
+  wildcardsFilterOverrides: string;
+  wildcardsFilterGarage: string;
+  wildcardsFilterWorkflow: string;
+  wildcardsNew: string;
+  wildcardsImport: string;
+  wildcardsExport: string;
+  wildcardsInsertPrompt: string;
+  wildcardsCopyToken: string;
+  wildcardsTokenCopied: string;
+  wildcardsCustomizeOverride: string;
+  wildcardsCloneCustom: string;
+  wildcardsRestoreDefault: string;
+  wildcardsRename: string;
+  wildcardsDelete: string;
+  wildcardsModeVisual: string;
+  wildcardsModeCode: string;
+  wildcardsGarageNotice: string;
+  wildcardsOverrideNotice: string;
+  wildcardsAddItem: string;
+  wildcardsPasteList: string;
+  wildcardsPastePlaceholder: string;
+  wildcardsPasteApply: string;
+  wildcardsDeduplicate: string;
+  wildcardsSortAZ: string;
+  wildcardsAiGenerate: string;
+  wildcardsFilterItems: string;
+  wildcardsUnsaved: string;
+  wildcardsDiscard: string;
+  wildcardsSave: string;
+  wildcardsSaved: string;
+  wildcardsPlaygroundTitle: string;
+  wildcardsPlaygroundTemplate: string;
+  wildcardsPlaygroundCount: string;
+  wildcardsPlaygroundSeed: string;
+  wildcardsPlaygroundReroll: string;
+  wildcardsPlaygroundUnresolved: string;
+  wildcardsPlaygroundDirtyHint: string;
+  wildcardsUsedBy: string;
+  wildcardsUsedByNone: string;
+  wildcardsNoSelection: string;
+  wildcardsCreateTitle: string;
+  wildcardsKeyLabel: string;
+  wildcardsCreateBtn: string;
+  wildcardsConfirmDiscard: string;
+  wildcardsConfirmDelete: string;
+  wildcardsConfirmRestore: string;
+  wildcardsAiTitle: string;
+  wildcardsAiPromptPlaceholder: string;
+  wildcardsAiCount: string;
+  wildcardsAiUseSyntax: string;
+  wildcardsAiRun: string;
+  wildcardsAiAddSelected: string;
+  wildcardsAiNeedLlm: string;
+  wildcardsAiOpenSettings: string;
+  wildcardsImportTitle: string;
+  wildcardsImportChooseFile: string;
+  wildcardsImportNamespace: string;
+  wildcardsImportConflict: string;
+  wildcardsConflictRename: string;
+  wildcardsConflictSkip: string;
+  wildcardsConflictOverwrite: string;
+  wildcardsImportPrefixYaml: string;
+  wildcardsImportRun: string;
+  wildcardsExportScope: string;
+  wildcardsExportAllUser: string;
+  wildcardsExportSelectedKey: string;
+  wildcardsExportFormat: string;
+  wildcardsExportDownload: string;
+  wildcardsExpandAll: string;
+  wildcardsCollapseAll: string;
+  wildcardsFolderToggleHint: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -1297,6 +1377,84 @@ export const translations: Record<Language, Translations> = {
     ctxBatchHeader: "{0} selected items",
     ctxBatchAddToEditor: "Add {0} video(s) to Editor",
     ctxBatchOpenInEditor: "Open {0} video(s) in Editor",
+    wildcardsManager: "Wildcards Manager",
+    wildcardsManageBtn: "Manage",
+    wildcardsSaveSelection: "Save as wildcard",
+    wildcardsSearchPlaceholder: "Search key…",
+    wildcardsSearchContent: "Search inside items",
+    wildcardsFilterAll: "All",
+    wildcardsFilterCustom: "Custom",
+    wildcardsFilterOverrides: "Overrides",
+    wildcardsFilterGarage: "Garage",
+    wildcardsFilterWorkflow: "Workflow",
+    wildcardsNew: "New",
+    wildcardsImport: "Import",
+    wildcardsExport: "Export",
+    wildcardsInsertPrompt: "Insert in prompt",
+    wildcardsCopyToken: "Copy token",
+    wildcardsTokenCopied: "Copied",
+    wildcardsCustomizeOverride: "Customize (Override)",
+    wildcardsCloneCustom: "Clone",
+    wildcardsRestoreDefault: "Restore default",
+    wildcardsRename: "Rename",
+    wildcardsDelete: "Delete",
+    wildcardsModeVisual: "Visual",
+    wildcardsModeCode: "Code (YAML/TXT)",
+    wildcardsGarageNotice: "Synced from ComfyUI-Garage (read-only). Click Customize to create a safe user override that survives sync updates.",
+    wildcardsOverrideNotice: "Overriding Garage default ({0} items). Restoring removes your override and reverts to Garage.",
+    wildcardsAddItem: "Add item",
+    wildcardsPasteList: "Paste list",
+    wildcardsPastePlaceholder: "Paste one entry per line…",
+    wildcardsPasteApply: "Add lines",
+    wildcardsDeduplicate: "Deduplicate",
+    wildcardsSortAZ: "Sort A–Z",
+    wildcardsAiGenerate: "AI Generate",
+    wildcardsFilterItems: "Filter items…",
+    wildcardsUnsaved: "Unsaved changes",
+    wildcardsDiscard: "Discard",
+    wildcardsSave: "Save",
+    wildcardsSaved: "Saved",
+    wildcardsPlaygroundTitle: "Live Playground",
+    wildcardsPlaygroundTemplate: "Test template",
+    wildcardsPlaygroundCount: "Samples",
+    wildcardsPlaygroundSeed: "Seed (auto)",
+    wildcardsPlaygroundReroll: "Re-roll",
+    wildcardsPlaygroundUnresolved: "Unresolved:",
+    wildcardsPlaygroundDirtyHint: "Testing saved version — save edits to preview changes",
+    wildcardsUsedBy: "Used by",
+    wildcardsUsedByNone: "No references found in wildcards or workflows",
+    wildcardsNoSelection: "Select a wildcard from the tree or create a new one.",
+    wildcardsCreateTitle: "Create new wildcard",
+    wildcardsKeyLabel: "Wildcard key (e.g. custom/lighting/neon)",
+    wildcardsCreateBtn: "Create",
+    wildcardsConfirmDiscard: "Discard unsaved changes?",
+    wildcardsConfirmDelete: "Delete user wildcard __{0}__?",
+    wildcardsConfirmRestore: "Remove your override for __{0}__ and restore Garage default?",
+    wildcardsAiTitle: "AI Wildcard Generator",
+    wildcardsAiPromptPlaceholder: "Describe entries to generate (e.g. moody neon night alleys)…",
+    wildcardsAiCount: "Count",
+    wildcardsAiUseSyntax: "Use {a|b} variation syntax",
+    wildcardsAiRun: "Generate",
+    wildcardsAiAddSelected: "Add {0} selected",
+    wildcardsAiNeedLlm: "Configure an LLM in Settings → Prompt Assist to use AI generation.",
+    wildcardsAiOpenSettings: "Open LLM Settings",
+    wildcardsImportTitle: "Import / Export Wildcards",
+    wildcardsImportChooseFile: "Choose .yaml / .txt file",
+    wildcardsImportNamespace: "Target namespace",
+    wildcardsImportConflict: "On key conflict",
+    wildcardsConflictRename: "Rename (keep both)",
+    wildcardsConflictSkip: "Skip existing",
+    wildcardsConflictOverwrite: "Overwrite",
+    wildcardsImportPrefixYaml: "Prefix YAML keys with target namespace",
+    wildcardsImportRun: "Import",
+    wildcardsExportScope: "Scope",
+    wildcardsExportAllUser: "All custom wildcards",
+    wildcardsExportSelectedKey: "Selected key",
+    wildcardsExportFormat: "Format",
+    wildcardsExportDownload: "Download file",
+    wildcardsExpandAll: "Expand all",
+    wildcardsCollapseAll: "Collapse all",
+    wildcardsFolderToggleHint: "Click or double-click to expand/collapse",
   },
 
   it: {
@@ -1925,6 +2083,84 @@ export const translations: Record<Language, Translations> = {
     ctxBatchHeader: "{0} elementi selezionati",
     ctxBatchAddToEditor: "Aggiungi {0} video all'Editor",
     ctxBatchOpenInEditor: "Apri {0} video nell'Editor",
+    wildcardsManager: "Gestione Wildcard",
+    wildcardsManageBtn: "Gestisci",
+    wildcardsSaveSelection: "Salva come wildcard",
+    wildcardsSearchPlaceholder: "Cerca chiave…",
+    wildcardsSearchContent: "Cerca nei valori",
+    wildcardsFilterAll: "Tutte",
+    wildcardsFilterCustom: "Custom",
+    wildcardsFilterOverrides: "Override",
+    wildcardsFilterGarage: "Garage",
+    wildcardsFilterWorkflow: "Workflow",
+    wildcardsNew: "Nuova",
+    wildcardsImport: "Importa",
+    wildcardsExport: "Esporta",
+    wildcardsInsertPrompt: "Inserisci nel prompt",
+    wildcardsCopyToken: "Copia token",
+    wildcardsTokenCopied: "Copiato",
+    wildcardsCustomizeOverride: "Personalizza (Override)",
+    wildcardsCloneCustom: "Clona",
+    wildcardsRestoreDefault: "Ripristina default",
+    wildcardsRename: "Rinomina",
+    wildcardsDelete: "Elimina",
+    wildcardsModeVisual: "Visuale",
+    wildcardsModeCode: "Codice (YAML/TXT)",
+    wildcardsGarageNotice: "Sincronizzata da ComfyUI-Garage (sola lettura). Clicca Personalizza per creare un override utente sicuro.",
+    wildcardsOverrideNotice: "Override del default Garage ({0} voci). Ripristinando torni alla versione Garage.",
+    wildcardsAddItem: "Aggiungi voce",
+    wildcardsPasteList: "Incolla lista",
+    wildcardsPastePlaceholder: "Incolla una voce per riga…",
+    wildcardsPasteApply: "Aggiungi righe",
+    wildcardsDeduplicate: "Deduplica",
+    wildcardsSortAZ: "Ordina A–Z",
+    wildcardsAiGenerate: "Genera con IA",
+    wildcardsFilterItems: "Filtra voci…",
+    wildcardsUnsaved: "Modifiche non salvate",
+    wildcardsDiscard: "Scarta",
+    wildcardsSave: "Salva",
+    wildcardsSaved: "Salvato",
+    wildcardsPlaygroundTitle: "Playground Live",
+    wildcardsPlaygroundTemplate: "Template di test",
+    wildcardsPlaygroundCount: "Campioni",
+    wildcardsPlaygroundSeed: "Seed (auto)",
+    wildcardsPlaygroundReroll: "Estrai",
+    wildcardsPlaygroundUnresolved: "Non risolti:",
+    wildcardsPlaygroundDirtyHint: "Test della versione salvata — salva per vedere le modifiche",
+    wildcardsUsedBy: "Usata da",
+    wildcardsUsedByNone: "Nessun riferimento trovato",
+    wildcardsNoSelection: "Seleziona una wildcard dall'albero o creane una nuova.",
+    wildcardsCreateTitle: "Crea nuova wildcard",
+    wildcardsKeyLabel: "Chiave wildcard (es. custom/lighting/neon)",
+    wildcardsCreateBtn: "Crea",
+    wildcardsConfirmDiscard: "Scartare le modifiche non salvate?",
+    wildcardsConfirmDelete: "Eliminare la wildcard utente __{0}__?",
+    wildcardsConfirmRestore: "Rimuovere l'override per __{0}__ e ripristinare Garage?",
+    wildcardsAiTitle: "Generatore IA Wildcard",
+    wildcardsAiPromptPlaceholder: "Descrivi le voci da generare (es. vicoli neon piovosi)…",
+    wildcardsAiCount: "Quantità",
+    wildcardsAiUseSyntax: "Usa sintassi {a|b}",
+    wildcardsAiRun: "Genera",
+    wildcardsAiAddSelected: "Aggiungi {0} selezionate",
+    wildcardsAiNeedLlm: "Configura un LLM in Impostazioni → Prompt Assist per usare la generazione IA.",
+    wildcardsAiOpenSettings: "Apri Impostazioni LLM",
+    wildcardsImportTitle: "Importa / Esporta Wildcard",
+    wildcardsImportChooseFile: "Scegli file .yaml / .txt",
+    wildcardsImportNamespace: "Namespace destinazione",
+    wildcardsImportConflict: "In caso di conflitto",
+    wildcardsConflictRename: "Rinomina (mantieni entrambi)",
+    wildcardsConflictSkip: "Salta esistenti",
+    wildcardsConflictOverwrite: "Sovrascrivi",
+    wildcardsImportPrefixYaml: "Prefissa le chiavi YAML con il namespace",
+    wildcardsImportRun: "Importa",
+    wildcardsExportScope: "Ambito",
+    wildcardsExportAllUser: "Tutte le wildcard utente",
+    wildcardsExportSelectedKey: "Chiave selezionata",
+    wildcardsExportFormat: "Formato",
+    wildcardsExportDownload: "Scarica file",
+    wildcardsExpandAll: "Espandi tutto",
+    wildcardsCollapseAll: "Comprimi tutto",
+    wildcardsFolderToggleHint: "Clic o doppio clic per espandere/comprimere",
   },
 
   es: {
@@ -2553,6 +2789,84 @@ export const translations: Record<Language, Translations> = {
     ctxBatchHeader: "{0} elementos seleccionados",
     ctxBatchAddToEditor: "Añadir {0} vídeo(s) al Editor",
     ctxBatchOpenInEditor: "Abrir {0} vídeo(s) en el Editor",
+    wildcardsManager: "Gestor de Wildcards",
+    wildcardsManageBtn: "Gestionar",
+    wildcardsSaveSelection: "Guardar como wildcard",
+    wildcardsSearchPlaceholder: "Buscar clave…",
+    wildcardsSearchContent: "Buscar en valores",
+    wildcardsFilterAll: "Todas",
+    wildcardsFilterCustom: "Propias",
+    wildcardsFilterOverrides: "Overrides",
+    wildcardsFilterGarage: "Garage",
+    wildcardsFilterWorkflow: "Workflow",
+    wildcardsNew: "Nueva",
+    wildcardsImport: "Importar",
+    wildcardsExport: "Exportar",
+    wildcardsInsertPrompt: "Insertar en prompt",
+    wildcardsCopyToken: "Copiar token",
+    wildcardsTokenCopied: "Copiado",
+    wildcardsCustomizeOverride: "Personalizar (Override)",
+    wildcardsCloneCustom: "Clonar",
+    wildcardsRestoreDefault: "Restaurar Garage",
+    wildcardsRename: "Renombrar",
+    wildcardsDelete: "Eliminar",
+    wildcardsModeVisual: "Visual",
+    wildcardsModeCode: "Código (YAML/TXT)",
+    wildcardsGarageNotice: "Sincronizada desde ComfyUI-Garage (solo lectura). Pulsa Personalizar para crear un override seguro.",
+    wildcardsOverrideNotice: "Sobrescribiendo Garage ({0} elementos). Restaurar elimina tu override y vuelve al valor de Garage.",
+    wildcardsAddItem: "Añadir elemento",
+    wildcardsPasteList: "Pegar lista",
+    wildcardsPastePlaceholder: "Pega un elemento por línea…",
+    wildcardsPasteApply: "Añadir líneas",
+    wildcardsDeduplicate: "Deduplicar",
+    wildcardsSortAZ: "Ordenar A–Z",
+    wildcardsAiGenerate: "Generar con IA",
+    wildcardsFilterItems: "Filtrar elementos…",
+    wildcardsUnsaved: "Cambios sin guardar",
+    wildcardsDiscard: "Descartar",
+    wildcardsSave: "Guardar",
+    wildcardsSaved: "Guardado",
+    wildcardsPlaygroundTitle: "Playground en vivo",
+    wildcardsPlaygroundTemplate: "Plantilla de prueba",
+    wildcardsPlaygroundCount: "Muestras",
+    wildcardsPlaygroundSeed: "Seed (auto)",
+    wildcardsPlaygroundReroll: "Probar",
+    wildcardsPlaygroundUnresolved: "Sin resolver:",
+    wildcardsPlaygroundDirtyHint: "Probando versión guardada — guarda los cambios para previsualizarlos",
+    wildcardsUsedBy: "Usado por",
+    wildcardsUsedByNone: "Sin referencias encontradas",
+    wildcardsNoSelection: "Selecciona un wildcard del árbol o crea uno nuevo.",
+    wildcardsCreateTitle: "Crear nuevo wildcard",
+    wildcardsKeyLabel: "Clave del wildcard (ej. custom/lighting/neon)",
+    wildcardsCreateBtn: "Crear",
+    wildcardsConfirmDiscard: "¿Descartar cambios sin guardar?",
+    wildcardsConfirmDelete: "¿Eliminar wildcard propio __{0}__?",
+    wildcardsConfirmRestore: "¿Eliminar tu override de __{0}__ y restaurar Garage?",
+    wildcardsAiTitle: "Generador IA de Wildcards",
+    wildcardsAiPromptPlaceholder: "Describe qué entradas generar (ej. callejones neón nocturnos)…",
+    wildcardsAiCount: "Cantidad",
+    wildcardsAiUseSyntax: "Usar sintaxis {a|b}",
+    wildcardsAiRun: "Generar",
+    wildcardsAiAddSelected: "Añadir {0} seleccionados",
+    wildcardsAiNeedLlm: "Configura un LLM en Ajustes → Prompt Assist para usar la generación por IA.",
+    wildcardsAiOpenSettings: "Abrir Ajustes LLM",
+    wildcardsImportTitle: "Importar / Exportar Wildcards",
+    wildcardsImportChooseFile: "Elegir archivo .yaml / .txt",
+    wildcardsImportNamespace: "Namespace destino",
+    wildcardsImportConflict: "En conflicto de clave",
+    wildcardsConflictRename: "Renombrar (mantener ambos)",
+    wildcardsConflictSkip: "Omitir existentes",
+    wildcardsConflictOverwrite: "Sobrescribir",
+    wildcardsImportPrefixYaml: "Prefijar claves YAML con el namespace",
+    wildcardsImportRun: "Importar",
+    wildcardsExportScope: "Alcance",
+    wildcardsExportAllUser: "Todos los wildcards propios",
+    wildcardsExportSelectedKey: "Clave seleccionada",
+    wildcardsExportFormat: "Formato",
+    wildcardsExportDownload: "Descargar archivo",
+    wildcardsExpandAll: "Expandir todo",
+    wildcardsCollapseAll: "Contraer todo",
+    wildcardsFolderToggleHint: "Clic o doble clic para expandir/contraer",
   },
 
   pt: {
@@ -3181,6 +3495,84 @@ export const translations: Record<Language, Translations> = {
     ctxBatchHeader: "{0} itens selecionados",
     ctxBatchAddToEditor: "Adicionar {0} vídeo(s) ao Editor",
     ctxBatchOpenInEditor: "Abrir {0} vídeo(s) no Editor",
+    wildcardsManager: "Gerenciador de Wildcards",
+    wildcardsManageBtn: "Gerenciar",
+    wildcardsSaveSelection: "Salvar como wildcard",
+    wildcardsSearchPlaceholder: "Buscar chave…",
+    wildcardsSearchContent: "Buscar nos itens",
+    wildcardsFilterAll: "Todos",
+    wildcardsFilterCustom: "Meus",
+    wildcardsFilterOverrides: "Overrides",
+    wildcardsFilterGarage: "Garage",
+    wildcardsFilterWorkflow: "Workflow",
+    wildcardsNew: "Novo",
+    wildcardsImport: "Importar",
+    wildcardsExport: "Exportar",
+    wildcardsInsertPrompt: "Inserir no prompt",
+    wildcardsCopyToken: "Copiar token",
+    wildcardsTokenCopied: "Copiado",
+    wildcardsCustomizeOverride: "Personalizar (Override)",
+    wildcardsCloneCustom: "Clonar",
+    wildcardsRestoreDefault: "Restaurar padrão",
+    wildcardsRename: "Renomear",
+    wildcardsDelete: "Excluir",
+    wildcardsModeVisual: "Visual",
+    wildcardsModeCode: "Código (YAML/TXT)",
+    wildcardsGarageNotice: "Sincronizado do ComfyUI-Garage (somente leitura). Clique em Personalizar para criar um override seguro que sobrevive às atualizações.",
+    wildcardsOverrideNotice: "Sobrescrevendo padrão do Garage ({0} itens). Restaurar remove seu override e volta ao padrão.",
+    wildcardsAddItem: "Adicionar item",
+    wildcardsPasteList: "Colar lista",
+    wildcardsPastePlaceholder: "Cole um item por linha…",
+    wildcardsPasteApply: "Adicionar linhas",
+    wildcardsDeduplicate: "Deduplicar",
+    wildcardsSortAZ: "Ordenar A–Z",
+    wildcardsAiGenerate: "Gerar com IA",
+    wildcardsFilterItems: "Filtrar itens…",
+    wildcardsUnsaved: "Alterações não salvas",
+    wildcardsDiscard: "Descartar",
+    wildcardsSave: "Salvar",
+    wildcardsSaved: "Salvo",
+    wildcardsPlaygroundTitle: "Live Playground",
+    wildcardsPlaygroundTemplate: "Template de teste",
+    wildcardsPlaygroundCount: "Amostras",
+    wildcardsPlaygroundSeed: "Seed (auto)",
+    wildcardsPlaygroundReroll: "Sortear",
+    wildcardsPlaygroundUnresolved: "Não resolvidos:",
+    wildcardsPlaygroundDirtyHint: "Testando versão salva — salve para pré-visualizar edições",
+    wildcardsUsedBy: "Usado em",
+    wildcardsUsedByNone: "Nenhuma referência encontrada",
+    wildcardsNoSelection: "Selecione um wildcard na árvore ou crie um novo.",
+    wildcardsCreateTitle: "Criar novo wildcard",
+    wildcardsKeyLabel: "Chave do wildcard (ex.: custom/lighting/neon)",
+    wildcardsCreateBtn: "Criar",
+    wildcardsConfirmDiscard: "Descartar alterações não salvas?",
+    wildcardsConfirmDelete: "Excluir wildcard personalizado __{0}__?",
+    wildcardsConfirmRestore: "Remover seu override de __{0}__ e restaurar padrão do Garage?",
+    wildcardsAiTitle: "Gerador de Wildcards com IA",
+    wildcardsAiPromptPlaceholder: "Descreva os itens a gerar (ex.: becos neon noturnos)…",
+    wildcardsAiCount: "Quantidade",
+    wildcardsAiUseSyntax: "Usar sintaxe {a|b}",
+    wildcardsAiRun: "Gerar",
+    wildcardsAiAddSelected: "Adicionar {0} selecionados",
+    wildcardsAiNeedLlm: "Configure um LLM em Configurações → Prompt Assist para usar geração com IA.",
+    wildcardsAiOpenSettings: "Abrir Config. LLM",
+    wildcardsImportTitle: "Importar / Exportar Wildcards",
+    wildcardsImportChooseFile: "Escolher arquivo .yaml / .txt",
+    wildcardsImportNamespace: "Namespace de destino",
+    wildcardsImportConflict: "Em caso de conflito",
+    wildcardsConflictRename: "Renomear (manter ambos)",
+    wildcardsConflictSkip: "Ignorar existentes",
+    wildcardsConflictOverwrite: "Sobrescrever",
+    wildcardsImportPrefixYaml: "Prefixar chaves YAML com o namespace",
+    wildcardsImportRun: "Importar",
+    wildcardsExportScope: "Escopo",
+    wildcardsExportAllUser: "Todos os meus wildcards",
+    wildcardsExportSelectedKey: "Chave selecionada",
+    wildcardsExportFormat: "Formato",
+    wildcardsExportDownload: "Baixar arquivo",
+    wildcardsExpandAll: "Expandir todos",
+    wildcardsCollapseAll: "Recolher todos",
+    wildcardsFolderToggleHint: "Clique ou clique duplo para expandir/recolher",
   },
 };
 

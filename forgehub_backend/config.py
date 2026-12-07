@@ -230,11 +230,12 @@ class Settings:
         self.outputs_hidden: bool = False
         self.collapsed_groups: list[str] = []
         self.last_workflow_id: str = ""
-        # TagForge wildcard directories (colon-separated) for prompt expansion
+        # TagForge wildcard directories for prompt expansion
         # done server-side before the job reaches ComfyUI/RunPod.
-        self.wildcard_dirs = os.getenv("FORGEHUB_WILDCARD_DIRS") or os.getenv(
-            "FORGEHUB_BUNDLED_WILDCARDS") or (
-            "wildcards" if Path("wildcards").is_dir() else "")
+        self._bundled_wildcard_dirs = os.getenv("FORGEHUB_BUNDLED_WILDCARDS") or (
+            "wildcards" if Path("wildcards").is_dir() else ""
+        )
+        self.wildcard_dirs = os.getenv("FORGEHUB_WILDCARD_DIRS") or self._bundled_wildcard_dirs
         # Directory with the built frontend (index.html + assets). When set and
         # valid, the backend serves the ForgeHub GUI at "/".
         self.frontend_dir = os.getenv(
@@ -245,6 +246,14 @@ class Settings:
         self._env_defaults: dict[str, Any] = {k: getattr(self, k) for k in _SETTINGS_KEYS}
         self._env_defaults["runpod_base_url"] = self.runpod_base_url
         self._env_defaults["runpod_s3_endpoint"] = self.runpod_s3_endpoint
+
+    @property
+    def user_wildcards_dir(self) -> Path:
+        return self.storage_dir / "wildcards-user"
+
+    @property
+    def synced_wildcards_dir(self) -> Path:
+        return self.storage_dir / "wildcards"
 
     def reset_runtime_overrides(self) -> None:
         for key, value in self._env_defaults.items():
