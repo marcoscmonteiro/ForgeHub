@@ -179,6 +179,28 @@ export interface LibraryFacetsResponse {
   unlinked_count: number;
 }
 
+export interface LibraryTimelineDay {
+  day: string;
+  count: number;
+}
+
+export interface LibraryTimelineMonth {
+  month: string;
+  count: number;
+  days: LibraryTimelineDay[];
+}
+
+export interface LibraryTimelineYear {
+  year: number;
+  count: number;
+  months: LibraryTimelineMonth[];
+}
+
+export interface LibraryTimelineResponse {
+  total: number;
+  years: LibraryTimelineYear[];
+}
+
 export interface ReindexResponse {
   scanned: number;
   indexed: number;
@@ -652,6 +674,31 @@ export class ForgeHubClient {
 
   async getLibraryFacets(): Promise<LibraryFacetsResponse> {
     return this.request<LibraryFacetsResponse>("/library/facets");
+  }
+
+  async getLibraryTimeline(opts: {
+    q?: string;
+    kind?: "all" | "image" | "video" | "audio";
+    favoriteOnly?: boolean;
+    workflowId?: string;
+    subfolder?: string;
+    tag?: string;
+    collectionId?: string;
+    tzOffsetMinutes?: number;
+  } = {}): Promise<LibraryTimelineResponse> {
+    const sp = new URLSearchParams();
+    if (opts.q && opts.q.trim()) sp.set("q", opts.q.trim());
+    if (opts.kind && opts.kind !== "all") sp.set("kind", opts.kind);
+    if (opts.favoriteOnly) sp.set("favorite_only", "true");
+    if (opts.workflowId) sp.set("workflow_id", opts.workflowId);
+    if (opts.subfolder) sp.set("subfolder", opts.subfolder);
+    if (opts.tag) sp.set("tag", opts.tag);
+    if (opts.collectionId) sp.set("collection_id", opts.collectionId);
+    if (opts.tzOffsetMinutes !== undefined) {
+      sp.set("tz_offset_minutes", String(Math.round(opts.tzOffsetMinutes)));
+    }
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return this.request<LibraryTimelineResponse>(`/library/timeline${qs}`);
   }
 
   async reindexLibrary(force = false): Promise<ReindexResponse> {

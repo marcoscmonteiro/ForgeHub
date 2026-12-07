@@ -1630,10 +1630,9 @@ class JobStore:
             finally:
                 conn.close()
 
-    def list_media_items(
-        self,
+    @staticmethod
+    def _build_media_where(
         *,
-        q: str | None = None,
         kind: str | None = None,
         favorite_only: bool = False,
         workflow_id: str | None = None,
@@ -1642,15 +1641,7 @@ class JobStore:
         collection_id: str | None = None,
         date_from: float | None = None,
         date_to: float | None = None,
-        sort: str = "mtime_desc",
-        limit: int = 100,
-        offset: int = 0,
-    ) -> tuple[list[dict[str, Any]], int]:
-        max_lim = max(500, int(SETTINGS.max_outputs_limit))
-        limit = max(1, min(int(limit), max_lim))
-        offset = max(0, int(offset))
-        order_sql = _MEDIA_SORT_MAP.get(sort, _MEDIA_SORT_MAP["mtime_desc"])
-
+    ) -> tuple[list[str], list[Any]]:
         base_where: list[str] = []
         base_params: list[Any] = []
         kind_norm = (kind or "").strip().lower()
@@ -1689,36 +1680,82 @@ class JobStore:
         if date_to is not None:
             base_where.append("m.mtime <= ?")
             base_params.append(float(date_to))
+        return base_where, base_params
+
+    @staticmethod
+    def _apply_media_search_clause(
+        base_where: list[str],
+        base_params: list[Any],
+        raw_q: str,
+        fts_q: str,
+        use_fts: bool,
+    ) -> tuple[str, list[str], list[Any]]:
+        where = list(base_where)
+        params = list(base_params)
+        join_sql = ""
+        if raw_q:
+            if use_fts and fts_q:
+                join_sql = "JOIN media_fts ON media_fts.rowid = m.id"
+                where.append("media_fts MATCH ?")
+                params.append(fts_q)
+            else:
+                like = f"%{raw_q.lower()}%"
+                where.append(
+                    "("
+                    "LOWER(m.filename) LIKE ? OR "
+                    "LOWER(m.subfolder) LIKE ? OR "
+                    "LOWER(m.workflow_id) LIKE ? OR "
+                    "LOWER(m.workflow_name) LIKE ? OR "
+                    "LOWER(m.prompt) LIKE ? OR "
+                    "LOWER(m.prompt_expanded) LIKE ? OR "
+                    "LOWER(m.parameters_text) LIKE ? OR "
+                    "LOWER(m.texts_text) LIKE ? OR "
+                    "LOWER(m.tags_text) LIKE ? OR "
+                    "LOWER(m.notes) LIKE ?"
+                    ")"
+                )
+                params.extend([like] * 10)
+        return join_sql, where, params
+
+    def list_media_items(
+        self,
+        *,
+        q: str | None = None,
+        kind: str | None = None,
+        favorite_only: bool = False,
+        workflow_id: str | None = None,
+        subfolder: str | None = None,
+        tag: str | None = None,
+        collection_id: str | None = None,
+        date_from: float | None = None,
+        date_to: float | None = None,
+        sort: str = "mtime_desc",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        max_lim = max(500, int(SETTINGS.max_outputs_limit))
+        limit = max(1, min(int(limit), max_lim))
+        offset = max(0, int(offset))
+        order_sql = _MEDIA_SORT_MAP.get(sort, _MEDIA_SORT_MAP["mtime_desc"])
+
+        base_where, base_params = self._build_media_where(
+            kind=kind,
+            favorite_only=favorite_only,
+            workflow_id=workflow_id,
+            subfolder=subfolder,
+            tag=tag,
+            collection_id=collection_id,
+            date_from=date_from,
+            date_to=date_to,
+        )
 
         raw_q = (q or "").strip()
         fts_q = _build_fts_query(raw_q) if raw_q else ""
 
         def _run_query(use_fts: bool) -> tuple[list[dict[str, Any]], int]:
-            where = list(base_where)
-            params = list(base_params)
-            join_sql = ""
-            if raw_q:
-                if use_fts and fts_q:
-                    join_sql = "JOIN media_fts ON media_fts.rowid = m.id"
-                    where.append("media_fts MATCH ?")
-                    params.append(fts_q)
-                else:
-                    like = f"%{raw_q.lower()}%"
-                    where.append(
-                        "("
-                        "LOWER(m.filename) LIKE ? OR "
-                        "LOWER(m.subfolder) LIKE ? OR "
-                        "LOWER(m.workflow_id) LIKE ? OR "
-                        "LOWER(m.workflow_name) LIKE ? OR "
-                        "LOWER(m.prompt) LIKE ? OR "
-                        "LOWER(m.prompt_expanded) LIKE ? OR "
-                        "LOWER(m.parameters_text) LIKE ? OR "
-                        "LOWER(m.texts_text) LIKE ? OR "
-                        "LOWER(m.tags_text) LIKE ? OR "
-                        "LOWER(m.notes) LIKE ?"
-                        ")"
-                    )
-                    params.extend([like] * 10)
+            join_sql, where, params = self._apply_media_search_clause(
+                base_where, base_params, raw_q, fts_q, use_fts
+            )
 
             clause = f"WHERE {' AND '.join(where)}" if where else ""
             with self._lock:
@@ -1849,6 +1886,93 @@ class JobStore:
                 }
             finally:
                 conn.close()
+
+    def get_media_timeline(
+        self,
+        *,
+        q: str | None = None,
+        kind: str | None = None,
+        favorite_only: bool = False,
+        workflow_id: str | None = None,
+        subfolder: str | None = None,
+        tag: str | None = None,
+        collection_id: str | None = None,
+        tz_offset_minutes: int = 0,
+    ) -> dict[str, Any]:
+        clamped_tz = max(-840, min(840, int(tz_offset_minutes)))
+        offset_sec = clamped_tz * 60
+
+        base_where, base_params = self._build_media_where(
+            kind=kind,
+            favorite_only=favorite_only,
+            workflow_id=workflow_id,
+            subfolder=subfolder,
+            tag=tag,
+            collection_id=collection_id,
+        )
+        base_where.append("m.mtime > 0")
+
+        raw_q = (q or "").strip()
+        fts_q = _build_fts_query(raw_q) if raw_q else ""
+
+        def _run_query(use_fts: bool) -> list[sqlite3.Row]:
+            join_sql, where, params = self._apply_media_search_clause(
+                base_where, base_params, raw_q, fts_q, use_fts
+            )
+            clause = f"WHERE {' AND '.join(where)}" if where else ""
+            with self._lock:
+                conn = self._connect()
+                try:
+                    return conn.execute(
+                        f"""
+                        SELECT strftime('%Y-%m-%d', m.mtime + ?, 'unixepoch') AS day,
+                               COUNT(*) AS cnt
+                        FROM media_items m {join_sql}
+                        {clause}
+                        GROUP BY day
+                        ORDER BY day DESC
+                        """,
+                        [offset_sec, *params],
+                    ).fetchall()
+                finally:
+                    conn.close()
+
+        if raw_q and fts_q:
+            try:
+                rows = _run_query(use_fts=True)
+            except sqlite3.OperationalError:
+                rows = _run_query(use_fts=False)
+        else:
+            rows = _run_query(use_fts=False)
+
+        years_map: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        total = 0
+        for r in rows:
+            day_str = str(r["day"] or "")
+            cnt = int(r["cnt"] or 0)
+            if len(day_str) != 10 or cnt <= 0:
+                continue
+            try:
+                yr = int(day_str[:4])
+            except ValueError:
+                continue
+            ym = day_str[:7]
+            years_map.setdefault(yr, {}).setdefault(ym, []).append({"day": day_str, "count": cnt})
+            total += cnt
+
+        years_out: list[dict[str, Any]] = []
+        for yr in sorted(years_map.keys(), reverse=True):
+            months_map = years_map[yr]
+            months_out: list[dict[str, Any]] = []
+            yr_count = 0
+            for ym in sorted(months_map.keys(), reverse=True):
+                days_list = sorted(months_map[ym], key=lambda d: d["day"], reverse=True)
+                m_count = sum(d["count"] for d in days_list)
+                yr_count += m_count
+                months_out.append({"month": ym, "count": m_count, "days": days_list})
+            years_out.append({"year": yr, "count": yr_count, "months": months_out})
+
+        return {"total": total, "years": years_out}
 
     # --- Tags, notes & virtual collections ------------------------------------
 

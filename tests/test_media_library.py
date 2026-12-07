@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -564,3 +565,93 @@ def test_batch_annotations_tags_collections_and_notes_modes(tmp_path: Path, monk
         assert listed3["m1.png"]["notes"] == ""
         assert listed3["m2.mp4"]["notes"] == ""
         assert client.get("/library/items?q=Uniform").json()["total"] == 0
+
+
+def test_library_timeline_sparse_dates_filters_and_timezone(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+
+    f_2024 = out / "old_clip.mp4"
+    f_2024.write_bytes(b"v2024")
+    write_output_meta(f_2024, {"app": "forgehub", "parameters": {"prompt": "retro synthwave"}})
+    ts_2024 = datetime(2024, 11, 5, 14, 0, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(f_2024, (ts_2024, ts_2024))
+
+    f_2025_utc_night = out / "mid_shot.png"
+    f_2025_utc_night.write_bytes(b"i2025")
+    write_output_meta(f_2025_utc_night, {"app": "forgehub", "parameters": {"prompt": "neon skyline"}})
+    ts_2025 = datetime(2025, 3, 15, 1, 30, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(f_2025_utc_night, (ts_2025, ts_2025))
+
+    f_2026 = out / "new_clip.mp4"
+    f_2026.write_bytes(b"v2026")
+    write_output_meta(f_2026, {"app": "forgehub", "parameters": {"prompt": "cyberpunk rain"}})
+    ts_2026 = datetime(2026, 6, 20, 12, 0, 0, 500000, tzinfo=timezone.utc).timestamp()
+    os.utime(f_2026, (ts_2026, ts_2026))
+
+    with TestClient(app) as client:
+        # Mark 2024 item as favorite + tagged, add 2026 item to a collection
+        client.patch("/outputs/old_clip.mp4/favorite", json={"favorite": True})
+        client.patch("/outputs/old_clip.mp4/annotations", json={"tags": ["archive"]})
+        col_id = client.post("/library/collections", json={"name": "Recent Reels"}).json()["collection_id"]
+        client.post(
+            f"/library/collections/{col_id}/items",
+            json={"items": [{"filename": "new_clip.mp4", "subfolder": ""}]},
+        )
+
+        # UTC timeline: 3 sparse years with no empty buckets
+        tl_utc = client.get("/library/timeline?tz_offset_minutes=0")
+        assert tl_utc.status_code == 200
+        body = tl_utc.json()
+        assert body["total"] == 3
+        assert [y["year"] for y in body["years"]] == [2026, 2025, 2024]
+        assert body["years"][0] == {
+            "year": 2026,
+            "count": 1,
+            "months": [{"month": "2026-06", "count": 1, "days": [{"day": "2026-06-20", "count": 1}]}],
+        }
+        assert body["years"][1]["months"][0]["days"] == [{"day": "2025-03-15", "count": 1}]
+        assert body["years"][2]["months"][0]["days"] == [{"day": "2024-11-05", "count": 1}]
+
+        # UTC-3 (-180 min) shifts 2025-03-15T01:30:00Z into 2025-03-14
+        tl_br = client.get("/library/timeline?tz_offset_minutes=-180").json()
+        assert tl_br["years"][1]["months"][0]["days"] == [{"day": "2025-03-14", "count": 1}]
+
+        # Kind filter limits timeline to videos only (2026 + 2024)
+        tl_vid = client.get("/library/timeline?kind=video&tz_offset_minutes=0").json()
+        assert tl_vid["total"] == 2
+        assert [y["year"] for y in tl_vid["years"]] == [2026, 2024]
+
+        # Tag, collection, favorite_only, and FTS5 q filters compose on timeline
+        assert [
+            y["year"]
+            for y in client.get("/library/timeline?tag=archive&tz_offset_minutes=0").json()["years"]
+        ] == [2024]
+        assert [
+            y["year"]
+            for y in client.get(f"/library/timeline?collection_id={col_id}&tz_offset_minutes=0").json()["years"]
+        ] == [2026]
+        assert [
+            y["year"]
+            for y in client.get("/library/timeline?favorite_only=true&tz_offset_minutes=0").json()["years"]
+        ] == [2024]
+        assert [
+            y["year"]
+            for y in client.get("/library/timeline?q=skyline&tz_offset_minutes=0").json()["years"]
+        ] == [2025]
+
+        # Date range query on /library/items isolates a single day including sub-second mtime
+        day_start = datetime(2026, 6, 20, 0, 0, 0, tzinfo=timezone.utc).timestamp()
+        day_end = datetime(2026, 6, 21, 0, 0, 0, tzinfo=timezone.utc).timestamp() - 0.001
+        r_items = client.get(f"/library/items?date_from={day_start}&date_to={day_end}").json()
+        assert r_items["total"] == 1
+        assert r_items["items"][0]["filename"] == "new_clip.mp4"

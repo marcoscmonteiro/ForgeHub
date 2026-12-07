@@ -1,13 +1,17 @@
 import clsx from "clsx";
 import {
+  Calendar,
   CalendarDays,
   Check,
+  CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
   Download,
   Eye,
   EyeOff,
+  Filter,
   FolderHeart,
   FolderMinus,
   History,
@@ -36,11 +40,21 @@ import type {
   LibraryFacetsResponse,
   LibraryItem,
   LibrarySort,
+  LibraryTimelineResponse,
   OutputFile,
   OutputJobLookup,
 } from "../api";
 import { format, useT, type Translations } from "../i18n";
+import {
+  formatDateRangeLabel,
+  getBrowserTzOffsetMinutes,
+  monthRangeYmd,
+  parseSearchDateQuery,
+  resolveEffectiveDateRange,
+  toLocalYmd,
+} from "../utils/libraryDates";
 import BatchAnnotationsPanel from "./BatchAnnotationsPanel";
+import DateTimelineBar from "./DateTimelineBar";
 import JobInspectorPanel from "./JobInspectorPanel";
 import type { LibraryFilters } from "./LibrarySidebar";
 import MediaAnnotationsCard from "./MediaAnnotationsCard";
@@ -152,60 +166,110 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-function dateFromForPreset(preset: LibraryFilters["datePreset"]): number | undefined {
-  if (preset === "today") {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return Math.floor(d.getTime() / 1000);
-  }
-  if (preset === "7d") return Math.floor(Date.now() / 1000) - 7 * 86400;
-  if (preset === "30d") return Math.floor(Date.now() / 1000) - 30 * 86400;
-  return undefined;
+interface DateBucketSection {
+  key: string;
+  label: string;
+  items: LibraryItem[];
+  rangeFromYmd: string;
+  rangeToYmd: string;
 }
 
 function bucketItemsByDate(
   items: LibraryItem[],
-  t: Translations
-): Array<{ key: string; label: string; items: LibraryItem[] }> {
+  t: Translations,
+  granularity: "auto" | "day" = "auto"
+): DateBucketSection[] {
   const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const yesterdayStart = todayStart - 86400_000;
-  const weekStart = todayStart - 6 * 86400_000;
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayStart = todayDate.getTime();
+  const yesterdayDate = new Date(todayStart - 86400_000);
+  const yesterdayStart = yesterdayDate.getTime();
+  const weekDate = new Date(todayStart - 6 * 86400_000);
+  const weekStart = weekDate.getTime();
+  const monthDate = new Date(now.getFullYear(), now.getMonth(), 1);
+  const monthStart = monthDate.getTime();
 
-  const buckets: Map<string, { label: string; items: LibraryItem[] }> = new Map();
+  const todayYmd = toLocalYmd(todayDate);
+  const yesterdayYmd = toLocalYmd(yesterdayDate);
+  const weekStartYmd = toLocalYmd(weekDate);
+  const weekEndYmd = toLocalYmd(new Date(yesterdayStart - 86400_000));
+  const monthStartYmd = toLocalYmd(monthDate);
+  const monthEndYmd = toLocalYmd(new Date(weekStart - 86400_000));
+
+  const buckets: Map<string, { label: string; items: LibraryItem[]; rangeFromYmd: string; rangeToYmd: string }> =
+    new Map();
   const monthFmt = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+  const dayFmt = new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 
   for (const item of items) {
     const ms = (item.mtime ?? 0) * 1000;
+    const d = new Date(ms || 0);
     let key: string;
     let label: string;
-    if (ms >= todayStart) {
+    let rangeFromYmd: string;
+    let rangeToYmd: string;
+
+    if (granularity === "day") {
+      const ymd = toLocalYmd(d);
+      key = `day:${ymd}`;
+      if (ms >= todayStart) {
+        label = t.libraryDateGroupToday;
+      } else if (ms >= yesterdayStart) {
+        label = t.libraryDateGroupYesterday;
+      } else {
+        label = dayFmt.format(d);
+      }
+      rangeFromYmd = ymd;
+      rangeToYmd = ymd;
+    } else if (ms >= todayStart) {
       key = "today";
       label = t.libraryDateGroupToday;
+      rangeFromYmd = todayYmd;
+      rangeToYmd = todayYmd;
     } else if (ms >= yesterdayStart) {
       key = "yesterday";
       label = t.libraryDateGroupYesterday;
+      rangeFromYmd = yesterdayYmd;
+      rangeToYmd = yesterdayYmd;
     } else if (ms >= weekStart) {
       key = "week";
       label = t.libraryDateGroupThisWeek;
+      rangeFromYmd = weekStartYmd;
+      rangeToYmd = weekEndYmd >= weekStartYmd ? weekEndYmd : weekStartYmd;
     } else if (ms >= monthStart) {
       key = "month";
       label = t.libraryDateGroupThisMonth;
+      rangeFromYmd = monthStartYmd;
+      rangeToYmd = monthEndYmd >= monthStartYmd ? monthEndYmd : monthStartYmd;
     } else {
-      const d = new Date(ms || 0);
-      key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      key = ym;
       label = monthFmt.format(d);
+      const mr = monthRangeYmd(ym);
+      rangeFromYmd = mr.from;
+      rangeToYmd = mr.to;
     }
+
     let entry = buckets.get(key);
     if (!entry) {
-      entry = { label, items: [] };
+      entry = { label, items: [], rangeFromYmd, rangeToYmd };
       buckets.set(key, entry);
     }
     entry.items.push(item);
   }
 
-  return Array.from(buckets.entries()).map(([key, v]) => ({ key, label: v.label, items: v.items }));
+  return Array.from(buckets.entries()).map(([key, v]) => ({
+    key,
+    label: v.label,
+    items: v.items,
+    rangeFromYmd: v.rangeFromYmd,
+    rangeToYmd: v.rangeToYmd,
+  }));
 }
 
 export default function OutputsLibraryView({
@@ -298,6 +362,17 @@ export default function OutputsLibraryView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const listReqIdRef = useRef(0);
 
+  const parsedSearch = useMemo(() => parseSearchDateQuery(filters.q), [filters.q]);
+  const effectiveDate = useMemo(
+    () => resolveEffectiveDateRange(filters, parsedSearch),
+    [filters, parsedSearch]
+  );
+
+  const [timeline, setTimeline] = useState<LibraryTimelineResponse | null>(null);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const timelineReqIdRef = useRef(0);
+  const [collapsedDateGroups, setCollapsedDateGroups] = useState<Set<string>>(new Set());
+
   const setLayout = (next: LibraryLayout) => {
     setLayoutState(next);
     try {
@@ -382,9 +457,58 @@ export default function OutputsLibraryView({
     filters.tag,
     filters.collectionId,
     filters.datePreset,
+    filters.dateFrom,
+    filters.dateTo,
     filters.sort,
     paginationMode,
     pageSize,
+  ]);
+
+  useEffect(() => {
+    setCollapsedDateGroups(new Set());
+  }, [
+    filters.datePreset,
+    filters.dateFrom,
+    filters.dateTo,
+    parsedSearch.dateFromYmd,
+    parsedSearch.dateToYmd,
+  ]);
+
+  useEffect(() => {
+    if (!groupByDate) return;
+    const reqId = ++timelineReqIdRef.current;
+    setTimelineLoading(true);
+    client
+      .getLibraryTimeline({
+        q: parsedSearch.textQuery,
+        kind: filters.kind,
+        favoriteOnly: filters.favoriteOnly,
+        workflowId: filters.workflowId || undefined,
+        subfolder: filters.subfolder || undefined,
+        tag: filters.tag || undefined,
+        collectionId: filters.collectionId || undefined,
+        tzOffsetMinutes: getBrowserTzOffsetMinutes(),
+      })
+      .then((res) => {
+        if (reqId === timelineReqIdRef.current) setTimeline(res);
+      })
+      .catch(() => {
+        /* ignore transient errors */
+      })
+      .finally(() => {
+        if (reqId === timelineReqIdRef.current) setTimelineLoading(false);
+      });
+  }, [
+    client,
+    groupByDate,
+    parsedSearch.textQuery,
+    filters.kind,
+    filters.favoriteOnly,
+    filters.workflowId,
+    filters.subfolder,
+    filters.tag,
+    filters.collectionId,
+    refreshToken,
   ]);
 
   useEffect(() => {
@@ -411,14 +535,15 @@ export default function OutputsLibraryView({
       try {
         const offset = targetPage * pageSize;
         const res = await client.listLibraryItems({
-          q: filters.q,
+          q: parsedSearch.textQuery,
           kind: filters.kind,
           favoriteOnly: filters.favoriteOnly,
           workflowId: filters.workflowId || undefined,
           subfolder: filters.subfolder || undefined,
           tag: filters.tag || undefined,
           collectionId: filters.collectionId || undefined,
-          dateFrom: dateFromForPreset(filters.datePreset),
+          dateFrom: effectiveDate.dateFromTs,
+          dateTo: effectiveDate.dateToTs,
           sort: filters.sort,
           limit: pageSize,
           offset,
@@ -452,14 +577,15 @@ export default function OutputsLibraryView({
     },
     [
       client,
-      filters.q,
+      parsedSearch.textQuery,
       filters.kind,
       filters.favoriteOnly,
       filters.workflowId,
       filters.subfolder,
       filters.tag,
       filters.collectionId,
-      filters.datePreset,
+      effectiveDate.dateFromTs,
+      effectiveDate.dateToTs,
       filters.sort,
       pageSize,
       paginationMode,
@@ -835,14 +961,15 @@ export default function OutputsLibraryView({
     setLoadingMore(true);
     try {
       const res = await client.listLibraryItems({
-        q: filters.q,
+        q: parsedSearch.textQuery,
         kind: filters.kind,
         favoriteOnly: filters.favoriteOnly,
         workflowId: filters.workflowId || undefined,
         subfolder: filters.subfolder || undefined,
         tag: filters.tag || undefined,
         collectionId: filters.collectionId || undefined,
-        dateFrom: dateFromForPreset(filters.datePreset),
+        dateFrom: effectiveDate.dateFromTs,
+        dateTo: effectiveDate.dateToTs,
         sort: filters.sort,
         limit: pageSize,
         offset: items.length,
@@ -1194,6 +1321,78 @@ export default function OutputsLibraryView({
     [filters.collectionId, onToggleCollectionItem]
   );
 
+  const applyDateRange = useCallback(
+    (fromYmd: string, toYmd: string) => {
+      if (parsedSearch.matchedTokens.length > 0) {
+        setSearchInput(parsedSearch.textQuery);
+        onUpdateFilters({
+          q: parsedSearch.textQuery,
+          datePreset: fromYmd || toYmd ? "custom" : "all",
+          dateFrom: fromYmd,
+          dateTo: toYmd,
+        });
+      } else {
+        onUpdateFilters({
+          datePreset: fromYmd || toYmd ? "custom" : "all",
+          dateFrom: fromYmd,
+          dateTo: toYmd,
+        });
+      }
+    },
+    [onUpdateFilters, parsedSearch.matchedTokens.length, parsedSearch.textQuery]
+  );
+
+  const clearDateFilter = useCallback(() => {
+    if (effectiveDate.source === "search") {
+      setSearchInput(parsedSearch.textQuery);
+      onUpdateFilters({
+        q: parsedSearch.textQuery,
+        datePreset: "all",
+        dateFrom: "",
+        dateTo: "",
+      });
+    } else {
+      onUpdateFilters({
+        datePreset: "all",
+        dateFrom: "",
+        dateTo: "",
+      });
+    }
+  }, [effectiveDate.source, onUpdateFilters, parsedSearch.textQuery]);
+
+  const toggleDateGroupCollapsed = useCallback((key: string) => {
+    setCollapsedDateGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectDateGroup = useCallback(
+    (groupItems: LibraryItem[]) => {
+      if (groupItems.length === 0) return;
+      const groupKeys = groupItems.map(keyOf);
+      if (!selecting) {
+        setSelecting(true);
+        setSelectedMulti(new Set(groupKeys));
+        lastAnchorKeyRef.current = groupKeys[0] ?? null;
+        return;
+      }
+      setSelectedMulti((prev) => {
+        const next = new Set(prev);
+        const allSelected = groupKeys.every((k) => next.has(k));
+        if (allSelected) {
+          for (const k of groupKeys) next.delete(k);
+        } else {
+          for (const k of groupKeys) next.add(k);
+        }
+        return next;
+      });
+    },
+    [selecting]
+  );
+
   const hasActiveFilters =
     filters.q.trim() !== "" ||
     filters.kind !== "all" ||
@@ -1202,7 +1401,7 @@ export default function OutputsLibraryView({
     filters.subfolder !== "" ||
     filters.tag !== "" ||
     filters.collectionId !== "" ||
-    filters.datePreset !== "all";
+    effectiveDate.source !== "none";
 
   const selectedWorkflowLabel = useMemo(() => {
     if (!filters.workflowId) return "";
@@ -1261,10 +1460,14 @@ export default function OutputsLibraryView({
       : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3";
   }, [layout, density, inspectorOpen]);
 
-  const sections = useMemo(() => {
-    if (!groupByDate) return [{ key: "all", label: "", items }];
-    return bucketItemsByDate(items, t);
-  }, [groupByDate, items, t]);
+  const sections = useMemo<DateBucketSection[]>(() => {
+    if (!groupByDate) {
+      return [{ key: "all", label: "", items, rangeFromYmd: "", rangeToYmd: "" }];
+    }
+    const granularity: "auto" | "day" =
+      effectiveDate.spanDays !== undefined && effectiveDate.spanDays <= 45 ? "day" : "auto";
+    return bucketItemsByDate(items, t, granularity);
+  }, [groupByDate, items, t, effectiveDate.spanDays]);
 
   const renderCard = (o: LibraryItem) => {
     const k = keyOf(o);
@@ -1480,6 +1683,7 @@ export default function OutputsLibraryView({
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t.librarySearchPlaceholder}
+            title={t.librarySearchDateHint}
             className="w-full rounded-lg border border-border bg-bg-elev py-1.5 pl-9 pr-8 text-[12px] text-text outline-none transition-all placeholder:text-faint hover:border-border-strong focus:border-accent/70 focus:shadow-[var(--shadow-glow)]"
           />
           {searchInput && (
@@ -1679,16 +1883,17 @@ export default function OutputsLibraryView({
       {/* Active Filter Chips */}
       {hasActiveFilters && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-bg-elev/60 px-5 py-2 text-[11px]">
-          {filters.q.trim() && (
+          {parsedSearch.textQuery.trim() && (
             <button
               type="button"
               onClick={() => {
-                setSearchInput("");
-                onUpdateFilters({ q: "" });
+                const rest = parsedSearch.matchedTokens.join(" ");
+                setSearchInput(rest);
+                onUpdateFilters({ q: rest });
               }}
               className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-accent-hover hover:bg-accent/20"
             >
-              <span>“{filters.q.trim()}”</span>
+              <span>“{parsedSearch.textQuery.trim()}”</span>
               <X size={11} />
             </button>
           )}
@@ -1735,18 +1940,21 @@ export default function OutputsLibraryView({
               <X size={11} />
             </button>
           )}
-          {filters.datePreset !== "all" && (
+          {effectiveDate.source !== "none" && (
             <button
               type="button"
-              onClick={() => onUpdateFilters({ datePreset: "all" })}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-text hover:border-border-strong"
+              onClick={clearDateFilter}
+              className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-accent-hover hover:bg-accent/20"
             >
+              <Calendar size={10} />
               <span>
-                {filters.datePreset === "today"
-                  ? t.libraryDateToday
-                  : filters.datePreset === "7d"
-                  ? t.libraryDate7d
-                  : t.libraryDate30d}
+                {effectiveDate.source === "preset"
+                  ? filters.datePreset === "today"
+                    ? t.libraryDateToday
+                    : filters.datePreset === "7d"
+                    ? t.libraryDate7d
+                    : t.libraryDate30d
+                  : formatDateRangeLabel(effectiveDate.fromYmd, effectiveDate.toYmd)}
               </span>
               <X size={11} />
             </button>
@@ -1785,6 +1993,18 @@ export default function OutputsLibraryView({
       )}
 
       {/* Main Split Workspace */}
+      {groupByDate && (
+        <DateTimelineBar
+          timeline={timeline}
+          loading={timelineLoading}
+          activeFromYmd={effectiveDate.fromYmd}
+          activeToYmd={effectiveDate.toYmd}
+          hasActiveDateFilter={effectiveDate.source !== "none"}
+          onSelectRange={applyDateRange}
+          onClearDate={clearDateFilter}
+        />
+      )}
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
@@ -1854,19 +2074,68 @@ export default function OutputsLibraryView({
             )}
 
             <div className={clsx("space-y-6", loading && "opacity-60 transition-opacity")}>
-              {sections.map((sec) => (
-                <section key={sec.key}>
-                  {groupByDate && sec.label && (
-                    <div className="mb-2.5 flex items-center gap-2 border-b border-border/50 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-                      <span>{sec.label}</span>
-                      <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] text-faint">
-                        {sec.items.length}
-                      </span>
-                    </div>
-                  )}
-                  <div className={gridClass}>{sec.items.map(renderCard)}</div>
-                </section>
-              ))}
+              {sections.map((sec) => {
+                const isCollapsed = groupByDate && collapsedDateGroups.has(sec.key);
+                const allGroupSelected =
+                  selecting &&
+                  sec.items.length > 0 &&
+                  sec.items.every((it) => selectedMulti.has(keyOf(it)));
+                const isAlreadyIsolated =
+                  Boolean(sec.rangeFromYmd && sec.rangeToYmd) &&
+                  effectiveDate.fromYmd === sec.rangeFromYmd &&
+                  effectiveDate.toYmd === sec.rangeToYmd;
+
+                return (
+                  <section key={sec.key}>
+                    {groupByDate && sec.label && (
+                      <div
+                        data-no-marquee="true"
+                        className="sticky top-0 z-10 -mx-1 mb-2.5 flex items-center justify-between gap-2 border-b border-border/50 bg-bg/90 px-1 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted backdrop-blur-sm"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleDateGroupCollapsed(sec.key)}
+                          className="flex min-w-0 items-center gap-1.5 text-left transition-colors hover:text-text"
+                        >
+                          {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                          <span className="truncate">{sec.label}</span>
+                          <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] text-faint">
+                            {sec.items.length}
+                          </span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectDateGroup(sec.items)}
+                            title={allGroupSelected ? t.libraryGroupDeselect : t.libraryGroupSelect}
+                            className={clsx(
+                              "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal transition-colors",
+                              allGroupSelected
+                                ? "border-accent/60 bg-accent/15 text-accent-hover"
+                                : "border-border bg-panel/70 text-muted hover:border-border-strong hover:text-text"
+                            )}
+                          >
+                            <CheckSquare size={10} />
+                            <span>{allGroupSelected ? t.libraryGroupDeselect : t.libraryGroupSelect}</span>
+                          </button>
+                          {sec.rangeFromYmd && sec.rangeToYmd && !isAlreadyIsolated && (
+                            <button
+                              type="button"
+                              onClick={() => applyDateRange(sec.rangeFromYmd, sec.rangeToYmd)}
+                              title={t.libraryGroupIsolate}
+                              className="inline-flex items-center gap-1 rounded border border-border bg-panel/70 px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-muted transition-colors hover:border-accent/50 hover:text-accent-hover"
+                            >
+                              <Filter size={10} />
+                              <span>{t.libraryGroupIsolate}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {!isCollapsed && <div className={gridClass}>{sec.items.map(renderCard)}</div>}
+                  </section>
+                );
+              })}
             </div>
 
             {paginationMode === "continuous" && hasMore && (

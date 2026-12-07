@@ -68,6 +68,7 @@ from forgehub_backend.models import (
     LibraryFacetsResponse,
     LibraryItem,
     LibraryListResponse,
+    LibraryTimelineResponse,
     MediaAnnotationsRequest,
     OutputJobResponse,
     ReindexResponse,
@@ -1370,6 +1371,32 @@ async def library_facets() -> LibraryFacetsResponse:
     store = _get_store()
     data = await asyncio.to_thread(store.get_media_facets)
     return LibraryFacetsResponse(**data)
+
+
+@app.get("/library/timeline")
+async def library_timeline(
+    q: str | None = None,
+    kind: str | None = None,
+    favorite_only: bool = False,
+    workflow_id: str | None = None,
+    subfolder: str | None = None,
+    tag: str | None = None,
+    collection_id: str | None = None,
+    tz_offset_minutes: int = 0,
+) -> LibraryTimelineResponse:
+    store = _get_store()
+    data = await asyncio.to_thread(
+        store.get_media_timeline,
+        q=q,
+        kind=kind,
+        favorite_only=favorite_only,
+        workflow_id=workflow_id,
+        subfolder=subfolder,
+        tag=tag,
+        collection_id=collection_id,
+        tz_offset_minutes=tz_offset_minutes,
+    )
+    return LibraryTimelineResponse(**data)
 
 
 @app.post("/library/reindex")

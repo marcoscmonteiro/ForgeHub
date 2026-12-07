@@ -395,6 +395,24 @@ export interface Translations {
   libraryBatchApplyNotes: string;
   libraryBatchCreateAndAdd: string;
   libraryBatchApplied: string;
+
+  // Date timeline & range search
+  libraryDateCustom: string;
+  libraryDateFrom: string;
+  libraryDateTo: string;
+  libraryTimelineCalendar: string;
+  libraryTimelineAllDates: string;
+  libraryTimelineNoDates: string;
+  libraryTimelineFilterMonth: string;
+  libraryTimelineModeDay: string;
+  libraryTimelineModeRange: string;
+  libraryTimelineRangeHint: string;
+  libraryTimelinePrevMonth: string;
+  libraryTimelineNextMonth: string;
+  libraryGroupIsolate: string;
+  libraryGroupSelect: string;
+  libraryGroupDeselect: string;
+  librarySearchDateHint: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -756,6 +774,23 @@ export const translations: Record<Language, Translations> = {
     libraryBatchApplyNotes: "Apply notes",
     libraryBatchCreateAndAdd: "New collection & add all…",
     libraryBatchApplied: "Applied",
+
+    libraryDateCustom: "Custom",
+    libraryDateFrom: "From",
+    libraryDateTo: "To",
+    libraryTimelineCalendar: "Calendar",
+    libraryTimelineAllDates: "All dates",
+    libraryTimelineNoDates: "No dated items",
+    libraryTimelineFilterMonth: "Filter full month",
+    libraryTimelineModeDay: "Day",
+    libraryTimelineModeRange: "Range",
+    libraryTimelineRangeHint: "Click start day, then end day",
+    libraryTimelinePrevMonth: "Previous active month",
+    libraryTimelineNextMonth: "Next active month",
+    libraryGroupIsolate: "Filter this period",
+    libraryGroupSelect: "Select group",
+    libraryGroupDeselect: "Deselect group",
+    librarySearchDateHint: "Supports date:YYYY-MM, date:YYYY-MM-DD, after:, before:",
   },
 
   it: {
@@ -1116,6 +1151,23 @@ export const translations: Record<Language, Translations> = {
     libraryBatchApplyNotes: "Applica note",
     libraryBatchCreateAndAdd: "Nuova collezione e aggiungi…",
     libraryBatchApplied: "Applicato",
+
+    libraryDateCustom: "Personalizzato",
+    libraryDateFrom: "Da",
+    libraryDateTo: "A",
+    libraryTimelineCalendar: "Calendario",
+    libraryTimelineAllDates: "Tutte le date",
+    libraryTimelineNoDates: "Nessun elemento con data",
+    libraryTimelineFilterMonth: "Filtra intero mese",
+    libraryTimelineModeDay: "Giorno",
+    libraryTimelineModeRange: "Intervallo",
+    libraryTimelineRangeHint: "Clicca giorno iniziale, poi finale",
+    libraryTimelinePrevMonth: "Mese attivo precedente",
+    libraryTimelineNextMonth: "Mese attivo successivo",
+    libraryGroupIsolate: "Filtra questo periodo",
+    libraryGroupSelect: "Seleziona gruppo",
+    libraryGroupDeselect: "Deseleziona gruppo",
+    librarySearchDateHint: "Supporta date:AAAA-MM, date:AAAA-MM-GG, after:, before:",
   },
 
   es: {
@@ -1476,6 +1528,23 @@ export const translations: Record<Language, Translations> = {
     libraryBatchApplyNotes: "Aplicar notas",
     libraryBatchCreateAndAdd: "Nueva colección y añadir…",
     libraryBatchApplied: "Aplicado",
+
+    libraryDateCustom: "Personalizado",
+    libraryDateFrom: "Desde",
+    libraryDateTo: "Hasta",
+    libraryTimelineCalendar: "Calendario",
+    libraryTimelineAllDates: "Todas las fechas",
+    libraryTimelineNoDates: "Sin elementos con fecha",
+    libraryTimelineFilterMonth: "Filtrar mes completo",
+    libraryTimelineModeDay: "Día",
+    libraryTimelineModeRange: "Rango",
+    libraryTimelineRangeHint: "Haz clic en el día inicial y luego en el final",
+    libraryTimelinePrevMonth: "Mes activo anterior",
+    libraryTimelineNextMonth: "Mes activo siguiente",
+    libraryGroupIsolate: "Filtrar este período",
+    libraryGroupSelect: "Seleccionar grupo",
+    libraryGroupDeselect: "Deseleccionar grupo",
+    librarySearchDateHint: "Admite date:AAAA-MM, date:AAAA-MM-DD, after:, before:",
   },
 };
 

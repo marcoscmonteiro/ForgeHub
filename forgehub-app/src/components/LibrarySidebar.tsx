@@ -24,7 +24,7 @@ import { format, useT } from "../i18n";
 import { formatBytes } from "./ActiveJobsBar";
 import ModeSwitcher, { AppMode } from "./ModeSwitcher";
 
-export type LibraryDatePreset = "all" | "today" | "7d" | "30d";
+export type LibraryDatePreset = "all" | "today" | "7d" | "30d" | "custom";
 
 export interface LibraryFilters {
   q: string;
@@ -35,6 +35,8 @@ export interface LibraryFilters {
   tag: string;
   collectionId: string;
   datePreset: LibraryDatePreset;
+  dateFrom: string;
+  dateTo: string;
   sort: LibrarySort;
 }
 
@@ -47,6 +49,8 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   tag: "",
   collectionId: "",
   datePreset: "all",
+  dateFrom: "",
+  dateTo: "",
   sort: "mtime_desc",
 };
 
@@ -85,6 +89,7 @@ export default function LibrarySidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [colBusy, setColBusy] = useState(false);
+  const [customDateExpanded, setCustomDateExpanded] = useState(false);
 
   const totalCount = facets?.total ?? 0;
   const favCount = facets?.favorites ?? 0;
@@ -221,16 +226,33 @@ export default function LibrarySidebar({
 
         {/* Date Period */}
         <div>
-          <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-faint">
-            <Calendar size={11} />
-            {t.libraryDateFilter}
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-faint">
+              <Calendar size={11} />
+              {t.libraryDateFilter}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCustomDateExpanded((v) => !v)}
+              className={clsx(
+                "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+                customDateExpanded || filters.datePreset === "custom"
+                  ? "bg-accent/18 text-accent-hover ring-1 ring-accent/40"
+                  : "text-muted hover:bg-panel-hover hover:text-text",
+              )}
+            >
+              {t.libraryDateCustom}
+            </button>
           </div>
           <div className="grid grid-cols-4 gap-1 rounded-lg border border-border bg-panel/70 p-1">
             {dateOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => onUpdateFilters({ datePreset: opt.id })}
+                onClick={() => {
+                  setCustomDateExpanded(false);
+                  onUpdateFilters({ datePreset: opt.id, dateFrom: "", dateTo: "" });
+                }}
                 className={clsx(
                   "rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors",
                   filters.datePreset === opt.id
@@ -242,6 +264,57 @@ export default function LibrarySidebar({
               </button>
             ))}
           </div>
+
+          {(customDateExpanded || filters.datePreset === "custom") && (
+            <div className="mt-1.5 space-y-1.5 rounded-lg border border-border bg-panel/60 p-2">
+              <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1.5">
+                <label className="text-[10px] font-medium uppercase tracking-wider text-faint">
+                  {t.libraryDateFrom}
+                </label>
+                <input
+                  type="date"
+                  value={filters.dateFrom}
+                  max={filters.dateTo || undefined}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value;
+                    onUpdateFilters({
+                      datePreset: nextFrom || filters.dateTo ? "custom" : "all",
+                      dateFrom: nextFrom,
+                    });
+                  }}
+                  className="min-w-0 w-full rounded-md border border-border bg-bg-elev px-2 py-1 font-mono text-[11px] text-text outline-none transition-colors [color-scheme:dark] focus:border-accent/60"
+                />
+                <label className="text-[10px] font-medium uppercase tracking-wider text-faint">
+                  {t.libraryDateTo}
+                </label>
+                <input
+                  type="date"
+                  value={filters.dateTo}
+                  min={filters.dateFrom || undefined}
+                  onChange={(e) => {
+                    const nextTo = e.target.value;
+                    onUpdateFilters({
+                      datePreset: filters.dateFrom || nextTo ? "custom" : "all",
+                      dateTo: nextTo,
+                    });
+                  }}
+                  className="min-w-0 w-full rounded-md border border-border bg-bg-elev px-2 py-1 font-mono text-[11px] text-text outline-none transition-colors [color-scheme:dark] focus:border-accent/60"
+                />
+              </div>
+              {(filters.dateFrom || filters.dateTo) && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateFilters({ datePreset: "all", dateFrom: "", dateTo: "" })}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:bg-panel-hover hover:text-text"
+                  >
+                    <X size={10} />
+                    <span>{t.libraryClearFilters}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Collections */}

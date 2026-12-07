@@ -177,6 +177,28 @@ class LibraryFacetsResponse(BaseModel):
     unlinked_count: int = 0
 
 
+class LibraryTimelineDay(BaseModel):
+    day: str
+    count: int
+
+
+class LibraryTimelineMonth(BaseModel):
+    month: str
+    count: int
+    days: list[LibraryTimelineDay] = Field(default_factory=list)
+
+
+class LibraryTimelineYear(BaseModel):
+    year: int
+    count: int
+    months: list[LibraryTimelineMonth] = Field(default_factory=list)
+
+
+class LibraryTimelineResponse(BaseModel):
+    total: int = 0
+    years: list[LibraryTimelineYear] = Field(default_factory=list)
+
+
 class FavoriteToggleRequest(BaseModel):
     favorite: bool
 
