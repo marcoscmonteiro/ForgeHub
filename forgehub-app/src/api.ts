@@ -460,6 +460,8 @@ export interface BatchListResponse {
 export interface VideoProbeItem {
   filename: string;
   subfolder: string;
+  file_type?: "output" | "input";
+  media_type?: "video" | "image" | "audio";
   duration_s: number;
   width: number;
   height: number;
@@ -485,6 +487,39 @@ export type TransitionType =
   | "wiperight"
   | "slideleft"
   | "dissolve";
+export type SegmentMediaKind = "video" | "image";
+export type KenBurnsEffect = "none" | "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
+export type TextOverlayPosition = "top" | "center" | "bottom";
+export type EditorOutputFormat = "mp4" | "webm" | "gif" | "webp";
+export type HwAccelMode = "auto" | "cpu" | "nvenc" | "amf" | "qsv" | "vaapi";
+
+export interface VideoTextOverlayPayload {
+  text: string;
+  position: TextOverlayPosition;
+  font_size: number;
+  color: string;
+  bg_opacity: number;
+}
+
+export interface EditorAudioTrackPayload {
+  filename: string;
+  subfolder: string;
+  file_type?: "output" | "input";
+  start_offset_s: number;
+  trim_start_s: number;
+  trim_end_s?: number | null;
+  volume: number;
+  loop: boolean;
+  fade_in_s: number;
+  fade_out_s: number;
+  duck_video_audio: number;
+}
+
+export interface EditorCapabilitiesResponse {
+  hw_encoders: string[];
+  default_hw: string;
+  formats: string[];
+}
 
 export interface VideoTransitionPayload {
   type: TransitionType;
@@ -494,6 +529,7 @@ export interface VideoTransitionPayload {
 export interface VideoEditSegmentPayload {
   filename: string;
   subfolder: string;
+  media_kind?: SegmentMediaKind;
   start_s: number;
   end_s?: number | null;
   mute?: boolean;
@@ -502,12 +538,15 @@ export interface VideoEditSegmentPayload {
   volume?: number;
   fade_in_s?: number;
   fade_out_s?: number;
+  ken_burns?: KenBurnsEffect;
+  text_overlay?: VideoTextOverlayPayload | null;
   transition_out?: VideoTransitionPayload | null;
 }
 
 export interface EditorVideoRef {
   filename: string;
   subfolder: string;
+  file_type?: "output" | "input";
 }
 
 export interface EditorTrimDraftPayload {
@@ -521,11 +560,12 @@ export interface EditorExportSettingsPayload {
   save_to_outputs: boolean;
   subfolder: string;
   mode: "reencode" | "copy";
-  format: "mp4" | "webm";
+  format: EditorOutputFormat;
   quality: "high" | "balanced" | "compact";
   resolution: "auto" | "first" | "1080p" | "720p";
   fit_mode: "contain" | "cover";
   include_audio: boolean;
+  hw_accel?: HwAccelMode;
 }
 
 export interface EditorProjectPayload {
@@ -539,6 +579,7 @@ export interface EditorProjectPayload {
   sources: EditorVideoRef[];
   trim_drafts: Record<string, EditorTrimDraftPayload>;
   segments: VideoEditSegmentPayload[];
+  audio_track?: EditorAudioTrackPayload | null;
   export_settings: EditorExportSettingsPayload;
 }
 
@@ -578,11 +619,13 @@ export interface VideoRenderRequest {
   save_to_outputs?: boolean;
   subfolder?: string;
   mode?: "reencode" | "copy";
-  format?: "mp4" | "webm";
+  format?: EditorOutputFormat;
   quality?: "high" | "balanced" | "compact";
   resolution?: "auto" | "first" | "1080p" | "720p";
   fit_mode?: "contain" | "cover";
   include_audio?: boolean;
+  hw_accel?: HwAccelMode;
+  audio_track?: EditorAudioTrackPayload | null;
   project?: EditorProjectPayload | null;
 }
 
@@ -1293,12 +1336,16 @@ export class ForgeHubClient {
   }
 
   async probeVideos(
-    items: Array<Pick<OutputFile, "filename" | "subfolder">>
+    items: Array<{ filename: string; subfolder?: string; file_type?: "output" | "input" }>
   ): Promise<VideoProbeResponse> {
     return this.request<VideoProbeResponse>("/video-editor/probe", {
       method: "POST",
       body: JSON.stringify({
-        items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+        items: items.map((it) => ({
+          filename: it.filename,
+          subfolder: it.subfolder || "",
+          file_type: it.file_type || "output",
+        })),
       }),
     });
   }
@@ -1449,5 +1496,9 @@ export class ForgeHubClient {
       download_url: this.abs(res.download_url),
       output: res.output ? this.absOutputItem(res.output) : null,
     };
+  }
+
+  async getVideoEditorCapabilities(): Promise<EditorCapabilitiesResponse> {
+    return this.request<EditorCapabilitiesResponse>("/video-editor/capabilities");
   }
 }

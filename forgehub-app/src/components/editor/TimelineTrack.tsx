@@ -367,6 +367,16 @@ export default function TimelineTrack({
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[9.5px] tabular-nums text-faint">
                         <span>{effDur.toFixed(2)}s</span>
+                        {seg.mediaKind === "image" && (
+                          <span className="rounded bg-purple-500/20 px-1 text-[9px] font-semibold text-purple-300">
+                            {t.editorImageBadge}
+                          </span>
+                        )}
+                        {seg.mediaKind === "image" && seg.kenBurns !== "none" && (
+                          <span className="rounded bg-accent/20 px-1 text-[9px] text-accent-hover">
+                            KB
+                          </span>
+                        )}
                         {Math.abs(seg.speed - 1) > 0.01 && (
                           <span className="rounded bg-accent/20 px-1 text-[9px] text-accent-hover">
                             {Number(seg.speed.toFixed(2))}x
@@ -390,6 +400,11 @@ export default function TimelineTrack({
                         {(seg.fadeInS > 0.01 || seg.fadeOutS > 0.01) && (
                           <span className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
                             {t.editorBadgeFade}
+                          </span>
+                        )}
+                        {seg.textOverlay && seg.textOverlay.text.trim() && (
+                          <span className="rounded bg-yellow-500/20 px-1 text-[9px] font-semibold text-yellow-200">
+                            T
                           </span>
                         )}
                       </div>
@@ -440,17 +455,19 @@ export default function TimelineTrack({
                       >
                         <SlidersHorizontal size={11} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleMute(seg.id)}
-                        title={t.editorMuteSegment}
-                        className={clsx(
-                          "rounded p-1 transition-colors",
-                          seg.mute ? "text-amber-300" : "text-muted hover:text-text"
-                        )}
-                      >
-                        {seg.mute ? <VolumeX size={11} /> : <Volume2 size={11} />}
-                      </button>
+                      {seg.mediaKind !== "image" && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleMute(seg.id)}
+                          title={t.editorMuteSegment}
+                          className={clsx(
+                            "rounded p-1 transition-colors",
+                            seg.mute ? "text-amber-300" : "text-muted hover:text-text"
+                          )}
+                        >
+                          {seg.mute ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDuplicateSegment(idx)}

@@ -1,8 +1,12 @@
 import type {
+  EditorAudioTrackPayload,
   EditorExportSettingsPayload,
   EditorProjectPayload,
+  KenBurnsEffect,
   OutputFile,
   SegmentDirection,
+  SegmentMediaKind,
+  TextOverlayPosition,
   TransitionType,
   VideoProbeItem,
 } from "../../api";
@@ -12,10 +16,35 @@ export interface SegmentTransition {
   durationS: number;
 }
 
+export interface SegmentTextOverlay {
+  text: string;
+  position: TextOverlayPosition;
+  fontSize: number;
+  color: string;
+  bgOpacity: number;
+}
+
+export interface EditorAudioTrack {
+  filename: string;
+  subfolder: string;
+  fileType: "output" | "input";
+  url: string;
+  durationS: number;
+  startOffsetS: number;
+  trimStartS: number;
+  trimEndS: number | null;
+  volume: number;
+  loop: boolean;
+  fadeInS: number;
+  fadeOutS: number;
+  duckVideoAudio: number;
+}
+
 export interface TimelineSegment {
   id: string;
   sourceKey: string;
   source: OutputFile;
+  mediaKind: SegmentMediaKind;
   startS: number;
   endS: number;
   mute: boolean;
@@ -24,6 +53,8 @@ export interface TimelineSegment {
   volume: number;
   fadeInS: number;
   fadeOutS: number;
+  kenBurns: KenBurnsEffect;
+  textOverlay: SegmentTextOverlay | null;
   transitionOut: SegmentTransition;
 }
 
@@ -51,9 +82,101 @@ export const TRANSITION_TYPES: TransitionType[] = [
   "dissolve",
 ];
 
+export const KEN_BURNS_OPTIONS: KenBurnsEffect[] = [
+  "none",
+  "zoom_in",
+  "zoom_out",
+  "pan_left",
+  "pan_right",
+];
+export const TEXT_COLOR_SWATCHES = [
+  "#ffffff",
+  "#fde047",
+  "#38bdf8",
+  "#f472b6",
+  "#4ade80",
+  "#111827",
+] as const;
+
+export function isImageFilename(name: string): boolean {
+  return /\.(png|jpe?g|webp|bmp)$/i.test(name);
+}
+
+export function createDefaultTextOverlay(): SegmentTextOverlay {
+  return {
+    text: "",
+    position: "bottom",
+    fontSize: 36,
+    color: "#ffffff",
+    bgOpacity: 0.55,
+  };
+}
+
+export function createAudioTrackFromOutput(o: OutputFile, durationS = 0): EditorAudioTrack {
+  return {
+    filename: o.filename,
+    subfolder: o.subfolder || "",
+    fileType: "output",
+    url: o.url,
+    durationS: durationS > 0 ? durationS : o.duration_s || 0,
+    startOffsetS: 0,
+    trimStartS: 0,
+    trimEndS: durationS > 0 ? durationS : o.duration_s || null,
+    volume: 0.8,
+    loop: false,
+    fadeInS: 0.3,
+    fadeOutS: 0.5,
+    duckVideoAudio: 0.35,
+  };
+}
+
+export function createAudioTrackFromUpload(
+  filename: string,
+  url: string,
+  durationS = 0
+): EditorAudioTrack {
+  return {
+    filename,
+    subfolder: "",
+    fileType: "input",
+    url,
+    durationS,
+    startOffsetS: 0,
+    trimStartS: 0,
+    trimEndS: durationS > 0 ? durationS : null,
+    volume: 0.8,
+    loop: false,
+    fadeInS: 0.3,
+    fadeOutS: 0.5,
+    duckVideoAudio: 0.35,
+  };
+}
+
+export function audioTrackToPayload(
+  track: EditorAudioTrack | null
+): EditorAudioTrackPayload | null {
+  if (!track || !track.filename) return null;
+  return {
+    filename: track.filename,
+    subfolder: track.subfolder || "",
+    file_type: track.fileType,
+    start_offset_s: Number((track.startOffsetS || 0).toFixed(3)),
+    trim_start_s: Number((track.trimStartS || 0).toFixed(3)),
+    trim_end_s:
+      track.trimEndS !== null && Number.isFinite(track.trimEndS)
+        ? Number(track.trimEndS.toFixed(3))
+        : null,
+    volume: Number((track.volume ?? 0.8).toFixed(3)),
+    loop: Boolean(track.loop),
+    fade_in_s: Number((track.fadeInS || 0).toFixed(3)),
+    fade_out_s: Number((track.fadeOutS || 0).toFixed(3)),
+    duck_video_audio: Number((track.duckVideoAudio ?? 0.35).toFixed(3)),
+  };
+}
+
 export function createDefaultSegmentEffects(): Pick<
   TimelineSegment,
-  "speed" | "direction" | "volume" | "fadeInS" | "fadeOutS" | "transitionOut"
+  "speed" | "direction" | "volume" | "fadeInS" | "fadeOutS" | "kenBurns" | "textOverlay" | "transitionOut"
 > {
   return {
     speed: 1,
@@ -61,6 +184,8 @@ export function createDefaultSegmentEffects(): Pick<
     volume: 1,
     fadeInS: 0,
     fadeOutS: 0,
+    kenBurns: "none",
+    textOverlay: null,
     transitionOut: { type: "none", durationS: 0.5 },
   };
 }
@@ -71,7 +196,9 @@ export function segmentHasEffects(seg: TimelineSegment): boolean {
     seg.direction !== "normal" ||
     Math.abs(seg.volume - 1) > 0.001 ||
     seg.fadeInS > 0.01 ||
-    seg.fadeOutS > 0.01
+    seg.fadeOutS > 0.01 ||
+    seg.kenBurns !== "none" ||
+    Boolean(seg.textOverlay?.text.trim())
   );
 }
 
@@ -156,6 +283,7 @@ export function createDefaultExportSettings(): EditorExportSettings {
     resolution: "auto",
     fit_mode: "contain",
     include_audio: true,
+    hw_accel: "auto",
   };
 }
 
@@ -165,6 +293,7 @@ export function buildEditorProjectPayload(opts: {
   activeKey: string | null;
   trimDrafts: Record<string, TrimDraft>;
   segments: TimelineSegment[];
+  audioTrack?: EditorAudioTrack | null;
   exportSettings: EditorExportSettings;
 }): EditorProjectPayload {
   const activeSource = opts.activeKey
@@ -197,6 +326,7 @@ export function buildEditorProjectPayload(opts: {
     segments: opts.segments.map((seg) => ({
       filename: seg.source.filename,
       subfolder: seg.source.subfolder || "",
+      media_kind: seg.mediaKind || "video",
       start_s: Number(seg.startS.toFixed(3)),
       end_s: Number(seg.endS.toFixed(3)),
       mute: Boolean(seg.mute),
@@ -205,6 +335,17 @@ export function buildEditorProjectPayload(opts: {
       volume: Number((seg.volume ?? 1).toFixed(3)),
       fade_in_s: Number((seg.fadeInS || 0).toFixed(3)),
       fade_out_s: Number((seg.fadeOutS || 0).toFixed(3)),
+      ken_burns: seg.kenBurns || "none",
+      text_overlay:
+        seg.textOverlay && seg.textOverlay.text.trim()
+          ? {
+              text: seg.textOverlay.text,
+              position: seg.textOverlay.position,
+              font_size: seg.textOverlay.fontSize,
+              color: seg.textOverlay.color,
+              bg_opacity: Number(seg.textOverlay.bgOpacity.toFixed(2)),
+            }
+          : null,
       transition_out: seg.transitionOut
         ? {
             type: seg.transitionOut.type,
@@ -212,6 +353,7 @@ export function buildEditorProjectPayload(opts: {
           }
         : { type: "none", duration_s: 0.5 },
     })),
+    audio_track: audioTrackToPayload(opts.audioTrack ?? null),
     export_settings: { ...opts.exportSettings },
   };
 }

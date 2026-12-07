@@ -4,6 +4,8 @@ import {
   ArrowRightToLine,
   Check,
   CheckCircle2,
+  Clock,
+  Cpu,
   Download,
   FileDown,
   FileUp,
@@ -11,7 +13,9 @@ import {
   FolderOpen,
   FolderUp,
   History,
+  Image as ImageIcon,
   Loader2,
+  Move,
   Pause,
   Play,
   Plus,
@@ -41,10 +45,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
+  EditorCapabilitiesResponse,
+  EditorOutputFormat,
   EditorProjectLoadResponse,
   EditorProjectSummary,
   ForgeHubClient,
+  HwAccelMode,
+  KenBurnsEffect,
+  LibraryItem,
   OutputFile,
   VideoProbeItem,
   VideoRenderStatus,
@@ -53,6 +63,7 @@ import { format, useT } from "../../i18n";
 import { copyImageToClipboard } from "../../utils/mediaFormat";
 import ModeSwitcher, { type AppMode } from "../ModeSwitcher";
 import OutputThumb from "../OutputThumb";
+import AudioTrackPanel from "./AudioTrackPanel";
 import FrameCaptureMenu, { type FrameCaptureAction } from "./FrameCaptureMenu";
 import OpenProjectModal from "./OpenProjectModal";
 import SegmentEffectsPanel from "./SegmentEffectsPanel";
@@ -60,14 +71,18 @@ import SequencePreviewPlayer from "./SequencePreviewPlayer";
 import TimelineTrack from "./TimelineTrack";
 import TrimRangeBar from "./TrimRangeBar";
 import {
+  audioTrackToPayload,
   buildEditorProjectPayload,
   clamp,
   clipKey,
   computeSequenceTimeline,
   createDefaultSegmentEffects,
+  type EditorAudioTrack,
   type EditorExportSettings,
   type EditorProbeMap,
   formatTimecode,
+  isImageFilename,
+  KEN_BURNS_OPTIONS,
   makeSegmentId,
   MIN_TRIM_GAP_S,
   parseTimecode,
@@ -88,6 +103,8 @@ interface Props {
   setActiveKey: Dispatch<SetStateAction<string | null>>;
   segments: TimelineSegment[];
   setSegments: Dispatch<SetStateAction<TimelineSegment[]>>;
+  audioTrack: EditorAudioTrack | null;
+  setAudioTrack: Dispatch<SetStateAction<EditorAudioTrack | null>>;
   trimDrafts: Record<string, TrimDraft>;
   setTrimDrafts: Dispatch<SetStateAction<Record<string, TrimDraft>>>;
   exportSettings: EditorExportSettings;
@@ -134,6 +151,8 @@ export default function VideoEditorView({
   setActiveKey,
   segments,
   setSegments,
+  audioTrack,
+  setAudioTrack,
   trimDrafts,
   setTrimDrafts,
   exportSettings,
@@ -205,6 +224,13 @@ export default function VideoEditorView({
   const [loadingAutosave, setLoadingAutosave] = useState(false);
   const [capturingFrame, setCapturingFrame] = useState(false);
   const [sendingRenderedToWorkflow, setSendingRenderedToWorkflow] = useState(false);
+
+  const [capabilities, setCapabilities] = useState<EditorCapabilitiesResponse | null>(null);
+  const [imagePickerOpen, setImagePickerOpen] = useState(false);
+  const [loadingImagesList, setLoadingImagesList] = useState(false);
+  const [libraryImages, setLibraryImages] = useState<LibraryItem[]>([]);
+  const [imageCardDur, setImageCardDur] = useState(3);
+  const [imageCardKb, setImageCardKb] = useState<KenBurnsEffect>("none");
 
   const pendingAutoDownloadRef = useRef(false);
 
@@ -285,9 +311,47 @@ export default function VideoEditorView({
   }, [sources, activeKey]);
 
   const resolvedActiveKey = activeSource ? clipKey(activeSource) : null;
+  const isActiveImage = Boolean(activeSource && isImageFilename(activeSource.filename));
   const activeProbe: VideoProbeItem | null = resolvedActiveKey
     ? probes[resolvedActiveKey] ?? null
     : null;
+
+  useEffect(() => {
+    if (mode !== "editor" || capabilities !== null) return;
+    client
+      .getVideoEditorCapabilities()
+      .then((res) => setCapabilities(res))
+      .catch(() => {});
+  }, [mode, client, capabilities]);
+
+  useEffect(() => {
+    if (!imagePickerOpen) return;
+    let cancelled = false;
+    setLoadingImagesList(true);
+    client
+      .listLibraryItems({ kind: "image", limit: 60, sort: "mtime_desc" })
+      .then((res) => {
+        if (!cancelled) setLibraryImages(res.items ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setLibraryImages([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingImagesList(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [imagePickerOpen, client]);
+
+  useEffect(() => {
+    if (!imagePickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setImagePickerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [imagePickerOpen]);
 
   const activeDuration = useMemo(() => {
     if (activeProbe && activeProbe.duration_s > 0) return activeProbe.duration_s;
@@ -515,6 +579,27 @@ export default function VideoEditorView({
     }
   }, [segments.length, previewMode]);
 
+  // Close Segment Inspector drawer on Esc
+  useEffect(() => {
+    if (
+      mode !== "editor" ||
+      !selectedSegmentId ||
+      openProjectModal ||
+      imagePickerOpen ||
+      savePopoverOpen
+    ) {
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSelectedSegmentId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode, selectedSegmentId, openProjectModal, imagePickerOpen, savePopoverOpen]);
+
   // Undo/Redo keyboard shortcuts anywhere inside Editor mode
   useEffect(() => {
     if (mode !== "editor") return;
@@ -622,6 +707,7 @@ export default function VideoEditorView({
       id: makeSegmentId(),
       sourceKey: resolvedActiveKey,
       source: activeSource,
+      mediaKind: "video",
       startS,
       endS,
       mute: fullClip ? false : activeDraft.mute,
@@ -631,19 +717,68 @@ export default function VideoEditorView({
     setSelectedSegmentId(newSeg.id);
   }
 
+  function addImageCardToTimeline() {
+    if (!activeSource || !resolvedActiveKey) return;
+    const dur = clamp(Number(imageCardDur) || 3, 0.5, 30);
+    if (editingSegmentId) {
+      mutateSegments((prev) =>
+        prev.map((seg) =>
+          seg.id === editingSegmentId
+            ? {
+                ...seg,
+                sourceKey: resolvedActiveKey,
+                source: activeSource,
+                mediaKind: "image",
+                startS: 0,
+                endS: dur,
+                mute: true,
+                kenBurns: imageCardKb,
+              }
+            : seg
+        )
+      );
+      setEditingSegmentId(null);
+      return;
+    }
+    const newSeg: TimelineSegment = {
+      id: makeSegmentId(),
+      sourceKey: resolvedActiveKey,
+      source: activeSource,
+      mediaKind: "image",
+      startS: 0,
+      endS: dur,
+      mute: true,
+      ...createDefaultSegmentEffects(),
+      kenBurns: imageCardKb,
+    };
+    mutateSegments((prev) => [...prev, newSeg]);
+    setSelectedSegmentId(newSeg.id);
+  }
+
+  function addImageFromLibrary(img: OutputFile) {
+    setImagePickerOpen(false);
+    const k = clipKey(img);
+    setSources((prev) => (prev.some((s) => clipKey(s) === k) ? prev : [...prev, img]));
+    setActiveKey(k);
+    setPreviewMode("clip");
+    setEditingSegmentId(null);
+  }
+
   function addAllSourcesToTimeline() {
     const ready: TimelineSegment[] = [];
     for (const s of sources) {
       const k = clipKey(s);
+      const isImg = isImageFilename(s.filename);
       const p = probes[k];
-      if (!p || p.error || p.duration_s <= 0) continue;
+      if (!isImg && (!p || p.error || p.duration_s <= 0)) continue;
       ready.push({
         id: makeSegmentId(),
         sourceKey: k,
         source: s,
+        mediaKind: isImg ? "image" : "video",
         startS: 0,
-        endS: p.duration_s,
-        mute: false,
+        endS: isImg ? 3 : p!.duration_s,
+        mute: isImg,
         ...createDefaultSegmentEffects(),
       });
     }
@@ -668,6 +803,11 @@ export default function VideoEditorView({
     setPreviewMode("clip");
     setEditingSegmentId(seg.id);
     setActiveKey(seg.sourceKey);
+    if (seg.mediaKind === "image") {
+      setImageCardDur(clamp(seg.endS - seg.startS, 0.5, 30));
+      setImageCardKb(seg.kenBurns || "none");
+      return;
+    }
     setTrimDrafts((prev) => ({
       ...prev,
       [seg.sourceKey]: {
@@ -745,7 +885,18 @@ export default function VideoEditorView({
     (
       segId: string,
       patch: Partial<
-        Pick<TimelineSegment, "speed" | "direction" | "volume" | "mute" | "fadeInS" | "fadeOutS">
+        Pick<
+          TimelineSegment,
+          | "endS"
+          | "speed"
+          | "direction"
+          | "volume"
+          | "mute"
+          | "fadeInS"
+          | "fadeOutS"
+          | "kenBurns"
+          | "textOverlay"
+        >
       >,
       opts?: { recordUndo?: boolean }
     ) => {
@@ -783,6 +934,15 @@ export default function VideoEditorView({
     [segments, selectedSegmentId]
   );
   const selectedSegment = selectedSegmentIndex >= 0 ? segments[selectedSegmentIndex] : null;
+  const lastDrawerSegRef = useRef<{ seg: TimelineSegment; idx: number } | null>(null);
+  if (selectedSegment) {
+    lastDrawerSegRef.current = { seg: selectedSegment, idx: selectedSegmentIndex };
+  } else if (segments.length === 0) {
+    lastDrawerSegRef.current = null;
+  }
+  const drawerData = selectedSegment
+    ? { seg: selectedSegment, idx: selectedSegmentIndex }
+    : lastDrawerSegRef.current;
 
   const totalTimelineDuration = useMemo(
     () => computeSequenceTimeline(segments).totalDuration,
@@ -811,12 +971,14 @@ export default function VideoEditorView({
         activeKey,
         trimDrafts,
         segments,
+        audioTrack,
         exportSettings,
       });
       const status = await client.startVideoRender({
         segments: segments.map((s) => ({
           filename: s.source.filename,
           subfolder: s.source.subfolder || "",
+          media_kind: s.mediaKind,
           start_s: s.startS,
           end_s: s.endS,
           mute: s.mute,
@@ -825,6 +987,17 @@ export default function VideoEditorView({
           volume: s.volume,
           fade_in_s: s.fadeInS,
           fade_out_s: s.fadeOutS,
+          ken_burns: s.kenBurns,
+          text_overlay:
+            s.textOverlay && s.textOverlay.text.trim()
+              ? {
+                  text: s.textOverlay.text,
+                  position: s.textOverlay.position,
+                  font_size: s.textOverlay.fontSize,
+                  color: s.textOverlay.color,
+                  bg_opacity: s.textOverlay.bgOpacity,
+                }
+              : null,
           transition_out: {
             type: s.transitionOut.type,
             duration_s: s.transitionOut.durationS,
@@ -839,6 +1012,8 @@ export default function VideoEditorView({
         resolution: exportSettings.resolution,
         fit_mode: exportSettings.fit_mode,
         include_audio: exportSettings.include_audio,
+        hw_accel: exportSettings.hw_accel || "auto",
+        audio_track: audioTrackToPayload(audioTrack),
         project: snapshot,
       });
       setRenderStatus(status);
@@ -862,6 +1037,7 @@ export default function VideoEditorView({
         activeKey,
         trimDrafts,
         segments,
+        audioTrack,
         exportSettings,
       });
       const saved = await client.saveEditorProject(clean, payload, activeProjectId);
@@ -884,6 +1060,7 @@ export default function VideoEditorView({
       activeKey,
       trimDrafts,
       segments,
+      audioTrack,
       exportSettings,
     });
     const baseName = (payload.project_name || "video_project").replace(/[^a-zA-Z0-9_.-]/g, "_");
@@ -1048,10 +1225,11 @@ export default function VideoEditorView({
     }
     if (!(tSplit > activeDraft.inS + 0.1 && tSplit < activeDraft.outS - 0.1)) return;
     const baseEffects = createDefaultSegmentEffects();
-    const left: TimelineSegment = {
+    const newSeg: TimelineSegment = {
       id: makeSegmentId(),
       sourceKey: resolvedActiveKey,
       source: activeSource,
+      mediaKind: "video",
       startS: Number(activeDraft.inS.toFixed(3)),
       endS: tSplit,
       mute: activeDraft.mute,
@@ -1061,12 +1239,13 @@ export default function VideoEditorView({
       id: makeSegmentId(),
       sourceKey: resolvedActiveKey,
       source: activeSource,
+      mediaKind: "video",
       startS: tSplit,
       endS: Number(activeDraft.outS.toFixed(3)),
       mute: activeDraft.mute,
       ...createDefaultSegmentEffects(),
     };
-    mutateSegments((prev) => [...prev, left, right]);
+    mutateSegments((prev) => [...prev, newSeg, right]);
     setSelectedSegmentId(right.id);
     onNotify?.(format(t.editorSplitToast, formatTimecode(tSplit)));
   }, [
@@ -1112,6 +1291,13 @@ export default function VideoEditorView({
     [editingSegmentId, segments]
   );
 
+  const previewOverlaySegment = useMemo(() => {
+    if (selectedSegment && resolvedActiveKey && selectedSegment.sourceKey === resolvedActiveKey) {
+      return selectedSegment;
+    }
+    return editingSegment;
+  }, [selectedSegment, resolvedActiveKey, editingSegment]);
+
   const canSplitClip = useMemo(() => {
     if (!activeSource || activeDuration <= 0) return false;
     if (editingSegment) {
@@ -1135,18 +1321,29 @@ export default function VideoEditorView({
           />
         </div>
 
-        <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
+        <div className="flex items-center justify-between gap-1.5 border-b border-border/70 px-4 py-2.5">
           <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
             {t.editorSources} ({sources.length})
           </span>
-          <button
-            type="button"
-            onClick={() => onModeChange("outputs")}
-            className="inline-flex items-center gap-1 rounded-md border border-accent/50 bg-accent/15 px-2 py-1 text-[10px] font-semibold text-accent-hover transition-colors hover:bg-accent/25"
-          >
-            <Plus size={11} />
-            {t.editorAddFromOutputs}
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setImagePickerOpen(true)}
+              title={t.editorPickImageTitle}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-1 text-[10px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-text"
+            >
+              <ImageIcon size={11} />
+              <span>{t.editorAddImageBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onModeChange("outputs")}
+              className="inline-flex items-center gap-1 rounded-md border border-accent/50 bg-accent/15 px-2 py-1 text-[10px] font-semibold text-accent-hover transition-colors hover:bg-accent/25"
+            >
+              <Plus size={11} />
+              {t.editorAddFromOutputs}
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 space-y-2 overflow-y-auto p-3">
@@ -1569,12 +1766,153 @@ export default function VideoEditorView({
                     active={mode === "editor" && previewMode === "sequence"}
                     autoPlayOnMount={sequenceAutoPlay}
                     jumpRequest={sequenceJumpReq}
+                    audioTrack={audioTrack}
+                    audioTrackEnabled={
+                      exportSettings.format !== "gif" && exportSettings.format !== "webp"
+                    }
                     onActiveSegmentChange={setSequencePlayingIdx}
                     onSplitSegment={splitSegmentAt}
                     onCaptureFrame={(target, action) => void handleCaptureFrame(target, action)}
                     capturingFrame={capturingFrame}
                     canUseImageInWorkflow={canUseImageInWorkflow}
                   />
+                ) : activeSource && isActiveImage ? (
+                  /* Static Image Card Preview & Controls */
+                  <div className="flex flex-col gap-3 p-4">
+                    <div className="relative flex aspect-video max-h-[42vh] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-black/80">
+                      <img
+                        src={activeSource.url}
+                        alt={activeSource.filename}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                      {previewOverlaySegment?.textOverlay?.text.trim() && (
+                        <div
+                          className={clsx(
+                            "pointer-events-none absolute inset-x-4 z-10 flex justify-center",
+                            previewOverlaySegment.textOverlay.position === "top"
+                              ? "top-4"
+                              : previewOverlaySegment.textOverlay.position === "center"
+                              ? "top-1/2 -translate-y-1/2"
+                              : "bottom-4"
+                          )}
+                        >
+                          <div
+                            style={{
+                              color: previewOverlaySegment.textOverlay.color || "#ffffff",
+                              backgroundColor: `rgba(0, 0, 0, ${clamp(
+                                previewOverlaySegment.textOverlay.bgOpacity ?? 0.55,
+                                0,
+                                1
+                              )})`,
+                              fontSize: `${Math.max(
+                                12,
+                                Math.round((previewOverlaySegment.textOverlay.fontSize || 36) * 0.45)
+                              )}px`,
+                            }}
+                            className="max-w-[90%] whitespace-pre-wrap rounded-md px-3 py-1 text-center font-semibold"
+                          >
+                            {previewOverlaySegment.textOverlay.text}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-panel/70 px-3 py-2.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase text-faint">
+                          <Clock size={12} className="text-accent" />
+                          {t.editorImageDurationLabel}
+                        </span>
+                        {[1.5, 2, 3, 5, 8].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => setImageCardDur(d)}
+                            className={clsx(
+                              "rounded-md border px-2 py-1 font-mono text-[10.5px]",
+                              Math.abs(imageCardDur - d) < 0.05
+                                ? "border-accent bg-accent/25 text-accent-hover"
+                                : "border-border bg-bg-elev text-muted hover:text-text"
+                            )}
+                          >
+                            {d}s
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={30}
+                          step={0.5}
+                          value={imageCardDur}
+                          onChange={(e) =>
+                            setImageCardDur(clamp(Number(e.target.value) || 3, 0.5, 30))
+                          }
+                          className="w-16 rounded-md border border-border bg-bg-elev px-2 py-1 text-center font-mono text-[11px] text-text outline-none focus:border-accent/60"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase text-faint">
+                          <Move size={12} className="text-accent" />
+                          {t.editorKenBurnsLabel}
+                        </span>
+                        {KEN_BURNS_OPTIONS.map((kb) => (
+                          <button
+                            key={kb}
+                            type="button"
+                            onClick={() => setImageCardKb(kb)}
+                            className={clsx(
+                              "rounded-md border px-2 py-1 text-[10.5px] font-medium",
+                              imageCardKb === kb
+                                ? "border-accent bg-accent/25 text-accent-hover"
+                                : "border-border bg-bg-elev text-muted hover:text-text"
+                            )}
+                          >
+                            {kb === "zoom_in"
+                              ? t.editorKbZoomIn
+                              : kb === "zoom_out"
+                              ? t.editorKbZoomOut
+                              : kb === "pan_left"
+                              ? t.editorKbPanLeft
+                              : kb === "pan_right"
+                              ? t.editorKbPanRight
+                              : t.editorKbNone}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {editingSegmentId ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={addImageCardToTimeline}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                            >
+                              <Scissors size={12} />
+                              {t.editorUpdateSegment}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSegmentId(null)}
+                              className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-muted hover:text-text"
+                            >
+                              {t.editorCancelEditSegment}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={addImageCardToTimeline}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-accent/60 bg-accent/20 px-3 py-1.5 text-[11px] font-semibold text-accent-hover hover:bg-accent/30"
+                          >
+                            <ImageIcon size={12} />
+                            {t.editorAddImageToTimeline}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 ) : activeSource ? (
                   /* Preview & Trim Section */
                   <div className="flex flex-col gap-3 p-4">
@@ -1619,6 +1957,36 @@ export default function VideoEditorView({
                       onClick={togglePlay}
                       className="max-h-[42vh] w-full cursor-pointer object-contain"
                     />
+                    {previewOverlaySegment?.textOverlay?.text.trim() && (
+                      <div
+                        className={clsx(
+                          "pointer-events-none absolute inset-x-4 z-10 flex justify-center",
+                          previewOverlaySegment.textOverlay.position === "top"
+                            ? "top-4"
+                            : previewOverlaySegment.textOverlay.position === "center"
+                            ? "top-1/2 -translate-y-1/2"
+                            : "bottom-4"
+                        )}
+                      >
+                        <div
+                          style={{
+                            color: previewOverlaySegment.textOverlay.color || "#ffffff",
+                            backgroundColor: `rgba(0, 0, 0, ${clamp(
+                              previewOverlaySegment.textOverlay.bgOpacity ?? 0.55,
+                              0,
+                              1
+                            )})`,
+                            fontSize: `${Math.max(
+                              12,
+                              Math.round((previewOverlaySegment.textOverlay.fontSize || 36) * 0.45)
+                            )}px`,
+                          }}
+                          className="max-w-[90%] whitespace-pre-wrap rounded-md px-3 py-1 text-center font-semibold"
+                        >
+                          {previewOverlaySegment.textOverlay.text}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Trim Range Slider */}
@@ -1859,16 +2227,6 @@ export default function VideoEditorView({
                   </div>
                 ) : null}
 
-                {selectedSegment && (
-                  <SegmentEffectsPanel
-                    segment={selectedSegment}
-                    segmentIndex={selectedSegmentIndex}
-                    onBeginBatch={beginUndoBatch}
-                    onUpdate={updateSegmentEffects}
-                    onClose={() => setSelectedSegmentId(null)}
-                  />
-                )}
-
                 {/* Bottom Timeline Sequence */}
                 <TimelineTrack
                   segments={segments}
@@ -1908,12 +2266,25 @@ export default function VideoEditorView({
                     setSelectedSegmentId(null);
                   }}
                 />
+
+                <AudioTrackPanel
+                  client={client}
+                  audioTrack={audioTrack}
+                  onChange={setAudioTrack}
+                  disabledByFormat={
+                    exportSettings.format === "gif" || exportSettings.format === "webp"
+                  }
+                />
               </div>
             )}
           </div>
 
-          {/* Right Panel: Export & Render Progress */}
-          <aside className="flex w-[330px] shrink-0 flex-col border-l border-border bg-bg-elev/60 p-4 overflow-y-auto">
+          {/* Right Column: Export + Sliding Segment Effects & Caption Drawer */}
+          <div className="relative flex w-[340px] shrink-0 overflow-hidden border-l border-border bg-bg-elev/60">
+            <aside
+              aria-hidden={Boolean(selectedSegment)}
+              className="flex h-full w-full flex-col overflow-y-auto p-4"
+            >
             <div className="mb-3 flex items-center gap-2 text-[13px] font-bold text-text">
               <Download size={15} className="text-accent" />
               <span>{t.editorExportTitle}</span>
@@ -1991,9 +2362,13 @@ export default function VideoEditorView({
                   </label>
                   <select
                     value={exportSettings.mode}
-                    disabled={isRendering}
+                    disabled={
+                      isRendering ||
+                      exportSettings.format === "gif" ||
+                      exportSettings.format === "webp"
+                    }
                     onChange={(e) => updateExport({ mode: e.target.value as "reencode" | "copy" })}
-                    className="w-full rounded-lg border border-border bg-bg-elev px-2.5 py-1.5 text-[11px] text-text outline-none focus:border-accent/60"
+                    className="w-full rounded-lg border border-border bg-bg-elev px-2.5 py-1.5 text-[11px] text-text outline-none focus:border-accent/60 disabled:opacity-45"
                   >
                     <option value="reencode">{t.editorModeReencode}</option>
                     <option value="copy">{t.editorModeCopy}</option>
@@ -2008,11 +2383,15 @@ export default function VideoEditorView({
                     <select
                       value={exportSettings.format}
                       disabled={isRendering}
-                      onChange={(e) => updateExport({ format: e.target.value as "mp4" | "webm" })}
+                      onChange={(e) =>
+                        updateExport({ format: e.target.value as EditorOutputFormat })
+                      }
                       className="w-full rounded-lg border border-border bg-bg-elev px-2 py-1.5 text-[11px] text-text outline-none focus:border-accent/60"
                     >
                       <option value="mp4">MP4 (H.264)</option>
                       <option value="webm">WebM (VP9)</option>
+                      <option value="gif">GIF (Animated)</option>
+                      <option value="webp">WebP (Animated)</option>
                     </select>
                   </div>
                   <div>
@@ -2074,13 +2453,48 @@ export default function VideoEditorView({
                 <label className="flex cursor-pointer items-center gap-2 pt-1 text-text">
                   <input
                     type="checkbox"
-                    checked={exportSettings.include_audio}
-                    disabled={isRendering}
+                    checked={
+                      exportSettings.format === "gif" || exportSettings.format === "webp"
+                        ? false
+                        : exportSettings.include_audio
+                    }
+                    disabled={
+                      isRendering ||
+                      exportSettings.format === "gif" ||
+                      exportSettings.format === "webp"
+                    }
                     onChange={(e) => updateExport({ include_audio: e.target.checked })}
                     className="accent-[var(--color-accent)]"
                   />
                   <span>{t.editorIncludeAudio}</span>
                 </label>
+
+                {(exportSettings.format === "gif" || exportSettings.format === "webp") && (
+                  <div className="text-[10px] text-muted">{t.editorAnimatedNoAudioHint}</div>
+                )}
+
+                {exportSettings.format === "mp4" && exportSettings.mode === "reencode" && (
+                  <div>
+                    <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-faint">
+                      <Cpu size={10} />
+                      <span>{t.editorHwAccelLabel}</span>
+                    </label>
+                    <select
+                      value={exportSettings.hw_accel || "auto"}
+                      disabled={isRendering}
+                      onChange={(e) => updateExport({ hw_accel: e.target.value as HwAccelMode })}
+                      className="w-full rounded-lg border border-border bg-bg-elev px-2 py-1.5 text-[11px] text-text outline-none focus:border-accent/60"
+                    >
+                      <option value="auto">{t.editorHwAuto}</option>
+                      <option value="cpu">{t.editorHwCpu}</option>
+                      {(capabilities?.hw_encoders ?? []).map((enc) => (
+                        <option key={enc} value={enc}>
+                          GPU: {enc.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               {/* Action Button */}
@@ -2233,6 +2647,28 @@ export default function VideoEditorView({
               )}
             </div>
           </aside>
+
+            {/* Sliding Vertical Inspector Drawer over Export */}
+            <div
+              aria-hidden={!selectedSegment}
+              className={clsx(
+                "absolute inset-0 z-20 flex flex-col bg-bg-elev shadow-[-12px_0_32px_rgba(0,0,0,0.45)] transition-transform duration-200 ease-out",
+                selectedSegment
+                  ? "translate-x-0 pointer-events-auto"
+                  : "translate-x-full pointer-events-none"
+              )}
+            >
+              {drawerData && (
+                <SegmentEffectsPanel
+                  segment={drawerData.seg}
+                  segmentIndex={drawerData.idx}
+                  onBeginBatch={beginUndoBatch}
+                  onUpdate={updateSegmentEffects}
+                  onClose={() => setSelectedSegmentId(null)}
+                />
+              )}
+            </div>
+          </div>
         </div>
       </div>
       <OpenProjectModal
@@ -2241,6 +2677,69 @@ export default function VideoEditorView({
         onClose={() => setOpenProjectModal(false)}
         onLoaded={(loaded) => onRequestRestoreProject(loaded)}
       />
+
+      {imagePickerOpen &&
+        createPortal(
+          <div
+            onClick={() => setImagePickerOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border-strong bg-panel shadow-[var(--shadow-pop)]"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                <div className="flex items-center gap-2 text-[13px] font-bold text-text">
+                  <ImageIcon size={15} className="text-accent" />
+                  <span>{t.editorPickImageTitle}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImagePickerOpen(false)}
+                  className="rounded-md p-1 text-muted hover:text-text"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3">
+                {loadingImagesList ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-muted">
+                    <Loader2 size={16} className="animate-spin text-accent" />
+                    <span>Loading…</span>
+                  </div>
+                ) : libraryImages.length === 0 ? (
+                  <div className="py-10 text-center text-[12px] text-faint">
+                    {t.editorNoImagesFound}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4">
+                    {libraryImages.map((img) => (
+                      <button
+                        key={`${img.subfolder}/${img.filename}`}
+                        type="button"
+                        onClick={() => addImageFromLibrary(img)}
+                        className="group overflow-hidden rounded-xl border border-border bg-bg-elev/70 text-left transition-colors hover:border-accent/60"
+                      >
+                        <div className="aspect-square overflow-hidden bg-bg">
+                          <OutputThumb
+                            output={img}
+                            compact
+                            showPlayOverlay={false}
+                            imgClassName="h-full w-full object-cover transition-transform group-hover:scale-105"
+                          />
+                        </div>
+                        <div className="truncate px-2 py-1 font-mono text-[10px] text-text">
+                          {img.filename}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

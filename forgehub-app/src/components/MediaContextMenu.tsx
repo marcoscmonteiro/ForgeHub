@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  Music,
   Pencil,
   RotateCcw,
   Scissors,
@@ -55,6 +56,7 @@ interface Props {
   onPreview?: (o: OutputFile, lookupJob?: JobRecord | null) => void;
   onAddToEditor?: (videos: OutputFile[]) => void;
   onOpenInEditor?: (videos: OutputFile[]) => void;
+  onUseAudioInEditor?: (audio: OutputFile) => void;
   onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
   onImportJob?: (job: JobRecord) => void | Promise<void>;
   onUsePromptOnly?: (prompt: string) => void;
@@ -97,6 +99,7 @@ export default function MediaContextMenu({
   onPreview,
   onAddToEditor,
   onOpenInEditor,
+  onUseAudioInEditor,
   onRestoreEditorProject,
   onImportJob,
   onUsePromptOnly,
@@ -239,7 +242,7 @@ export default function MediaContextMenu({
     onClose();
   }
 
-  const batchVideos = isBatch ? batchItems.filter((it) => isVideoFile(it.filename)) : [];
+  const batchMedia = isBatch ? batchItems.filter((it) => !isAudioFile(it.filename)) : [];
 
   return createPortal(
     <div
@@ -269,31 +272,31 @@ export default function MediaContextMenu({
             </button>
           )}
 
-          {batchVideos.length > 0 && onAddToEditor && (
+          {batchMedia.length > 0 && onAddToEditor && (
             <button
               type="button"
               onClick={() => {
-                onAddToEditor(batchVideos);
+                onAddToEditor(batchMedia);
                 onClose();
               }}
               className={itemCls}
             >
               <Scissors size={13} className="text-accent-hover" />
-              <span>{format(t.ctxBatchAddToEditor, batchVideos.length)}</span>
+              <span>{format(t.ctxBatchAddToEditor, batchMedia.length)}</span>
             </button>
           )}
 
-          {batchVideos.length > 0 && onOpenInEditor && (
+          {batchMedia.length > 0 && onOpenInEditor && (
             <button
               type="button"
               onClick={() => {
-                onOpenInEditor(batchVideos);
+                onOpenInEditor(batchMedia);
                 onClose();
               }}
               className={itemCls}
             >
               <ExternalLink size={13} className="text-accent-hover" />
-              <span>{format(t.ctxBatchOpenInEditor, batchVideos.length)}</span>
+              <span>{format(t.ctxBatchOpenInEditor, batchMedia.length)}</span>
             </button>
           )}
 
@@ -408,7 +411,7 @@ export default function MediaContextMenu({
             </button>
           )}
 
-          {isVid && onAddToEditor && (
+          {(isVid || isImg) && onAddToEditor && (
             <button
               type="button"
               onClick={() => {
@@ -426,7 +429,7 @@ export default function MediaContextMenu({
             </button>
           )}
 
-          {isVid && onOpenInEditor && (
+          {(isVid || isImg) && onOpenInEditor && (
             <button
               type="button"
               onClick={() => {
@@ -437,6 +440,20 @@ export default function MediaContextMenu({
             >
               <ExternalLink size={13} className="text-accent-hover" />
               <span>{t.ctxOpenInEditor}</span>
+            </button>
+          )}
+
+          {isAud && onUseAudioInEditor && (
+            <button
+              type="button"
+              onClick={() => {
+                onUseAudioInEditor(target);
+                onClose();
+              }}
+              className={itemCls}
+            >
+              <Music size={13} className="text-accent-hover" />
+              <span>{t.ctxUseAudioInEditor}</span>
             </button>
           )}
 

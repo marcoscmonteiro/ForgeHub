@@ -53,6 +53,7 @@ interface Props {
   canUsePrompt?: boolean;
   onAddVideosToEditor?: (videos: OutputFile[]) => void;
   onEditVideos?: (videos: OutputFile[]) => void;
+  onUseAudioInEditor?: (audio: OutputFile) => void;
   onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
   onToggleFavorite?: (o: OutputFile) => Promise<void>;
   onImportJob?: (job: JobRecord) => void | Promise<void>;
@@ -97,6 +98,7 @@ export default function OutputsGallery({
   canUsePrompt = false,
   onAddVideosToEditor,
   onEditVideos,
+  onUseAudioInEditor,
   onRestoreEditorProject,
   onToggleFavorite,
   onImportJob,
@@ -672,6 +674,7 @@ export default function OutputsGallery({
           onPreview={(o, lookupJob) => onPreviewOutput?.(o, items, lookupJob)}
           onAddToEditor={onAddVideosToEditor}
           onOpenInEditor={onEditVideos}
+          onUseAudioInEditor={onUseAudioInEditor}
           onRestoreEditorProject={onRestoreEditorProject}
           onImportJob={onImportJob}
           onUsePromptOnly={onUsePromptOnly}

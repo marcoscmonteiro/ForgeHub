@@ -38,7 +38,9 @@ import {
   clipKey,
   createDefaultExportSettings,
   createDefaultSegmentEffects,
+  type EditorAudioTrack,
   type EditorExportSettings,
+  isImageFilename,
   makeSegmentId,
   type TimelineSegment,
   type TrimDraft,
@@ -526,6 +528,7 @@ export default function App() {
   const [editorSources, setEditorSources] = useState<OutputFile[]>([]);
   const [editorActiveKey, setEditorActiveKey] = useState<string | null>(null);
   const [editorSegments, setEditorSegments] = useState<TimelineSegment[]>([]);
+  const [editorAudioTrack, setEditorAudioTrack] = useState<EditorAudioTrack | null>(null);
   const [editorTrimDrafts, setEditorTrimDrafts] = useState<Record<string, TrimDraft>>({});
   const [editorExportSettings, setEditorExportSettings] = useState<EditorExportSettings>(
     createDefaultExportSettings
@@ -562,22 +565,22 @@ export default function App() {
 
   const addVideosToEditor = useCallback(
     (videos: OutputFile[], opts?: { switchToEditor?: boolean }) => {
-      const onlyVideos = videos.filter((v) => isVideoFile(v.filename));
-      if (onlyVideos.length === 0) return;
+      const accepted = videos.filter((v) => !isAudioFile(v.filename));
+      if (accepted.length === 0) return;
       const existing = new Set(editorSources.map(clipKey));
-      const newCount = onlyVideos.filter((v) => !existing.has(clipKey(v))).length;
+      const newCount = accepted.filter((v) => !existing.has(clipKey(v))).length;
       setEditorSources((prev) => {
         const prevSet = new Set(prev.map(clipKey));
-        const added = onlyVideos.filter((v) => !prevSet.has(clipKey(v)));
+        const added = accepted.filter((v) => !prevSet.has(clipKey(v)));
         return added.length > 0 ? [...prev, ...added] : prev;
       });
       if (opts?.switchToEditor) {
-        setEditorActiveKey(clipKey(onlyVideos[0]));
+        setEditorActiveKey(clipKey(accepted[0]));
         setGalleryOpen(false);
         setLightboxState(null);
         setAppMode("editor");
       } else {
-        setEditorActiveKey((prev) => prev ?? clipKey(onlyVideos[0]));
+        setEditorActiveKey((prev) => prev ?? clipKey(accepted[0]));
         if (newCount > 0) {
           showUiToast(format(t.editorAddedToast, newCount), true);
         } else {
@@ -591,6 +594,40 @@ export default function App() {
   const openVideosInEditor = useCallback(
     (videos: OutputFile[]) => addVideosToEditor(videos, { switchToEditor: true }),
     [addVideosToEditor]
+  );
+
+  const useAudioInEditor = useCallback(
+    async (audio: OutputFile) => {
+      let dur = audio.duration_s && audio.duration_s > 0 ? audio.duration_s : 0;
+      if (dur <= 0) {
+        try {
+          const res = await client.probeVideos([
+            { filename: audio.filename, subfolder: audio.subfolder || "", file_type: "output" },
+          ]);
+          const first = res.items?.[0];
+          if (first && !first.error && first.duration_s > 0) dur = first.duration_s;
+        } catch {
+          /* ignore */
+        }
+      }
+      setEditorAudioTrack({
+        filename: audio.filename,
+        subfolder: audio.subfolder || "",
+        fileType: "output",
+        url: audio.url,
+        durationS: dur,
+        startOffsetS: 0,
+        trimStartS: 0,
+        trimEndS: dur > 0 ? dur : null,
+        volume: 0.8,
+        loop: false,
+        fadeInS: 0.3,
+        fadeOutS: 0.5,
+        duckVideoAudio: 0.35,
+      });
+      showUiToast(format(t.editorAudioAddedToast, audio.filename), true);
+    },
+    [client, showUiToast, t.editorAudioAddedToast]
   );
 
   const applyRestoredEditorProject = useCallback(
@@ -612,10 +649,39 @@ export default function App() {
         const dir =
           s.direction === "reverse" || s.direction === "boomerang" ? s.direction : "normal";
         const tr = s.transition_out;
+        const mKind =
+          s.media_kind === "image" || isImageFilename(s.filename) ? "image" : "video";
+        const kb =
+          s.ken_burns === "zoom_in" ||
+          s.ken_burns === "zoom_out" ||
+          s.ken_burns === "pan_left" ||
+          s.ken_burns === "pan_right"
+            ? s.ken_burns
+            : "none";
+        const txtOv =
+          s.text_overlay && typeof s.text_overlay.text === "string" && s.text_overlay.text.trim()
+            ? {
+                text: s.text_overlay.text,
+                position:
+                  s.text_overlay.position === "top" || s.text_overlay.position === "center"
+                    ? s.text_overlay.position
+                    : ("bottom" as const),
+                fontSize:
+                  typeof s.text_overlay.font_size === "number"
+                    ? clamp(s.text_overlay.font_size, 14, 120)
+                    : 36,
+                color: s.text_overlay.color || "#ffffff",
+                bgOpacity:
+                  typeof s.text_overlay.bg_opacity === "number"
+                    ? clamp(s.text_overlay.bg_opacity, 0, 1)
+                    : 0.55,
+              }
+            : null;
         nextSegs.push({
           id: makeSegmentId(),
           sourceKey: k,
           source: src,
+          mediaKind: mKind,
           startS,
           endS,
           mute: Boolean(s.mute),
@@ -636,6 +702,8 @@ export default function App() {
             typeof s.fade_out_s === "number" && Number.isFinite(s.fade_out_s)
               ? Math.max(0, s.fade_out_s)
               : defaults.fadeOutS,
+          kenBurns: kb,
+          textOverlay: txtOv,
           transitionOut:
             tr && tr.type
               ? {
@@ -649,6 +717,40 @@ export default function App() {
         });
       }
 
+      const restoredAudioRaw = loaded.project.audio_track;
+      const restoredAudio: EditorAudioTrack | null =
+        restoredAudioRaw && restoredAudioRaw.filename
+          ? {
+              filename: restoredAudioRaw.filename,
+              subfolder: restoredAudioRaw.subfolder || "",
+              fileType: restoredAudioRaw.file_type === "input" ? "input" : "output",
+              url: client.abs(
+                restoredAudioRaw.file_type === "input"
+                  ? `/outputs/${encodeURIComponent(restoredAudioRaw.filename)}?type=input`
+                  : `/outputs/${encodeURIComponent(restoredAudioRaw.filename)}${
+                      restoredAudioRaw.subfolder
+                        ? `?subfolder=${encodeURIComponent(restoredAudioRaw.subfolder)}`
+                        : ""
+                    }`
+              ),
+              durationS:
+                restoredAudioRaw.trim_end_s && restoredAudioRaw.trim_end_s > 0
+                  ? restoredAudioRaw.trim_end_s
+                  : 0,
+              startOffsetS: Math.max(0, Number(restoredAudioRaw.start_offset_s || 0)),
+              trimStartS: Math.max(0, Number(restoredAudioRaw.trim_start_s || 0)),
+              trimEndS:
+                typeof restoredAudioRaw.trim_end_s === "number"
+                  ? restoredAudioRaw.trim_end_s
+                  : null,
+              volume: clamp(Number(restoredAudioRaw.volume ?? 0.8), 0, 2),
+              loop: Boolean(restoredAudioRaw.loop),
+              fadeInS: Math.max(0, Number(restoredAudioRaw.fade_in_s || 0)),
+              fadeOutS: Math.max(0, Number(restoredAudioRaw.fade_out_s || 0)),
+              duckVideoAudio: clamp(Number(restoredAudioRaw.duck_video_audio ?? 0.35), 0, 1),
+            }
+          : null;
+
       const importedDrafts: Record<string, TrimDraft> = {};
       for (const [k, d] of Object.entries(loaded.project.trim_drafts || {})) {
         importedDrafts[k] = {
@@ -661,6 +763,7 @@ export default function App() {
       if (strategy === "replace") {
         setEditorSources(loaded.resolved_sources);
         setEditorSegments(nextSegs);
+        setEditorAudioTrack(restoredAudio);
         setEditorTrimDrafts(importedDrafts);
         const actKey = loaded.project.active_source
           ? clipKey(loaded.project.active_source)
@@ -1146,6 +1249,7 @@ export default function App() {
     setEditorSources([]);
     setEditorActiveKey(null);
     setEditorSegments([]);
+    setEditorAudioTrack(null);
     setEditorTrimDrafts({});
     setEditorExportSettings(createDefaultExportSettings());
     setEditorActiveProjectId(null);
@@ -1238,6 +1342,7 @@ export default function App() {
     setEditorSources([]);
     setEditorActiveKey(null);
     setEditorSegments([]);
+    setEditorAudioTrack(null);
     setEditorTrimDrafts({});
     setEditorExportSettings(createDefaultExportSettings());
     setEditorActiveProjectId(null);
@@ -1294,6 +1399,7 @@ export default function App() {
         activeKey: editorActiveKey,
         trimDrafts: editorTrimDrafts,
         segments: editorSegments,
+        audioTrack: editorAudioTrack,
         exportSettings: editorExportSettings,
       });
       client
@@ -1312,6 +1418,7 @@ export default function App() {
     editorActiveKey,
     editorTrimDrafts,
     editorSegments,
+    editorAudioTrack,
     editorExportSettings,
     editorActiveProjectName,
   ]);
@@ -1925,6 +2032,8 @@ export default function App() {
           setActiveKey={setEditorActiveKey}
           segments={editorSegments}
           setSegments={setEditorSegments}
+          audioTrack={editorAudioTrack}
+          setAudioTrack={setEditorAudioTrack}
           trimDrafts={editorTrimDrafts}
           setTrimDrafts={setEditorTrimDrafts}
           exportSettings={editorExportSettings}
@@ -2039,6 +2148,7 @@ export default function App() {
           editorSourceKeys={editorSourceKeys}
           onAddVideosToEditor={(videos) => addVideosToEditor(videos, { switchToEditor: false })}
           onEditVideos={openVideosInEditor}
+          onUseAudioInEditor={(audio) => void useAudioInEditor(audio)}
           onRestoreEditorProject={restoreProjectFromOutput}
           onNotify={(msg) => showUiToast(msg, false)}
           onChanged={() => {
@@ -2454,6 +2564,7 @@ export default function App() {
         canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
         onAddVideosToEditor={(videos) => addVideosToEditor(videos, { switchToEditor: false })}
         onEditVideos={openVideosInEditor}
+        onUseAudioInEditor={(audio) => void useAudioInEditor(audio)}
         onRestoreEditorProject={restoreProjectFromOutput}
         onToggleFavorite={async (o) => {
           await toggleOutputFavorite(o);

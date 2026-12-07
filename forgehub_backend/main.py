@@ -60,6 +60,7 @@ from forgehub_backend.models import (
     CollectionCreateRequest,
     CollectionItemsRequest,
     CollectionUpdateRequest,
+    EditorCapabilitiesResponse,
     EditorProjectImportRequest,
     EditorProjectListResponse,
     EditorProjectLoadResponse,
@@ -102,6 +103,7 @@ from forgehub_backend.models import (
 from forgehub_backend.prompt_enhancer import enhance_prompt
 from forgehub_backend.video_editor import (
     VIDEO_RENDER_MANAGER,
+    detect_hw_encoders,
     extract_project_stats,
     extract_video_frame,
     generate_filmstrip_sprite,
@@ -1782,24 +1784,36 @@ async def delete_output(filename: str, subfolder: str = ""):
     return {"ok": True}
 
 
+@app.get("/video-editor/capabilities")
+async def video_editor_capabilities() -> EditorCapabilitiesResponse:
+    hw = await asyncio.to_thread(detect_hw_encoders)
+    return EditorCapabilitiesResponse(
+        hw_encoders=hw,
+        default_hw=hw[0] if hw else "cpu",
+        formats=["mp4", "webm", "gif", "webp"],
+    )
+
+
 @app.post("/video-editor/probe")
 async def video_editor_probe(body: VideoProbeRequest) -> VideoProbeResponse:
     def _probe_all() -> list[VideoProbeItem]:
         results: list[VideoProbeItem] = []
         for item in body.items:
             sub = (item.subfolder or "").replace("\\", "/").strip("/")
+            ftype = item.file_type or "output"
             try:
-                path = output_path(item.filename, sub, "output")
+                path = output_path(item.filename, sub, ftype)
             except (FileNotFoundError, ValueError) as exc:
                 results.append(
                     VideoProbeItem(
                         filename=item.filename,
                         subfolder=sub,
+                        file_type=ftype,
                         error=str(exc),
                     )
                 )
                 continue
-            info = probe_video(path, filename=item.filename, subfolder=sub)
+            info = probe_video(path, filename=item.filename, subfolder=sub, file_type=ftype)
             results.append(VideoProbeItem(**info))
         return results
 

@@ -606,6 +606,40 @@ export interface Translations {
   editorUseVideoInWorkflow: string;
   editorNoWorkflowInputSlot: string;
   editorWorkflowNoImageSlot: string;
+  editorAddImageBtn: string;
+  editorPickImageTitle: string;
+  editorNoImagesFound: string;
+  editorImageDurationLabel: string;
+  editorAddImageToTimeline: string;
+  editorKenBurnsLabel: string;
+  editorKbNone: string;
+  editorKbZoomIn: string;
+  editorKbZoomOut: string;
+  editorKbPanLeft: string;
+  editorKbPanRight: string;
+  editorTextOverlayLabel: string;
+  editorTextPlaceholder: string;
+  editorTextTop: string;
+  editorTextCenter: string;
+  editorTextBottom: string;
+  editorTextSize: string;
+  editorTextBoxOpacity: string;
+  editorTextClear: string;
+  editorAudioTrackTitle: string;
+  editorAudioPickOutputs: string;
+  editorAudioUpload: string;
+  editorAudioNoFiles: string;
+  editorAudioDuckingLabel: string;
+  editorAudioOffsetLabel: string;
+  editorAudioLoopLabel: string;
+  editorAudioDisabledGifHint: string;
+  editorHwAccelLabel: string;
+  editorHwAuto: string;
+  editorHwCpu: string;
+  editorAnimatedNoAudioHint: string;
+  editorImageBadge: string;
+  ctxUseAudioInEditor: string;
+  editorAudioAddedToast: string;
 
   // Media cards, duration, editor queue & context menu
   librarySortLongest: string;
@@ -1202,6 +1236,40 @@ export const translations: Record<Language, Translations> = {
     editorUseVideoInWorkflow: "Use in Workflow",
     editorNoWorkflowInputSlot: "The active workflow has no compatible input slot for this media.",
     editorWorkflowNoImageSlot: "Active workflow has no image input slot",
+    editorAddImageBtn: "Add Image",
+    editorPickImageTitle: "Add Image Card from Outputs",
+    editorNoImagesFound: "No images found in Outputs.",
+    editorImageDurationLabel: "Card Duration (s)",
+    editorAddImageToTimeline: "Add Image to Sequence",
+    editorKenBurnsLabel: "Motion (Ken Burns)",
+    editorKbNone: "Static",
+    editorKbZoomIn: "Zoom In",
+    editorKbZoomOut: "Zoom Out",
+    editorKbPanLeft: "Pan Left",
+    editorKbPanRight: "Pan Right",
+    editorTextOverlayLabel: "Text / Caption Overlay",
+    editorTextPlaceholder: "Type caption or title text…",
+    editorTextTop: "Top",
+    editorTextCenter: "Center",
+    editorTextBottom: "Bottom",
+    editorTextSize: "Size",
+    editorTextBoxOpacity: "Box",
+    editorTextClear: "Clear text",
+    editorAudioTrackTitle: "External Audio Track",
+    editorAudioPickOutputs: "Pick from Outputs",
+    editorAudioUpload: "Upload Audio",
+    editorAudioNoFiles: "No audio files found in Outputs.",
+    editorAudioDuckingLabel: "Video Audio",
+    editorAudioOffsetLabel: "Offset (s)",
+    editorAudioLoopLabel: "Loop audio",
+    editorAudioDisabledGifHint: "External audio is disabled for GIF/WebP export.",
+    editorHwAccelLabel: "Encoder",
+    editorHwAuto: "Auto (GPU if available)",
+    editorHwCpu: "CPU (libx264)",
+    editorAnimatedNoAudioHint: "GIF and WebP are silent animated image formats.",
+    editorImageBadge: "IMG",
+    ctxUseAudioInEditor: "Use as Audio Track in Editor",
+    editorAudioAddedToast: "Audio track set in Video Editor: {0}",
 
     librarySortLongest: "Longest duration",
     librarySortShortest: "Shortest duration",
@@ -1796,6 +1864,40 @@ export const translations: Record<Language, Translations> = {
     editorUseVideoInWorkflow: "Usa nel Workflow",
     editorNoWorkflowInputSlot: "Il workflow attivo non ha uno slot di input compatibile per questo file.",
     editorWorkflowNoImageSlot: "Il workflow attivo non ha uno slot immagine",
+    editorAddImageBtn: "Aggiungi Immagine",
+    editorPickImageTitle: "Aggiungi Scheda Immagine da Output",
+    editorNoImagesFound: "Nessuna immagine trovata in Output.",
+    editorImageDurationLabel: "Durata Scheda (s)",
+    editorAddImageToTimeline: "Aggiungi Immagine alla Sequenza",
+    editorKenBurnsLabel: "Movimento (Ken Burns)",
+    editorKbNone: "Statica",
+    editorKbZoomIn: "Zoom Avanti",
+    editorKbZoomOut: "Zoom Indietro",
+    editorKbPanLeft: "Pan Sinistra",
+    editorKbPanRight: "Pan Destra",
+    editorTextOverlayLabel: "Testo / Sottotitolo",
+    editorTextPlaceholder: "Inserisci testo o titolo…",
+    editorTextTop: "Alto",
+    editorTextCenter: "Centro",
+    editorTextBottom: "Basso",
+    editorTextSize: "Dim.",
+    editorTextBoxOpacity: "Sfondo",
+    editorTextClear: "Cancella testo",
+    editorAudioTrackTitle: "Traccia Audio Esterna",
+    editorAudioPickOutputs: "Scegli da Output",
+    editorAudioUpload: "Carica Audio",
+    editorAudioNoFiles: "Nessun file audio trovato in Output.",
+    editorAudioDuckingLabel: "Audio Video",
+    editorAudioOffsetLabel: "Ritardo (s)",
+    editorAudioLoopLabel: "Loop audio",
+    editorAudioDisabledGifHint: "L'audio esterno è disabilitato per GIF/WebP.",
+    editorHwAccelLabel: "Encoder",
+    editorHwAuto: "Auto (GPU se disponibile)",
+    editorHwCpu: "CPU (libx264)",
+    editorAnimatedNoAudioHint: "GIF e WebP sono immagini animate senza audio.",
+    editorImageBadge: "IMG",
+    ctxUseAudioInEditor: "Usa come Traccia Audio nell'Editor",
+    editorAudioAddedToast: "Traccia audio impostata nell'Editor: {0}",
 
     librarySortLongest: "Più lunghi",
     librarySortShortest: "Più corti",
@@ -2390,6 +2492,40 @@ export const translations: Record<Language, Translations> = {
     editorUseVideoInWorkflow: "Usar en Workflow",
     editorNoWorkflowInputSlot: "El workflow activo no tiene una entrada compatible para este archivo.",
     editorWorkflowNoImageSlot: "El workflow activo no tiene entrada de imagen",
+    editorAddImageBtn: "Añadir Imagen",
+    editorPickImageTitle: "Añadir Tarjeta de Imagen desde Salidas",
+    editorNoImagesFound: "No se encontraron imágenes en Salidas.",
+    editorImageDurationLabel: "Duración (s)",
+    editorAddImageToTimeline: "Añadir Imagen a la Secuencia",
+    editorKenBurnsLabel: "Movimiento (Ken Burns)",
+    editorKbNone: "Estática",
+    editorKbZoomIn: "Acercar (Zoom In)",
+    editorKbZoomOut: "Alejar (Zoom Out)",
+    editorKbPanLeft: "Paneo Izquierda",
+    editorKbPanRight: "Paneo Derecha",
+    editorTextOverlayLabel: "Texto / Subtítulo",
+    editorTextPlaceholder: "Escribe el subtítulo o título…",
+    editorTextTop: "Arriba",
+    editorTextCenter: "Centro",
+    editorTextBottom: "Abajo",
+    editorTextSize: "Tamaño",
+    editorTextBoxOpacity: "Fondo",
+    editorTextClear: "Borrar texto",
+    editorAudioTrackTitle: "Pista de Audio Externa",
+    editorAudioPickOutputs: "Elegir de Salidas",
+    editorAudioUpload: "Subir Audio",
+    editorAudioNoFiles: "No se encontraron archivos de audio en Salidas.",
+    editorAudioDuckingLabel: "Audio Video",
+    editorAudioOffsetLabel: "Inicio (s)",
+    editorAudioLoopLabel: "Repetir audio",
+    editorAudioDisabledGifHint: "El audio externo está desactivado para GIF/WebP.",
+    editorHwAccelLabel: "Codificador",
+    editorHwAuto: "Auto (GPU si disponible)",
+    editorHwCpu: "CPU (libx264)",
+    editorAnimatedNoAudioHint: "GIF y WebP son formatos animados sin audio.",
+    editorImageBadge: "IMG",
+    ctxUseAudioInEditor: "Usar como Pista de Audio en Editor",
+    editorAudioAddedToast: "Pista de audio aplicada en el Editor: {0}",
 
     librarySortLongest: "Mayor duración",
     librarySortShortest: "Menor duración",
@@ -2984,6 +3120,40 @@ export const translations: Record<Language, Translations> = {
     editorUseVideoInWorkflow: "Usar no Workflow",
     editorNoWorkflowInputSlot: "O workflow ativo não possui campo de entrada compatível para esta mídia.",
     editorWorkflowNoImageSlot: "O workflow ativo não tem slot de imagem",
+    editorAddImageBtn: "Adicionar Imagem",
+    editorPickImageTitle: "Adicionar Card de Imagem de Saídas",
+    editorNoImagesFound: "Nenhuma imagem encontrada em Saídas.",
+    editorImageDurationLabel: "Duração (s)",
+    editorAddImageToTimeline: "Adicionar Imagem à Sequência",
+    editorKenBurnsLabel: "Movimento (Ken Burns)",
+    editorKbNone: "Estática",
+    editorKbZoomIn: "Zoom In",
+    editorKbZoomOut: "Zoom Out",
+    editorKbPanLeft: "Pan Esquerda",
+    editorKbPanRight: "Pan Direita",
+    editorTextOverlayLabel: "Texto / Legenda",
+    editorTextPlaceholder: "Digite a legenda ou título…",
+    editorTextTop: "Topo",
+    editorTextCenter: "Centro",
+    editorTextBottom: "Base",
+    editorTextSize: "Tam.",
+    editorTextBoxOpacity: "Fundo",
+    editorTextClear: "Limpar texto",
+    editorAudioTrackTitle: "Trilha de Áudio Externa",
+    editorAudioPickOutputs: "Escolher de Saídas",
+    editorAudioUpload: "Enviar Áudio",
+    editorAudioNoFiles: "Nenhum arquivo de áudio encontrado em Saídas.",
+    editorAudioDuckingLabel: "Áudio do Vídeo",
+    editorAudioOffsetLabel: "Atraso (s)",
+    editorAudioLoopLabel: "Loop de áudio",
+    editorAudioDisabledGifHint: "Áudio externo desativado ao exportar GIF/WebP.",
+    editorHwAccelLabel: "Encoder",
+    editorHwAuto: "Auto (GPU se disponível)",
+    editorHwCpu: "CPU (libx264)",
+    editorAnimatedNoAudioHint: "GIF e WebP são imagens animadas sem trilha de áudio.",
+    editorImageBadge: "IMG",
+    ctxUseAudioInEditor: "Usar como Trilha de Áudio no Editor",
+    editorAudioAddedToast: "Trilha de áudio definida no Editor: {0}",
 
     librarySortLongest: "Maior duração",
     librarySortShortest: "Menor duração",

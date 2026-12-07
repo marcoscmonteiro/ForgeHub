@@ -32,6 +32,8 @@ from forgehub_backend.files import (
     thumb_url,
 )
 from forgehub_backend.models import (
+    EditorAudioTrack,
+    EditorCapabilitiesResponse,
     EditorExportSettingsPayload,
     EditorProjectLoadResponse,
     EditorProjectPayload,
@@ -44,11 +46,13 @@ from forgehub_backend.models import (
     VideoRef,
     VideoRenderRequest,
     VideoRenderStatus,
+    VideoTextOverlay,
 )
 
 _RENDER_TTL_SECONDS = 2 * 3600
 _QUALITY_CRF_MP4 = {"high": "18", "balanced": "21", "compact": "26"}
 _QUALITY_CRF_WEBM = {"high": "24", "balanced": "30", "compact": "35"}
+_QUALITY_WEBP = {"high": "85", "balanced": "75", "compact": "60"}
 _MIN_SEGMENT_DURATION_S = 0.05
 _MIN_TRANSITION_DURATION_S = 0.05
 _MAX_REVERSE_RAW_DURATION_S = 30.0
@@ -61,6 +65,103 @@ _VALID_TRANSITIONS = {
     "slideleft",
     "dissolve",
 }
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
+
+_HW_LOCK = threading.Lock()
+_HW_CACHE: list[str] | None = None
+_HW_CODEC_MAP = {
+    "nvenc": "h264_nvenc",
+    "amf": "h264_amf",
+    "qsv": "h264_qsv",
+    "vaapi": "h264_vaapi",
+}
+
+
+def detect_hw_encoders() -> list[str]:
+    """Probe and cache working hardware H.264 encoders (nvenc/amf/qsv/vaapi)."""
+    global _HW_CACHE
+    with _HW_LOCK:
+        if _HW_CACHE is not None:
+            return list(_HW_CACHE)
+
+    ff = _ffmpeg_bin()
+    available: list[str] = []
+    try:
+        listed = subprocess.run(
+            [ff, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        text = (listed.stdout or "") + "\n" + (listed.stderr or "")
+        for short_name, codec_name in _HW_CODEC_MAP.items():
+            if not re.search(rf"\b{codec_name}\b", text):
+                continue
+            try:
+                smoke = subprocess.run(
+                    [
+                        ff,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=black:s=256x256:r=24:d=0.1",
+                        "-frames:v",
+                        "1",
+                        "-c:v",
+                        codec_name,
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=6,
+                )
+                if smoke.returncode == 0:
+                    available.append(short_name)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    with _HW_LOCK:
+        _HW_CACHE = list(available)
+    return available
+
+
+def _find_system_font() -> Path | None:
+    candidates = [
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/calibri.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+        Path("/Library/Fonts/Arial.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+    ]
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            pass
+    return None
+
+
+def _escape_ff_filter_path(path: Path) -> str:
+    return (
+        str(path.resolve())
+        .replace("\\", "/")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+    )
 
 
 def _segment_effective_duration(raw_dur_s: float, speed: float = 1.0, direction: str = "normal") -> float:
@@ -261,12 +362,145 @@ def _probe_with_ffmpeg_stderr(path: Path) -> dict[str, Any] | None:
     }
 
 
-def probe_video(path: Path, *, filename: str = "", subfolder: str = "") -> dict[str, Any]:
-    """Probe technical metadata of a video file using ffprobe with ffmpeg -i fallback."""
+def _probe_audio_stderr(path: Path) -> dict[str, Any] | None:
+    exe = _ffmpeg_bin()
+    try:
+        proc = subprocess.run(
+            [exe, "-hide_banner", "-i", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+    except Exception:
+        return None
+
+    text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    if not text.strip():
+        return None
+    am = re.search(r"Stream\s+#\d+:\d+.*?Audio:\s*(.+)", text)
+    if not am:
+        return None
+
+    duration_s = 0.0
+    dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if dm:
+        duration_s = int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
+
+    aline = am.group(1)
+    ac_m = re.match(r"([a-zA-Z0-9_]+)", aline.strip())
+    audio_codec = ac_m.group(1).lower() if ac_m else ""
+    sample_rate = 0
+    sr_m = re.search(r"(\d+)\s*Hz", aline)
+    if sr_m:
+        sample_rate = int(sr_m.group(1))
+    return {
+        "duration_s": round(duration_s, 3),
+        "has_audio": True,
+        "audio_codec": audio_codec,
+        "sample_rate": sample_rate,
+    }
+
+
+def probe_audio(
+    path: Path,
+    *,
+    filename: str = "",
+    subfolder: str = "",
+    file_type: Literal["output", "input"] = "output",
+) -> dict[str, Any]:
     fname = filename or path.name
     base_info: dict[str, Any] = {
         "filename": fname,
         "subfolder": subfolder,
+        "file_type": file_type,
+        "media_type": "audio",
+        "duration_s": 0.0,
+        "width": 0,
+        "height": 0,
+        "fps": 0.0,
+        "video_codec": "",
+        "has_audio": False,
+        "audio_codec": "",
+        "sample_rate": 0,
+        "size_bytes": 0,
+        "error": None,
+    }
+    if not path.is_file():
+        base_info["error"] = f"Audio not found: {fname}"
+        return base_info
+    try:
+        base_info["size_bytes"] = int(path.stat().st_size)
+    except OSError:
+        base_info["size_bytes"] = 0
+
+    parsed = None
+    ffp = _ffprobe_bin()
+    if _has_real_executable(ffp):
+        try:
+            proc = subprocess.run(
+                [ffp, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                data = json.loads(proc.stdout)
+                a_stream = next(
+                    (s for s in (data.get("streams") or []) if isinstance(s, dict) and s.get("codec_type") == "audio"),
+                    None,
+                )
+                if a_stream:
+                    dur = 0.0
+                    for cand in ((data.get("format") or {}).get("duration"), a_stream.get("duration")):
+                        if cand is not None:
+                            try:
+                                val = float(cand)
+                                if val > 0:
+                                    dur = val
+                                    break
+                            except (TypeError, ValueError):
+                                pass
+                    parsed = {
+                        "duration_s": round(dur, 3),
+                        "has_audio": True,
+                        "audio_codec": str(a_stream.get("codec_name") or ""),
+                        "sample_rate": int(a_stream.get("sample_rate") or 0),
+                    }
+        except Exception:
+            parsed = None
+
+    if parsed is None:
+        parsed = _probe_audio_stderr(path)
+    if not parsed or parsed.get("duration_s", 0.0) <= 0.0:
+        base_info["error"] = f"Unable to inspect audio metadata for {fname}"
+        return base_info
+
+    base_info.update(parsed)
+    return base_info
+
+
+def probe_video(
+    path: Path,
+    *,
+    filename: str = "",
+    subfolder: str = "",
+    file_type: Literal["output", "input"] = "output",
+) -> dict[str, Any]:
+    """Probe technical metadata of a video, image, or audio file."""
+    fname = filename or path.name
+    ext = path.suffix.lower()
+    if ext in _AUDIO_EXTS:
+        return probe_audio(path, filename=fname, subfolder=subfolder, file_type=file_type)
+
+    base_info: dict[str, Any] = {
+        "filename": fname,
+        "subfolder": subfolder,
+        "file_type": file_type,
+        "media_type": "image" if ext in _IMAGE_EXTS else "video",
         "duration_s": 0.0,
         "width": 0,
         "height": 0,
@@ -286,6 +520,19 @@ def probe_video(path: Path, *, filename: str = "", subfolder: str = "") -> dict[
         base_info["size_bytes"] = int(path.stat().st_size)
     except OSError:
         base_info["size_bytes"] = 0
+
+    if ext in _IMAGE_EXTS:
+        try:
+            with Image.open(path) as img:
+                w, h = img.size
+            base_info["width"] = int(w)
+            base_info["height"] = int(h)
+            base_info["duration_s"] = 3.0
+            base_info["video_codec"] = ext.lstrip(".")
+            return base_info
+        except Exception:
+            base_info["error"] = f"Unable to inspect image metadata for {fname}"
+            return base_info
 
     parsed = _probe_with_ffprobe(path) or _probe_with_ffmpeg_stderr(path)
     if not parsed or parsed.get("width", 0) <= 0 or parsed.get("height", 0) <= 0 or parsed.get("duration_s", 0.0) <= 0.0:
@@ -323,7 +570,7 @@ def _sanitize_output_name(raw: str, fmt: str) -> str:
     ext = f".{fmt}"
     if not cleaned:
         return f"edited_{time.strftime('%Y%m%d_%H%M%S')}{ext}"
-    for known in (".mp4", ".webm", ".mov", ".mkv"):
+    for known in (".mp4", ".webm", ".mov", ".mkv", ".gif", ".webp"):
         if cleaned.lower().endswith(known):
             cleaned = cleaned[: -len(known)]
             break
@@ -374,15 +621,25 @@ def _check_stream_copy_compatible(
     resolved: list[tuple[VideoEditSegment, Path, dict[str, Any]]],
     req: VideoRenderRequest,
 ) -> tuple[bool, str | None]:
-    for idx, (seg, _, _) in enumerate(resolved):
+    if req.format in ("gif", "webp"):
+        return False, "Animated GIF/WebP export requires re-encoding."
+    if req.audio_track is not None:
+        return False, "External audio track requires normalized re-encode."
+
+    for idx, (seg, path, _) in enumerate(resolved):
         has_trans = (
             idx < len(resolved) - 1
             and seg.transition_out is not None
             and seg.transition_out.type != "none"
             and seg.transition_out.duration_s >= _MIN_TRANSITION_DURATION_S
         )
+        has_text = bool(seg.text_overlay and seg.text_overlay.text.strip())
+        is_img = seg.media_kind == "image" or path.suffix.lower() in _IMAGE_EXTS
         if (
-            abs(float(seg.speed or 1.0) - 1.0) > 1e-3
+            is_img
+            or (seg.ken_burns or "none") != "none"
+            or has_text
+            or abs(float(seg.speed or 1.0) - 1.0) > 1e-3
             or (seg.direction or "normal") != "normal"
             or abs(float(seg.volume if seg.volume is not None else 1.0) - 1.0) > 1e-3
             or float(seg.fade_in_s or 0.0) > 1e-3
@@ -391,7 +648,7 @@ def _check_stream_copy_compatible(
         ):
             return (
                 False,
-                "Speed, reverse/boomerang, volume, fade, or transition effects require normalized re-encode.",
+                "Images, captions, speed, reverse/boomerang, volume, fade, audio track, or transitions require normalized re-encode.",
             )
 
     expected_ext = f".{req.format}"
@@ -536,10 +793,29 @@ def build_project_snapshot(
                 "type": str(tr.type),
                 "duration_s": round(float(tr.duration_s), 3),
             }
+        txt = sp.get("text_overlay")
+        txt_payload: dict[str, Any] | None = None
+        if isinstance(txt, dict) and str(txt.get("text") or "").strip():
+            txt_payload = {
+                "text": str(txt["text"]),
+                "position": str(txt.get("position") or "bottom"),
+                "font_size": int(txt.get("font_size") or 36),
+                "color": str(txt.get("color") or "#ffffff"),
+                "bg_opacity": round(float(txt.get("bg_opacity", 0.55)), 2),
+            }
+        elif hasattr(txt, "text") and str(txt.text or "").strip():
+            txt_payload = {
+                "text": str(txt.text),
+                "position": str(txt.position or "bottom"),
+                "font_size": int(txt.font_size or 36),
+                "color": str(txt.color or "#ffffff"),
+                "bg_opacity": round(float(txt.bg_opacity if txt.bg_opacity is not None else 0.55), 2),
+            }
         segments_list.append(
             {
                 "filename": sp["filename"],
                 "subfolder": sp["subfolder"],
+                "media_kind": str(sp.get("media_kind", "video")),
                 "start_s": round(float(sp["start_s"]), 3),
                 "end_s": round(float(sp["end_s"]), 3),
                 "mute": bool(sp["mute"]),
@@ -548,9 +824,16 @@ def build_project_snapshot(
                 "volume": round(float(sp.get("volume", 1.0)), 3),
                 "fade_in_s": round(float(sp.get("fade_in_s", 0.0)), 3),
                 "fade_out_s": round(float(sp.get("fade_out_s", 0.0)), 3),
+                "ken_burns": str(sp.get("ken_burns", "none")),
+                "text_overlay": txt_payload,
                 "transition_out": tr_payload,
             }
         )
+
+    audio_track_payload: dict[str, Any] | None = None
+    at = req.audio_track or (req.project.audio_track if req.project else None)
+    if at is not None and at.filename:
+        audio_track_payload = at.model_dump()
 
     stem = Path(output_filename).stem
     proj_name = (req.project.project_name if req.project and req.project.project_name else "") or stem
@@ -569,6 +852,7 @@ def build_project_snapshot(
         "sources": sources,
         "trim_drafts": trim_drafts,
         "segments": segments_list,
+        "audio_track": audio_track_payload,
         "export_settings": {
             "output_filename": stem,
             "save_to_outputs": bool(req.save_to_outputs),
@@ -579,6 +863,7 @@ def build_project_snapshot(
             "resolution": req.resolution,
             "fit_mode": req.fit_mode,
             "include_audio": bool(req.include_audio),
+            "hw_accel": req.hw_accel,
         },
     }
 
@@ -623,6 +908,7 @@ def resolve_editor_project(
         existing_keys.add(key)
         st = p.stat()
         qs = f"?subfolder={urllib.parse.quote(norm_sub)}" if norm_sub else ""
+        is_img = p.suffix.lower() in _IMAGE_EXTS
         resolved_sources.append(
             OutputFile(
                 filename=fname,
@@ -632,7 +918,7 @@ def resolve_editor_project(
                 thumb=thumb_url(fname, norm_sub),
                 size=int(st.st_size),
                 mtime=float(st.st_mtime),
-                media_type="video",
+                media_type="image" if is_img else "video",
             )
         )
 
@@ -646,10 +932,16 @@ def resolve_editor_project(
     for seg in parsed.segments:
         norm_sub = (seg.subfolder or "").replace("\\", "/").strip("/")
         if (norm_sub, seg.filename) in existing_keys:
+            m_kind = (
+                "image"
+                if (seg.media_kind == "image" or Path(seg.filename).suffix.lower() in _IMAGE_EXTS)
+                else "video"
+            )
             valid_segments.append(
                 VideoEditSegment(
                     filename=seg.filename,
                     subfolder=norm_sub,
+                    media_kind=m_kind,
                     start_s=max(0.0, float(seg.start_s)),
                     end_s=float(seg.end_s) if seg.end_s is not None else None,
                     mute=bool(seg.mute),
@@ -658,9 +950,28 @@ def resolve_editor_project(
                     volume=float(seg.volume if seg.volume is not None else 1.0),
                     fade_in_s=float(seg.fade_in_s or 0.0),
                     fade_out_s=float(seg.fade_out_s or 0.0),
+                    ken_burns=seg.ken_burns or "none",
+                    text_overlay=seg.text_overlay,
                     transition_out=seg.transition_out,
                 )
             )
+
+    clean_audio_track = parsed.audio_track
+    if clean_audio_track is not None and clean_audio_track.filename:
+        a_sub = (clean_audio_track.subfolder or "").replace("\\", "/").strip("/")
+        a_ftype = clean_audio_track.file_type or "output"
+        try:
+            a_path = output_path(clean_audio_track.filename, a_sub, a_ftype)
+            if not a_path.is_file():
+                missing_files.append(
+                    VideoRef(filename=clean_audio_track.filename, subfolder=a_sub, file_type=a_ftype)
+                )
+                clean_audio_track = None
+        except (FileNotFoundError, ValueError):
+            missing_files.append(
+                VideoRef(filename=clean_audio_track.filename, subfolder=a_sub, file_type=a_ftype)
+            )
+            clean_audio_track = None
 
     active_source = parsed.active_source
     if active_source is not None:
@@ -681,6 +992,7 @@ def resolve_editor_project(
         sources=valid_sources,
         trim_drafts=parsed.trim_drafts,
         segments=valid_segments,
+        audio_track=clean_audio_track,
         export_settings=parsed.export_settings or EditorExportSettingsPayload(),
     )
 
@@ -753,7 +1065,7 @@ def list_output_file_projects() -> list[EditorProjectSummary]:
                 pass
 
         if not out_fname:
-            for ext in VIDEO_THUMB_EXTS:
+            for ext in (*VIDEO_THUMB_EXTS, ".gif", ".webp"):
                 cand = p.parent / f"{stem}{ext}"
                 if cand.is_file():
                     out_fname = cand.name
@@ -884,41 +1196,61 @@ class VideoRenderManager:
             info = probe_video(src, filename=seg.filename, subfolder=sub)
             if info.get("error"):
                 raise ValueError(str(info["error"]))
-            dur_total = float(info["duration_s"])
-            start_s = max(0.0, float(seg.start_s or 0.0))
-            end_s = dur_total if seg.end_s is None else min(dur_total, float(seg.end_s))
-            raw_dur = end_s - start_s
-            if raw_dur < _MIN_SEGMENT_DURATION_S:
-                raise ValueError(
-                    f"Segment for '{seg.filename}' is too short ({raw_dur:.2f}s); minimum is {_MIN_SEGMENT_DURATION_S:.2f}s"
-                )
-            direction = seg.direction or "normal"
-            if direction in ("reverse", "boomerang") and raw_dur > _MAX_REVERSE_RAW_DURATION_S:
-                raise ValueError(
-                    f"Reverse/Boomerang is limited to segments up to {int(_MAX_REVERSE_RAW_DURATION_S)}s ('{seg.filename}' is {raw_dur:.1f}s)"
-                )
-            speed = max(0.25, min(4.0, float(seg.speed or 1.0)))
-            volume = max(0.0, min(2.0, float(seg.volume if seg.volume is not None else 1.0)))
-            fade_in_s = max(0.0, float(seg.fade_in_s or 0.0))
-            fade_out_s = max(0.0, float(seg.fade_out_s or 0.0))
-            eff_dur = _segment_effective_duration(raw_dur, speed, direction)
+
+            is_image = seg.media_kind == "image" or src.suffix.lower() in _IMAGE_EXTS
+            media_kind = "image" if is_image else "video"
+            if is_image:
+                start_s = 0.0
+                req_dur = float(seg.end_s - (seg.start_s or 0.0)) if seg.end_s is not None else 3.0
+                end_s = max(0.2, min(60.0, req_dur))
+                raw_dur = end_s
+                direction = "normal"
+                speed = 1.0
+                volume = 0.0
+                fade_in_s = max(0.0, float(seg.fade_in_s or 0.0))
+                fade_out_s = max(0.0, float(seg.fade_out_s or 0.0))
+                eff_dur = raw_dur
+                ken_burns = seg.ken_burns or "none"
+            else:
+                dur_total = float(info["duration_s"])
+                start_s = max(0.0, float(seg.start_s or 0.0))
+                end_s = dur_total if seg.end_s is None else min(dur_total, float(seg.end_s))
+                raw_dur = end_s - start_s
+                if raw_dur < _MIN_SEGMENT_DURATION_S:
+                    raise ValueError(
+                        f"Segment for '{seg.filename}' is too short ({raw_dur:.2f}s); minimum is {_MIN_SEGMENT_DURATION_S:.2f}s"
+                    )
+                direction = seg.direction or "normal"
+                if direction in ("reverse", "boomerang") and raw_dur > _MAX_REVERSE_RAW_DURATION_S:
+                    raise ValueError(
+                        f"Reverse/Boomerang is limited to segments up to {int(_MAX_REVERSE_RAW_DURATION_S)}s ('{seg.filename}' is {raw_dur:.1f}s)"
+                    )
+                speed = max(0.25, min(4.0, float(seg.speed or 1.0)))
+                volume = max(0.0, min(2.0, float(seg.volume if seg.volume is not None else 1.0)))
+                fade_in_s = max(0.0, float(seg.fade_in_s or 0.0))
+                fade_out_s = max(0.0, float(seg.fade_out_s or 0.0))
+                eff_dur = _segment_effective_duration(raw_dur, speed, direction)
+                ken_burns = "none"
 
             resolved.append((seg, src, info))
             segment_specs.append({
                 "filename": seg.filename,
                 "subfolder": sub,
+                "media_kind": media_kind,
                 "path": src,
                 "probe": info,
                 "start_s": start_s,
                 "end_s": end_s,
                 "duration_s": raw_dur,
                 "eff_duration_s": eff_dur,
-                "mute": bool(seg.mute),
+                "mute": bool(seg.mute) if not is_image else True,
                 "speed": speed,
                 "direction": direction,
                 "volume": volume,
                 "fade_in_s": fade_in_s,
                 "fade_out_s": fade_out_s,
+                "ken_burns": ken_burns,
+                "text_overlay": seg.text_overlay,
                 "transition_out": seg.transition_out,
             })
 
@@ -941,6 +1273,39 @@ class VideoRenderManager:
             sum(sp["eff_duration_s"] for sp in segment_specs) - sum(d for _, d in eff_transitions),
         )
 
+        # Resolve optional external audio track (not used for animated GIF/WebP)
+        ext_audio_spec: dict[str, Any] | None = None
+        if req.audio_track is not None and req.audio_track.filename and req.format not in ("gif", "webp"):
+            at = req.audio_track
+            a_sub = (at.subfolder or "").replace("\\", "/").strip("/")
+            a_ftype = at.file_type or "output"
+            aud_path = output_path(at.filename, a_sub, a_ftype)
+            if not aud_path.is_file():
+                raise FileNotFoundError(f"Audio track not found: {at.filename}")
+            aud_info = probe_audio(aud_path, filename=at.filename, subfolder=a_sub, file_type=a_ftype)
+            if aud_info.get("error"):
+                raise ValueError(str(aud_info["error"]))
+            aud_dur = float(aud_info["duration_s"])
+            a_trim_start = max(0.0, min(float(at.trim_start_s or 0.0), max(0.0, aud_dur - 0.1)))
+            a_trim_end = aud_dur if at.trim_end_s is None else min(aud_dur, float(at.trim_end_s))
+            a_span = max(0.1, a_trim_end - a_trim_start)
+            offset_s = min(max(0.0, float(at.start_offset_s or 0.0)), max(0.0, total_duration_s - 0.05))
+            avail_dur = max(0.05, total_duration_s - offset_s)
+            ext_eff_dur = avail_dur if at.loop else min(a_span, avail_dur)
+            ext_audio_spec = {
+                "path": aud_path,
+                "trim_start_s": a_trim_start,
+                "span_s": a_span,
+                "offset_s": offset_s,
+                "avail_dur_s": avail_dur,
+                "eff_dur_s": ext_eff_dur,
+                "volume": max(0.0, min(2.0, float(at.volume if at.volume is not None else 0.8))),
+                "loop": bool(at.loop),
+                "fade_in_s": max(0.0, float(at.fade_in_s or 0.0)),
+                "fade_out_s": max(0.0, float(at.fade_out_s or 0.0)),
+                "duck_video_audio": max(0.0, min(1.0, float(at.duck_video_audio if at.duck_video_audio is not None else 0.35))),
+            }
+
         effective_mode = req.mode
         notice: str | None = None
         if req.mode == "copy":
@@ -951,7 +1316,7 @@ class VideoRenderManager:
 
         render_id = uuid.uuid4().hex[:12]
         tmp_dir = self._tmp_renders_dir()
-        concat_file: Path | None = None
+        temp_files: list[Path] = []
 
         if req.save_to_outputs:
             _, out_tmp = prepare_temp_output(safe_name, clean_sub)
@@ -960,13 +1325,27 @@ class VideoRenderManager:
 
         ff = _ffmpeg_bin()
         cmd: list[str]
-        any_audio = bool(
-            req.include_audio
-            and any(
-                sp["probe"]["has_audio"] and not sp["mute"] and sp["volume"] > 0.0
-                for sp in segment_specs
+        if req.format in ("gif", "webp"):
+            any_video_audio = False
+            has_ext_audio = False
+            need_video_audio = False
+            any_audio = False
+        else:
+            any_video_audio = bool(
+                req.include_audio
+                and any(
+                    sp["media_kind"] == "video"
+                    and sp["probe"]["has_audio"]
+                    and not sp["mute"]
+                    and sp["volume"] > 0.0
+                    for sp in segment_specs
+                )
             )
-        )
+            has_ext_audio = ext_audio_spec is not None and ext_audio_spec["volume"] > 0.001
+            need_video_audio = any_video_audio and not (
+                has_ext_audio and ext_audio_spec is not None and ext_audio_spec["duck_video_audio"] <= 0.001
+            )
+            any_audio = need_video_audio or has_ext_audio
 
         if effective_mode == "copy":
             if len(segment_specs) == 1:
@@ -995,6 +1374,7 @@ class VideoRenderManager:
                 cmd.append(str(out_tmp))
             else:
                 concat_file = tmp_dir / f".concat_{render_id}.txt"
+                temp_files.append(concat_file)
                 lines = []
                 for sp in segment_specs:
                     lines.append(f"file '{_escape_ffconcat_path(sp['path'])}'")
@@ -1029,16 +1409,42 @@ class VideoRenderManager:
             )
             fps_vals = [float(sp["probe"]["fps"] or 0.0) for sp in segment_specs if float(sp["probe"]["fps"] or 0.0) > 0]
             target_fps = max(12.0, min(60.0, max(fps_vals))) if fps_vals else 30.0
+            font_path = _find_system_font()
 
             cmd = [ff, "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
             for sp in segment_specs:
+                if sp["media_kind"] == "image":
+                    if sp["ken_burns"] != "none":
+                        cmd.extend(["-i", str(sp["path"])])
+                    else:
+                        cmd.extend([
+                            "-loop",
+                            "1",
+                            "-framerate",
+                            f"{target_fps:.3f}",
+                            "-t",
+                            f"{sp['eff_duration_s']:.3f}",
+                            "-i",
+                            str(sp["path"]),
+                        ])
+                else:
+                    cmd.extend([
+                        "-ss",
+                        f"{sp['start_s']:.3f}",
+                        "-t",
+                        f"{sp['duration_s']:.3f}",
+                        "-i",
+                        str(sp["path"]),
+                    ])
+
+            if has_ext_audio and ext_audio_spec is not None:
                 cmd.extend([
                     "-ss",
-                    f"{sp['start_s']:.3f}",
+                    f"{ext_audio_spec['trim_start_s']:.3f}",
                     "-t",
-                    f"{sp['duration_s']:.3f}",
+                    f"{ext_audio_spec['span_s']:.3f}",
                     "-i",
-                    str(sp["path"]),
+                    str(ext_audio_spec["path"]),
                 ])
 
             filter_parts: list[str] = []
@@ -1051,45 +1457,117 @@ class VideoRenderManager:
                 fi = min(float(sp["fade_in_s"]), eff_dur * 0.5) if sp["fade_in_s"] > 0.01 else 0.0
                 fo = min(float(sp["fade_out_s"]), eff_dur * 0.5) if sp["fade_out_s"] > 0.01 else 0.0
 
-                if req.fit_mode == "cover":
-                    geom = (
-                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-                        f"crop={target_w}:{target_h},setsar=1,format=yuv420p"
-                    )
-                else:
-                    geom = (
-                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+                # Build optional drawtext filter from temp UTF-8 caption file
+                drawtext_filter: str | None = None
+                txt_ov = sp.get("text_overlay")
+                txt_str = (txt_ov.text if txt_ov is not None else "") or ""
+                if txt_ov is not None and txt_str.strip():
+                    txt_file = tmp_dir / f".txt_{render_id}_{idx}.txt"
+                    txt_file.write_text(txt_str.rstrip("\r\n"), encoding="utf-8")
+                    temp_files.append(txt_file)
+                    fs = max(12, int(round(int(txt_ov.font_size or 36) * target_h / 720.0)))
+                    raw_color = str(txt_ov.color or "#ffffff").strip()
+                    color = raw_color if re.match(r"^#[0-9a-fA-F]{6}$", raw_color) else "#ffffff"
+                    pos = str(txt_ov.position or "bottom")
+                    if pos == "top":
+                        y_expr = "max(16\\,h*0.06)"
+                    elif pos == "center":
+                        y_expr = "(h-text_h)/2"
+                    else:
+                        y_expr = "h-text_h-max(16\\,h*0.06)"
+                    bg_op = max(0.0, min(1.0, float(txt_ov.bg_opacity if txt_ov.bg_opacity is not None else 0.55)))
+                    font_part = f"fontfile='{_escape_ff_filter_path(font_path)}':" if font_path else ""
+                    box_part = f":box=1:boxcolor=black@{bg_op:.2f}:boxborderw=10" if bg_op > 0.01 else ""
+                    drawtext_filter = (
+                        f"drawtext={font_part}textfile='{_escape_ff_filter_path(txt_file)}':"
+                        f"fontsize={fs}:fontcolor={color}:x=(w-text_w)/2:y={y_expr}{box_part}"
                     )
 
-                v_post: list[str] = []
-                if abs(speed - 1.0) > 1e-3:
-                    v_post.append(f"setpts=(PTS-STARTPTS)/{speed:.6f}")
+                if sp["media_kind"] == "image" and sp["ken_burns"] != "none":
+                    n_frames = max(2, int(round(eff_dur * target_fps)))
+                    zw, zh = target_w * 2, target_h * 2
+                    if req.fit_mode == "cover":
+                        base_img = (
+                            f"scale={zw}:{zh}:force_original_aspect_ratio=increase,"
+                            f"crop={zw}:{zh},setsar=1"
+                        )
+                    else:
+                        base_img = (
+                            f"scale={zw}:{zh}:force_original_aspect_ratio=decrease,"
+                            f"pad={zw}:{zh}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+                        )
+                    kb = sp["ken_burns"]
+                    if kb == "zoom_out":
+                        zp = (
+                            f"zoompan=z='1.15-0.15*on/{n_frames}':x='iw/2-(iw/zoom/2)':"
+                            f"y='ih/2-(ih/zoom/2)':d={n_frames}:s={target_w}x{target_h}:fps={target_fps:.3f}"
+                        )
+                    elif kb == "pan_left":
+                        zp = (
+                            f"zoompan=z='1.15':x='(iw-iw/zoom)*(1-on/{n_frames})':"
+                            f"y='ih/2-(ih/zoom/2)':d={n_frames}:s={target_w}x{target_h}:fps={target_fps:.3f}"
+                        )
+                    elif kb == "pan_right":
+                        zp = (
+                            f"zoompan=z='1.15':x='(iw-iw/zoom)*(on/{n_frames})':"
+                            f"y='ih/2-(ih/zoom/2)':d={n_frames}:s={target_w}x{target_h}:fps={target_fps:.3f}"
+                        )
+                    else:
+                        zp = (
+                            f"zoompan=z='1+0.15*on/{n_frames}':x='iw/2-(iw/zoom/2)':"
+                            f"y='ih/2-(ih/zoom/2)':d={n_frames}:s={target_w}x{target_h}:fps={target_fps:.3f}"
+                        )
+                    v_kb: list[str] = [base_img, zp, "setsar=1", "format=yuv420p", f"fps={target_fps:.3f}"]
+                    if drawtext_filter:
+                        v_kb.append(drawtext_filter)
+                    if fi > 0.0:
+                        v_kb.append(f"fade=t=in:st=0:d={fi:.4f}")
+                    if fo > 0.0:
+                        v_kb.append(f"fade=t=out:st={max(0.0, eff_dur - fo):.4f}:d={fo:.4f}")
+                    v_kb.extend(["format=yuv420p", "settb=AVTB"])
+                    filter_parts.append(f"[{idx}:v]{','.join(v_kb)}[v{idx}]")
                 else:
-                    v_post.append("setpts=PTS-STARTPTS")
-                v_post.append(f"fps={target_fps:.3f}")
-                if fi > 0.0:
-                    v_post.append(f"fade=t=in:st=0:d={fi:.4f}")
-                if fo > 0.0:
-                    v_post.append(f"fade=t=out:st={max(0.0, eff_dur - fo):.4f}:d={fo:.4f}")
-                v_post.extend(["format=yuv420p", "settb=AVTB"])
-                v_post_str = ",".join(v_post)
+                    if req.fit_mode == "cover":
+                        geom = (
+                            f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                            f"crop={target_w}:{target_h},setsar=1,format=yuv420p"
+                        )
+                    else:
+                        geom = (
+                            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+                        )
 
-                if direction == "boomerang":
-                    filter_parts.append(f"[{idx}:v]{geom},setpts=PTS-STARTPTS[vn{idx}]")
-                    filter_parts.append(f"[vn{idx}]split=2[vf{idx}][vr{idx}]")
-                    filter_parts.append(f"[vr{idx}]reverse,setpts=PTS-STARTPTS[vrev{idx}]")
-                    filter_parts.append(f"[vf{idx}][vrev{idx}]concat=n=2:v=1:a=0[vdir{idx}]")
-                    filter_parts.append(f"[vdir{idx}]{v_post_str}[v{idx}]")
-                elif direction == "reverse":
-                    filter_parts.append(f"[{idx}:v]{geom},reverse,{v_post_str}[v{idx}]")
-                else:
-                    filter_parts.append(f"[{idx}:v]{geom},{v_post_str}[v{idx}]")
+                    v_post: list[str] = []
+                    if abs(speed - 1.0) > 1e-3:
+                        v_post.append(f"setpts=(PTS-STARTPTS)/{speed:.6f}")
+                    else:
+                        v_post.append("setpts=PTS-STARTPTS")
+                    v_post.append(f"fps={target_fps:.3f}")
+                    if drawtext_filter:
+                        v_post.append(drawtext_filter)
+                    if fi > 0.0:
+                        v_post.append(f"fade=t=in:st=0:d={fi:.4f}")
+                    if fo > 0.0:
+                        v_post.append(f"fade=t=out:st={max(0.0, eff_dur - fo):.4f}:d={fo:.4f}")
+                    v_post.extend(["format=yuv420p", "settb=AVTB"])
+                    v_post_str = ",".join(v_post)
+
+                    if direction == "boomerang":
+                        filter_parts.append(f"[{idx}:v]{geom},setpts=PTS-STARTPTS[vn{idx}]")
+                        filter_parts.append(f"[vn{idx}]split=2[vf{idx}][vr{idx}]")
+                        filter_parts.append(f"[vr{idx}]reverse,setpts=PTS-STARTPTS[vrev{idx}]")
+                        filter_parts.append(f"[vf{idx}][vrev{idx}]concat=n=2:v=1:a=0[vdir{idx}]")
+                        filter_parts.append(f"[vdir{idx}]{v_post_str}[v{idx}]")
+                    elif direction == "reverse":
+                        filter_parts.append(f"[{idx}:v]{geom},reverse,{v_post_str}[v{idx}]")
+                    else:
+                        filter_parts.append(f"[{idx}:v]{geom},{v_post_str}[v{idx}]")
 
                 concat_inputs.append(f"[v{idx}]")
 
-                if any_audio:
-                    if sp["probe"]["has_audio"] and not sp["mute"] and volume > 0.0:
+                if need_video_audio:
+                    if sp["media_kind"] == "video" and sp["probe"]["has_audio"] and not sp["mute"] and volume > 0.0:
                         a_norm = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS"
                         a_post: list[str] = []
                         if abs(speed - 1.0) > 1e-3:
@@ -1123,14 +1601,14 @@ class VideoRenderManager:
             n_seg = len(segment_specs)
             if n_seg == 1:
                 v_map = "[v0]"
-                a_map = "[a0]" if any_audio else None
+                a_map = "[a0]" if need_video_audio else None
             elif not any_transition:
-                a_out_tag = "[aout]" if any_audio else ""
+                a_out_tag = "[aout]" if need_video_audio else ""
                 filter_parts.append(
-                    f"{''.join(concat_inputs)}concat=n={n_seg}:v=1:a={1 if any_audio else 0}[vout]{a_out_tag}"
+                    f"{''.join(concat_inputs)}concat=n={n_seg}:v=1:a={1 if need_video_audio else 0}[vout]{a_out_tag}"
                 )
                 v_map = "[vout]"
-                a_map = "[aout]" if any_audio else None
+                a_map = "[aout]" if need_video_audio else None
             else:
                 cur_v = "[v0]"
                 cur_a = "[a0]"
@@ -1145,7 +1623,7 @@ class VideoRenderManager:
                         filter_parts.append(
                             f"{cur_v}[v{i + 1}]xfade=transition={t_type}:duration={t_dur:.4f}:offset={offset:.4f},fps={target_fps:.3f},settb=AVTB{out_v}"
                         )
-                        if any_audio:
+                        if need_video_audio:
                             filter_parts.append(
                                 f"{cur_a}[a{i + 1}]acrossfade=d={t_dur:.4f}:c1=tri:c2=tri{out_a}"
                             )
@@ -1154,7 +1632,7 @@ class VideoRenderManager:
                         filter_parts.append(
                             f"{cur_v}[v{i + 1}]concat=n=2:v=1:a=0,fps={target_fps:.3f},settb=AVTB{out_v}"
                         )
-                        if any_audio:
+                        if need_video_audio:
                             filter_parts.append(
                                 f"{cur_a}[a{i + 1}]concat=n=2:v=0:a=1{out_a}"
                             )
@@ -1162,7 +1640,60 @@ class VideoRenderManager:
                     cur_v = out_v
                     cur_a = out_a
                 v_map = "[vout]"
-                a_map = "[aout]" if any_audio else None
+                a_map = "[aout]" if need_video_audio else None
+
+            if has_ext_audio and ext_audio_spec is not None:
+                ext_idx = len(segment_specs)
+                aext_parts = [
+                    f"[{ext_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS"
+                ]
+                if ext_audio_spec["loop"] and ext_audio_spec["span_s"] < ext_audio_spec["avail_dur_s"]:
+                    aext_parts.append(
+                        f"aloop=loop=-1:size=2147483647,atrim=0:{ext_audio_spec['avail_dur_s']:.6f},asetpts=PTS-STARTPTS"
+                    )
+                else:
+                    aext_parts.append(
+                        f"atrim=0:{min(ext_audio_spec['span_s'], ext_audio_spec['avail_dur_s']):.6f},asetpts=PTS-STARTPTS"
+                    )
+                if abs(ext_audio_spec["volume"] - 1.0) > 1e-3:
+                    aext_parts.append(f"volume={ext_audio_spec['volume']:.4f}")
+                ext_eff = float(ext_audio_spec["eff_dur_s"])
+                efi = min(float(ext_audio_spec["fade_in_s"]), ext_eff * 0.5) if ext_audio_spec["fade_in_s"] > 0.01 else 0.0
+                efo = min(float(ext_audio_spec["fade_out_s"]), ext_eff * 0.5) if ext_audio_spec["fade_out_s"] > 0.01 else 0.0
+                if efi > 0.0:
+                    aext_parts.append(f"afade=t=in:st=0:d={efi:.4f}")
+                if efo > 0.0:
+                    aext_parts.append(f"afade=t=out:st={max(0.0, ext_eff - efo):.4f}:d={efo:.4f}")
+                if ext_audio_spec["offset_s"] > 0.01:
+                    delay_ms = int(round(ext_audio_spec["offset_s"] * 1000))
+                    aext_parts.append(f"adelay={delay_ms}:all=1")
+                aext_parts.extend(["apad", f"atrim=0:{total_duration_s:.6f}", "asetpts=PTS-STARTPTS"])
+                filter_parts.append(f"{','.join(aext_parts)}[aext]")
+
+                if need_video_audio and a_map is not None:
+                    duck = float(ext_audio_spec["duck_video_audio"])
+                    filter_parts.append(f"{a_map}volume={duck:.4f}[avduck]")
+                    filter_parts.append(
+                        "[avduck][aext]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[amixed]"
+                    )
+                    a_map = "[amixed]"
+                else:
+                    a_map = "[aext]"
+
+            if req.format == "gif":
+                gif_fps = min(target_fps, 15.0)
+                filter_parts.append(
+                    f"{v_map}fps={gif_fps:.3f},split[gs0][gs1];"
+                    f"[gs0]palettegen=stats_mode=diff[gpal];"
+                    f"[gs1][gpal]paletteuse=dither=bayer:bayer_scale=3[vgif]"
+                )
+                v_map = "[vgif]"
+                a_map = None
+            elif req.format == "webp":
+                webp_fps = min(target_fps, 24.0)
+                filter_parts.append(f"{v_map}fps={webp_fps:.3f}[vwebp]")
+                v_map = "[vwebp]"
+                a_map = None
 
             cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", v_map])
             if a_map:
@@ -1170,26 +1701,44 @@ class VideoRenderManager:
             else:
                 cmd.append("-an")
 
-            if req.format == "webm":
+            if req.format == "gif":
+                cmd.extend(["-loop", "0"])
+            elif req.format == "webp":
+                wq = _QUALITY_WEBP.get(req.quality, "75")
+                cmd.extend(["-c:v", "libwebp_anim", "-lossless", "0", "-q:v", wq, "-loop", "0"])
+            elif req.format == "webm":
                 crf = _QUALITY_CRF_WEBM.get(req.quality, "30")
                 cmd.extend(["-c:v", "libvpx-vp9", "-crf", crf, "-b:v", "0", "-row-mt", "1"])
-                if any_audio:
+                if a_map:
                     cmd.extend(["-c:a", "libopus", "-b:a", "128k"])
             else:
                 crf = _QUALITY_CRF_MP4.get(req.quality, "21")
-                cmd.extend([
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    crf,
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                ])
-                if any_audio:
+                hw_list = detect_hw_encoders() if req.hw_accel != "cpu" else []
+                chosen_short = "cpu"
+                if req.hw_accel == "auto":
+                    if hw_list:
+                        chosen_short = hw_list[0]
+                elif req.hw_accel != "cpu":
+                    if req.hw_accel in hw_list:
+                        chosen_short = req.hw_accel
+                    else:
+                        notice = (
+                            notice + " " if notice else ""
+                        ) + f"Hardware encoder '{req.hw_accel}' unavailable; falling back to CPU (libx264)."
+
+                if chosen_short == "nvenc":
+                    cmd.extend(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", crf, "-pix_fmt", "yuv420p"])
+                elif chosen_short == "amf":
+                    cmd.extend(["-c:v", "h264_amf", "-quality", "balanced", "-qp_i", crf, "-qp_p", crf, "-pix_fmt", "yuv420p"])
+                elif chosen_short == "qsv":
+                    cmd.extend(["-c:v", "h264_qsv", "-global_quality", crf, "-pix_fmt", "yuv420p"])
+                elif chosen_short == "vaapi":
+                    cmd.extend(["-c:v", "h264_vaapi", "-qp", crf])
+                else:
+                    cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-pix_fmt", "yuv420p"])
+
+                cmd.extend(["-movflags", "+faststart"])
+                if a_map:
                     cmd.extend(["-c:a", "aac", "-b:a", "192k"])
 
             cmd.append(str(out_tmp))
@@ -1206,6 +1755,8 @@ class VideoRenderManager:
                 "resolution": req.resolution,
                 "fit_mode": req.fit_mode,
                 "include_audio": req.include_audio,
+                "hw_accel": req.hw_accel,
+                "has_external_audio": ext_audio_spec is not None and req.format not in ("gif", "webp"),
                 "segment_count": len(segment_specs),
                 "has_transitions": any_transition,
                 "total_duration_s": round(total_duration_s, 3),
@@ -1249,7 +1800,7 @@ class VideoRenderManager:
                 render_id,
                 cmd,
                 out_tmp,
-                concat_file,
+                temp_files,
                 safe_name,
                 clean_sub,
                 bool(req.save_to_outputs),
@@ -1272,7 +1823,7 @@ class VideoRenderManager:
         render_id: str,
         cmd: list[str],
         out_tmp: Path,
-        concat_file: Path | None,
+        temp_files: list[Path],
         safe_name: str,
         clean_sub: str,
         save_to_outputs: bool,
@@ -1378,6 +1929,7 @@ class VideoRenderManager:
                 proj_qs = f"?filename={urllib.parse.quote(final_path.name)}" + (
                     f"&subfolder={urllib.parse.quote(clean_sub)}" if clean_sub else ""
                 )
+                out_mtype = "image" if final_path.suffix.lower() in (".gif", ".webp") else "video"
                 out_item = LibraryItem(
                     filename=final_path.name,
                     subfolder=clean_sub,
@@ -1386,7 +1938,7 @@ class VideoRenderManager:
                     thumb=thumb_url(final_path.name, clean_sub),
                     size=int(st.st_size),
                     mtime=float(st.st_mtime),
-                    media_type="video",
+                    media_type=out_mtype,
                     is_favorite=False,
                     workflow_id="video-editor",
                     workflow_name="Video Editor",
@@ -1436,8 +1988,8 @@ class VideoRenderManager:
                         job["error"] = str(exc)
                     job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
         finally:
-            if concat_file is not None:
-                concat_file.unlink(missing_ok=True)
+            for tf in temp_files:
+                tf.unlink(missing_ok=True)
             with self._lock:
                 self._procs.pop(render_id, None)
                 self._threads.pop(render_id, None)

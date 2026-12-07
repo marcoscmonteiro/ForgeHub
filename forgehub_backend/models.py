@@ -395,6 +395,7 @@ class UpdateEndpointWorkersRequest(BaseModel):
 class VideoRef(BaseModel):
     filename: str
     subfolder: str = ""
+    file_type: Literal["output", "input"] = "output"
 
 
 class VideoProbeRequest(BaseModel):
@@ -404,6 +405,8 @@ class VideoProbeRequest(BaseModel):
 class VideoProbeItem(BaseModel):
     filename: str
     subfolder: str = ""
+    file_type: Literal["output", "input"] = "output"
+    media_type: Literal["video", "image", "audio"] = "video"
     duration_s: float = 0.0
     width: int = 0
     height: int = 0
@@ -427,11 +430,45 @@ class VideoTransition(BaseModel):
 
 SegmentDirection = Literal["normal", "reverse", "boomerang"]
 TransitionType = Literal["none", "fade", "fadeblack", "wipeleft", "wiperight", "slideleft", "dissolve"]
+SegmentMediaKind = Literal["video", "image"]
+KenBurnsEffect = Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"]
+TextOverlayPosition = Literal["top", "center", "bottom"]
+EditorOutputFormat = Literal["mp4", "webm", "gif", "webp"]
+HwAccelMode = Literal["auto", "cpu", "nvenc", "amf", "qsv", "vaapi"]
+
+
+class VideoTextOverlay(BaseModel):
+    text: str = ""
+    position: TextOverlayPosition = "bottom"
+    font_size: int = Field(default=36, ge=14, le=120)
+    color: str = "#ffffff"
+    bg_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
+
+
+class EditorAudioTrack(BaseModel):
+    filename: str
+    subfolder: str = ""
+    file_type: Literal["output", "input"] = "output"
+    start_offset_s: float = Field(default=0.0, ge=0.0)
+    trim_start_s: float = Field(default=0.0, ge=0.0)
+    trim_end_s: float | None = None
+    volume: float = Field(default=0.8, ge=0.0, le=2.0)
+    loop: bool = False
+    fade_in_s: float = Field(default=0.0, ge=0.0, le=15.0)
+    fade_out_s: float = Field(default=0.0, ge=0.0, le=15.0)
+    duck_video_audio: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+class EditorCapabilitiesResponse(BaseModel):
+    hw_encoders: list[str] = Field(default_factory=list)
+    default_hw: str = "cpu"
+    formats: list[str] = Field(default_factory=lambda: ["mp4", "webm", "gif", "webp"])
 
 
 class VideoEditSegment(BaseModel):
     filename: str
     subfolder: str = ""
+    media_kind: SegmentMediaKind = "video"
     start_s: float = 0.0
     end_s: float | None = None
     mute: bool = False
@@ -440,6 +477,8 @@ class VideoEditSegment(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
     fade_in_s: float = Field(default=0.0, ge=0.0, le=10.0)
     fade_out_s: float = Field(default=0.0, ge=0.0, le=10.0)
+    ken_burns: KenBurnsEffect = "none"
+    text_overlay: VideoTextOverlay | None = None
     transition_out: VideoTransition | None = None
 
 
@@ -454,11 +493,12 @@ class EditorExportSettingsPayload(BaseModel):
     save_to_outputs: bool = True
     subfolder: str = "edited"
     mode: Literal["reencode", "copy"] = "reencode"
-    format: Literal["mp4", "webm"] = "mp4"
+    format: EditorOutputFormat = "mp4"
     quality: Literal["high", "balanced", "compact"] = "balanced"
     resolution: Literal["auto", "first", "1080p", "720p"] = "auto"
     fit_mode: Literal["contain", "cover"] = "contain"
     include_audio: bool = True
+    hw_accel: HwAccelMode = "auto"
 
 
 class EditorProjectPayload(BaseModel):
@@ -472,6 +512,7 @@ class EditorProjectPayload(BaseModel):
     sources: list[VideoRef] = Field(default_factory=list)
     trim_drafts: dict[str, EditorTrimDraftPayload] = Field(default_factory=dict)
     segments: list[VideoEditSegment] = Field(default_factory=list)
+    audio_track: EditorAudioTrack | None = None
     export_settings: EditorExportSettingsPayload = Field(default_factory=EditorExportSettingsPayload)
 
 
@@ -521,11 +562,13 @@ class VideoRenderRequest(BaseModel):
     save_to_outputs: bool = True
     subfolder: str = "edited"
     mode: Literal["reencode", "copy"] = "reencode"
-    format: Literal["mp4", "webm"] = "mp4"
+    format: EditorOutputFormat = "mp4"
     quality: Literal["high", "balanced", "compact"] = "balanced"
     resolution: Literal["auto", "first", "1080p", "720p"] = "auto"
     fit_mode: Literal["contain", "cover"] = "contain"
     include_audio: bool = True
+    hw_accel: HwAccelMode = "auto"
+    audio_track: EditorAudioTrack | None = None
     project: EditorProjectPayload | None = None
 
 

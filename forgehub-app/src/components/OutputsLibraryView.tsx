@@ -130,6 +130,7 @@ interface Props {
   editorSourceKeys?: Set<string>;
   onAddVideosToEditor?: (videos: OutputFile[]) => void;
   onEditVideos?: (videos: OutputFile[]) => void;
+  onUseAudioInEditor?: (audio: OutputFile) => void;
   onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
   onNotify?: (msg: string) => void;
   onChanged?: () => void;
@@ -336,6 +337,7 @@ export default function OutputsLibraryView({
   editorSourceKeys,
   onAddVideosToEditor,
   onEditVideos,
+  onUseAudioInEditor,
   onRestoreEditorProject,
   onNotify,
   onChanged,
@@ -2837,6 +2839,7 @@ export default function OutputsLibraryView({
           }
           onAddToEditor={onAddVideosToEditor}
           onOpenInEditor={onEditVideos}
+          onUseAudioInEditor={onUseAudioInEditor}
           onRestoreEditorProject={onRestoreEditorProject}
           onImportJob={onImportJob}
           onUsePromptOnly={onUsePromptOnly}

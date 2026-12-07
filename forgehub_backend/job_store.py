@@ -586,7 +586,7 @@ def _upsert_media_file_in_conn(
     st = stat if stat is not None else path.stat()
     info = _extract_media_metadata(conn, path, sub, filename, workflow_names, job_row=job_row)
     mtype = media_type_for(filename)
-    has_proj = 1 if (mtype == "video" and find_project_path_for(path) is not None) else 0
+    has_proj = 1 if find_project_path_for(path) is not None else 0
     if mtype == "image" or (probe_tech and mtype in ("video", "audio")):
         tech = probe_media_tech_info(path, mtype)
         probed_mt: float | None = float(st.st_mtime)

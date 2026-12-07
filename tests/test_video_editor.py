@@ -839,3 +839,374 @@ def test_video_editor_extract_frame_last_frame_eof_and_temp_download(tmp_path: P
         assert dl_resp.status_code == 200
         assert "attachment" in dl_resp.headers.get("content-disposition", "")
         assert dl_resp.content == img_resp.content
+
+
+def _make_sample_image(path: Path, *, width: int = 320, height: int = 240, color=(40, 120, 210)) -> None:
+    from PIL import Image
+
+    img = Image.new("RGB", (width, height), color)
+    img.save(path, format="PNG")
+
+
+def _make_sample_audio(path: Path, *, duration_s: float = 0.8, freq: int = 523) -> None:
+    ff = _ffmpeg_bin()
+    cmd = [
+        ff,
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency={freq}:sample_rate=44100:duration={duration_s}",
+        "-c:a",
+        "pcm_s16le",
+        str(path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, f"ffmpeg audio sample failed: {proc.stderr}"
+
+
+def test_video_editor_static_image_ken_burns_and_xfade_with_video(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    img_path = outputs / "card_intro.png"
+    vid_path = outputs / "main_clip.mp4"
+    _make_sample_image(img_path, width=320, height=240)
+    _make_sample_video(vid_path, width=320, height=240, fps=24, duration_s=1.2, with_audio=True)
+
+    with TestClient(app) as client:
+        probe_resp = client.post(
+            "/video-editor/probe",
+            json={"items": [{"filename": "card_intro.png", "subfolder": ""}]},
+        )
+        assert probe_resp.status_code == 200
+        probed = probe_resp.json()["items"][0]
+        assert probed["media_type"] == "image"
+        assert probed["width"] == 320
+        assert probed["height"] == 240
+        assert probed["has_audio"] is False
+
+        resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "card_intro.png",
+                        "subfolder": "",
+                        "media_kind": "image",
+                        "start_s": 0.0,
+                        "end_s": 1.2,
+                        "ken_burns": "zoom_in",
+                        "transition_out": {"type": "fade", "duration_s": 0.3},
+                    },
+                    {
+                        "filename": "main_clip.mp4",
+                        "subfolder": "",
+                        "media_kind": "video",
+                        "start_s": 0.0,
+                        "end_s": 1.2,
+                    },
+                ],
+                "mode": "reencode",
+                "format": "mp4",
+                "include_audio": True,
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "image_kb_mix.mp4",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        job = _wait_render(client, resp.json()["render_id"])
+        assert job["status"] == "success", f"Render failed: {job}"
+
+        out_path = outputs / "edited" / "image_kb_mix.mp4"
+        assert out_path.is_file()
+        info = probe_video(out_path)
+        # 1.2s + 1.2s - 0.3s fade = 2.1s
+        assert 1.85 <= info["duration_s"] <= 2.35
+        assert info["has_audio"] is True
+
+
+def test_video_editor_text_overlay_drawtext(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "caption_clip.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=1.2, with_audio=False)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "caption_clip.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.0,
+                        "text_overlay": {
+                            "text": "Olá: Cena 1\n100% pronta!",
+                            "position": "bottom",
+                            "font_size": 24,
+                            "color": "#ffd166",
+                            "bg_opacity": 0.6,
+                        },
+                    }
+                ],
+                "mode": "reencode",
+                "format": "mp4",
+                "include_audio": False,
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "captioned.mp4",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        job = _wait_render(client, resp.json()["render_id"])
+        assert job["status"] == "success", f"Render failed: {job}"
+        assert (outputs / "edited" / "captioned.mp4").is_file()
+        # Temp drawtext textfiles must be cleaned up
+        tmp_renders = tmp_path / "tmp_renders"
+        assert list(tmp_renders.glob("*.txt_*")) == []
+
+
+def test_video_editor_external_audio_track_mix_loop_and_ducking(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+
+    silent_vid = outputs / "silent_vid.mp4"
+    voiced_vid = outputs / "voiced_vid.mp4"
+    bgm_wav = uploads / "short_bgm.wav"
+    _make_sample_video(silent_vid, width=320, height=240, fps=24, duration_s=2.0, with_audio=False)
+    _make_sample_video(voiced_vid, width=320, height=240, fps=24, duration_s=1.5, with_audio=True)
+    _make_sample_audio(bgm_wav, duration_s=0.8)
+
+    with TestClient(app) as client:
+        probe_resp = client.post(
+            "/video-editor/probe",
+            json={"items": [{"filename": "short_bgm.wav", "subfolder": "", "file_type": "input"}]},
+        )
+        assert probe_resp.status_code == 200
+        audio_info = probe_resp.json()["items"][0]
+        assert audio_info["media_type"] == "audio"
+        assert audio_info["has_audio"] is True
+        assert 0.6 <= audio_info["duration_s"] <= 1.0
+
+        # 1) Silent video + looped external audio -> output gains audio track
+        r1 = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {"filename": "silent_vid.mp4", "subfolder": "", "start_s": 0.0, "end_s": 2.0}
+                ],
+                "audio_track": {
+                    "filename": "short_bgm.wav",
+                    "subfolder": "",
+                    "file_type": "input",
+                    "start_offset_s": 0.2,
+                    "trim_start_s": 0.0,
+                    "trim_end_s": 0.7,
+                    "volume": 0.9,
+                    "loop": True,
+                    "fade_in_s": 0.2,
+                    "fade_out_s": 0.2,
+                    "duck_video_audio": 0.35,
+                },
+                "mode": "reencode",
+                "format": "mp4",
+                "include_audio": True,
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "silent_plus_bgm.mp4",
+            },
+        )
+        assert r1.status_code == 200, r1.text
+        job1 = _wait_render(client, r1.json()["render_id"])
+        assert job1["status"] == "success", f"Render 1 failed: {job1}"
+        out1 = probe_video(outputs / "edited" / "silent_plus_bgm.mp4")
+        assert out1["has_audio"] is True
+
+        # 2) Voiced video + external audio + ducking
+        r2 = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {"filename": "voiced_vid.mp4", "subfolder": "", "start_s": 0.0, "end_s": 1.5}
+                ],
+                "audio_track": {
+                    "filename": "short_bgm.wav",
+                    "subfolder": "",
+                    "file_type": "input",
+                    "start_offset_s": 0.0,
+                    "trim_start_s": 0.0,
+                    "trim_end_s": 0.8,
+                    "volume": 0.8,
+                    "loop": False,
+                    "fade_in_s": 0.1,
+                    "fade_out_s": 0.1,
+                    "duck_video_audio": 0.35,
+                },
+                "mode": "reencode",
+                "format": "mp4",
+                "include_audio": True,
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "voiced_plus_bgm.mp4",
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        job2 = _wait_render(client, r2.json()["render_id"])
+        assert job2["status"] == "success", f"Render 2 failed: {job2}"
+        out2 = probe_video(outputs / "edited" / "voiced_plus_bgm.mp4")
+        assert out2["has_audio"] is True
+
+
+def test_video_editor_gif_webp_export_and_capabilities(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "loop_src.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=1.0, with_audio=True)
+
+    with TestClient(app) as client:
+        caps_resp = client.get("/video-editor/capabilities")
+        assert caps_resp.status_code == 200
+        caps = caps_resp.json()
+        assert "gif" in caps["formats"]
+        assert "webp" in caps["formats"]
+        assert isinstance(caps["hw_encoders"], list)
+
+        # GIF export
+        gif_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [{"filename": "loop_src.mp4", "subfolder": "", "start_s": 0.0, "end_s": 0.8}],
+                "format": "gif",
+                "resolution": "720p",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "sticker_gif.gif",
+            },
+        )
+        assert gif_resp.status_code == 200, gif_resp.text
+        gif_job = _wait_render(client, gif_resp.json()["render_id"])
+        assert gif_job["status"] == "success", f"GIF render failed: {gif_job}"
+        assert gif_job["output"]["filename"] == "sticker_gif.gif"
+        assert gif_job["output"]["media_type"] == "image"
+        gif_path = outputs / "edited" / "sticker_gif.gif"
+        assert gif_path.read_bytes()[:6] in (b"GIF89a", b"GIF87a")
+        assert (outputs / "edited" / "sticker_gif.fhproj.json").is_file()
+
+        # Animated WebP export
+        webp_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [{"filename": "loop_src.mp4", "subfolder": "", "start_s": 0.0, "end_s": 0.8}],
+                "format": "webp",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "sticker_webp.webp",
+            },
+        )
+        assert webp_resp.status_code == 200, webp_resp.text
+        webp_job = _wait_render(client, webp_resp.json()["render_id"])
+        assert webp_job["status"] == "success", f"WebP render failed: {webp_job}"
+        assert webp_job["output"]["filename"] == "sticker_webp.webp"
+        assert webp_job["output"]["media_type"] == "image"
+        webp_head = (outputs / "edited" / "sticker_webp.webp").read_bytes()[:12]
+        assert webp_head[:4] == b"RIFF" and webp_head[8:12] == b"WEBP"
+        assert (outputs / "edited" / "sticker_webp.fhproj.json").is_file()
+
+        # Library item should mark both GIF/WebP as having an editor project
+        lib_resp = client.get("/library/items?subfolder=edited")
+        assert lib_resp.status_code == 200
+        by_name = {it["filename"]: it for it in lib_resp.json()["items"]}
+        assert by_name["sticker_gif.gif"]["has_editor_project"] is True
+        assert by_name["sticker_webp.webp"]["has_editor_project"] is True
+
+
+def test_video_editor_phase3_project_roundtrip(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    img_path = outputs / "poster.png"
+    vid_path = outputs / "scene.mp4"
+    aud_path = outputs / "theme.wav"
+    _make_sample_image(img_path)
+    _make_sample_video(vid_path, width=320, height=240, fps=24, duration_s=1.0, with_audio=True)
+    _make_sample_audio(aud_path, duration_s=1.0)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/video-editor/render",
+            json={
+                "project": {"project_name": "Phase 3 Suite"},
+                "segments": [
+                    {
+                        "filename": "poster.png",
+                        "subfolder": "",
+                        "media_kind": "image",
+                        "start_s": 0.0,
+                        "end_s": 1.2,
+                        "ken_burns": "pan_right",
+                        "text_overlay": {
+                            "text": "Opening Title",
+                            "position": "center",
+                            "font_size": 42,
+                            "color": "#38bdf8",
+                            "bg_opacity": 0.4,
+                        },
+                    },
+                    {
+                        "filename": "scene.mp4",
+                        "subfolder": "",
+                        "media_kind": "video",
+                        "start_s": 0.0,
+                        "end_s": 1.0,
+                    },
+                ],
+                "audio_track": {
+                    "filename": "theme.wav",
+                    "subfolder": "",
+                    "file_type": "output",
+                    "start_offset_s": 0.1,
+                    "trim_start_s": 0.0,
+                    "trim_end_s": 0.9,
+                    "volume": 1.1,
+                    "loop": True,
+                    "fade_in_s": 0.25,
+                    "fade_out_s": 0.3,
+                    "duck_video_audio": 0.5,
+                },
+                "mode": "reencode",
+                "format": "mp4",
+                "hw_accel": "cpu",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "output_filename": "phase3_roundtrip.mp4",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        job = _wait_render(client, resp.json()["render_id"])
+        assert job["status"] == "success", f"Roundtrip render failed: {job}"
+
+        proj_resp = client.get(
+            "/video-editor/projects/from-output",
+            params={"filename": "phase3_roundtrip.mp4", "subfolder": "edited"},
+        )
+        assert proj_resp.status_code == 200
+        proj = proj_resp.json()["project"]
+        assert proj["project_name"] == "Phase 3 Suite"
+        assert proj["export_settings"]["hw_accel"] == "cpu"
+        assert proj["segments"][0]["media_kind"] == "image"
+        assert proj["segments"][0]["ken_burns"] == "pan_right"
+        assert proj["segments"][0]["text_overlay"]["text"] == "Opening Title"
+        assert proj["segments"][0]["text_overlay"]["position"] == "center"
+        assert proj["segments"][0]["text_overlay"]["color"] == "#38bdf8"
+        assert proj["audio_track"]["filename"] == "theme.wav"
+        assert proj["audio_track"]["loop"] is True
+        assert proj["audio_track"]["duck_video_audio"] == 0.5
+
