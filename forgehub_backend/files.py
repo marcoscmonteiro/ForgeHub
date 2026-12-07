@@ -149,6 +149,23 @@ def cleanup_stale_temps() -> int:
     return removed
 
 
+def prepare_temp_output(filename: str, subfolder: str = "") -> tuple[Path, Path]:
+    """Create the output subfolder if needed and return (target_dir, hidden_tmp_path)."""
+    target_dir = _output_dir(subfolder)
+    return target_dir, _new_temp_output(target_dir, filename)
+
+
+def finalize_output_file(
+    tmp_path: Path,
+    filename: str,
+    subfolder: str = "",
+    meta: dict | None = None,
+) -> Path:
+    """Embed metadata while hidden, commit atomically, and write sidecar if needed."""
+    target_dir = _output_dir(subfolder)
+    return _finalize_temp_output(tmp_path, target_dir, filename, meta=meta)
+
+
 def _store_output(filename: str, data: bytes, subfolder: str = "", meta: dict | None = None) -> Path:
     target_dir = _output_dir(subfolder)
     tmp_path = _new_temp_output(target_dir, filename)
@@ -265,6 +282,25 @@ def save_output_url(
 META_KEYWORD = "forgehub"
 _EMBEDDABLE_CONTAINER = (".mp4", ".mov", ".webm", ".mkv", ".mp3", ".wav", ".flac", ".ogg", ".m4a")
 _META_SUFFIX = ".meta.json"
+PROJECT_SUFFIX = ".fhproj.json"
+
+
+def is_sidecar_filename(name: str) -> bool:
+    return name.endswith((_META_SUFFIX, PROJECT_SUFFIX))
+
+
+def project_path_for(video_path: Path) -> Path:
+    return video_path.parent / f"{video_path.stem}{PROJECT_SUFFIX}"
+
+
+def find_project_path_for(video_path: Path) -> Path | None:
+    stem_cand = project_path_for(video_path)
+    if stem_cand.is_file():
+        return stem_cand
+    full_cand = video_path.parent / f"{video_path.name}{PROJECT_SUFFIX}"
+    if full_cand.is_file():
+        return full_cand
+    return None
 
 
 def _png_text_chunk(keyword: str, text: str) -> bytes:
@@ -517,6 +553,9 @@ def delete_output_file(filename: str, subfolder: str = "") -> None:
         raise FileNotFoundError(f"Output not found: {filename}")
     path.unlink()
     (path.parent / f"{path.name}{_META_SUFFIX}").unlink(missing_ok=True)
+    proj_path = find_project_path_for(path)
+    if proj_path is not None:
+        proj_path.unlink(missing_ok=True)
     thumb_dir = SETTINGS.storage_dir / "thumbs"
     if thumb_dir.is_dir():
         for t in thumb_dir.glob(f"{_thumb_name(path)}_*.jpg"):
@@ -586,6 +625,8 @@ def rename_output_file(
     with _STORE_LOCK:
         old_meta = parent_dir / f"{old_path.name}{_META_SUFFIX}"
         new_meta = parent_dir / f"{final_name}{_META_SUFFIX}"
+        old_proj = find_project_path_for(old_path)
+        new_proj = project_path_for(new_path)
         if same_ci:
             tmp_main = parent_dir / f".ren_{uuid.uuid4().hex[:8]}_{final_name}"
             old_path.rename(tmp_main)
@@ -594,12 +635,20 @@ def rename_output_file(
                 tmp_meta = parent_dir / f".ren_{uuid.uuid4().hex[:8]}_{final_name}{_META_SUFFIX}"
                 old_meta.rename(tmp_meta)
                 tmp_meta.rename(new_meta)
+            if old_proj is not None and old_proj.is_file():
+                tmp_proj = parent_dir / f".ren_{uuid.uuid4().hex[:8]}_{new_proj.name}"
+                old_proj.rename(tmp_proj)
+                tmp_proj.rename(new_proj)
         else:
             old_path.rename(new_path)
             if old_meta.is_file():
                 if new_meta.exists():
                     new_meta.unlink(missing_ok=True)
                 old_meta.rename(new_meta)
+            if old_proj is not None and old_proj.is_file():
+                if new_proj.exists():
+                    new_proj.unlink(missing_ok=True)
+                old_proj.rename(new_proj)
 
         thumb_dir = SETTINGS.storage_dir / "thumbs"
         if thumb_dir.is_dir():
@@ -676,6 +725,12 @@ def export_output_files(
                     if not meta_target.exists() or conflict == "rename":
                         shutil.copy2(meta_src, meta_target)
                         total_bytes += int(meta_target.stat().st_size)
+                proj_src = find_project_path_for(src)
+                if proj_src is not None and proj_src.is_file():
+                    proj_target = dest / f"{target.stem}{PROJECT_SUFFIX}"
+                    if not proj_target.exists() or conflict == "rename":
+                        shutil.copy2(proj_src, proj_target)
+                        total_bytes += int(proj_target.stat().st_size)
         except OSError as exc:
             errors.append(f"{filename}: {exc}")
 
@@ -863,6 +918,9 @@ def cleanup_storage_files(preserve_keys: set[tuple[str, str]] | None = None) -> 
                 p = output_path(fname, sub, "output").resolve()
                 protected_paths.add(p)
                 protected_paths.add((p.parent / f"{p.name}{_META_SUFFIX}").resolve())
+                proj = find_project_path_for(p)
+                if proj is not None:
+                    protected_paths.add(proj.resolve())
             except (FileNotFoundError, ValueError):
                 continue
 

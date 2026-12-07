@@ -1,0 +1,405 @@
+import subprocess
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from forgehub_backend.config import SETTINGS
+from forgehub_backend.files import _ffmpeg_bin
+from forgehub_backend.main import app
+from forgehub_backend.video_editor import probe_video
+
+
+def _make_sample_video(
+    path: Path,
+    *,
+    width: int = 320,
+    height: int = 240,
+    fps: int = 24,
+    duration_s: float = 2.0,
+    with_audio: bool = True,
+) -> None:
+    ff = _ffmpeg_bin()
+    cmd = [
+        ff,
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_s}",
+    ]
+    if with_audio:
+        cmd.extend(["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=44100:duration={duration_s}"])
+    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+    if with_audio:
+        cmd.extend(["-c:a", "aac", "-shortest"])
+    else:
+        cmd.append("-an")
+    cmd.append(str(path))
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, f"ffmpeg sample generation failed: {proc.stderr}"
+
+
+def _wait_render(client: TestClient, render_id: str, timeout_s: float = 60.0) -> dict:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        resp = client.get(f"/video-editor/jobs/{render_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] in ("success", "error", "cancelled"):
+            return data
+        time.sleep(0.1)
+    raise AssertionError(f"Render {render_id} timed out")
+
+
+def test_probe_video_and_ffmpeg_fallback(tmp_path: Path, monkeypatch):
+    sample = tmp_path / "clip.mp4"
+    _make_sample_video(sample, width=320, height=240, fps=24, duration_s=1.5, with_audio=True)
+
+    info_default = probe_video(sample, filename="clip.mp4", subfolder="")
+    assert info_default["error"] is None
+    assert info_default["width"] == 320
+    assert info_default["height"] == 240
+    assert 1.3 <= info_default["duration_s"] <= 1.7
+    assert info_default["has_audio"] is True
+
+    # Force ffmpeg -i fallback (as happens in portable builds without ffprobe)
+    monkeypatch.setattr("forgehub_backend.video_editor._ffprobe_bin", lambda: "__nonexistent_ffprobe__")
+    info_fallback = probe_video(sample, filename="clip.mp4", subfolder="")
+    assert info_fallback["error"] is None
+    assert info_fallback["width"] == 320
+    assert info_fallback["height"] == 240
+    assert 1.3 <= info_fallback["duration_s"] <= 1.7
+    assert info_fallback["has_audio"] is True
+
+
+def test_outputs_streaming_range_and_download(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    sub_dir = tmp_path / "outputs" / "edited"
+    sub_dir.mkdir(parents=True)
+    clip = sub_dir / "range_test.mp4"
+    _make_sample_video(clip, duration_s=1.0, with_audio=False)
+    size = clip.stat().st_size
+
+    with TestClient(app) as client:
+        full_resp = client.get("/outputs/range_test.mp4?subfolder=edited")
+        assert full_resp.status_code == 200
+        assert len(full_resp.content) == size
+
+        range_resp = client.get(
+            "/outputs/range_test.mp4?subfolder=edited",
+            headers={"Range": "bytes=0-127"},
+        )
+        assert range_resp.status_code == 206
+        assert len(range_resp.content) == 128
+        assert range_resp.headers["content-range"].startswith("bytes 0-127/")
+
+        dl_resp = client.get("/outputs/range_test.mp4?subfolder=edited&download=true")
+        assert dl_resp.status_code == 200
+        assert "attachment" in dl_resp.headers.get("content-disposition", "")
+
+
+def test_video_editor_trim_save_subfolder_library_and_export(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "source_a.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=3.0, with_audio=True)
+
+    export_dest = tmp_path / "external_export"
+
+    with TestClient(app) as client:
+        probe_resp = client.post(
+            "/video-editor/probe",
+            json={"items": [{"filename": "source_a.mp4", "subfolder": ""}]},
+        )
+        assert probe_resp.status_code == 200
+        probed = probe_resp.json()["items"][0]
+        assert probed["width"] == 320
+        assert probed["error"] is None
+
+        render_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {"filename": "source_a.mp4", "subfolder": "", "start_s": 0.5, "end_s": 1.8}
+                ],
+                "output_filename": "trimmed_clip",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "mode": "reencode",
+                "format": "mp4",
+                "quality": "balanced",
+                "resolution": "auto",
+                "include_audio": True,
+            },
+        )
+        assert render_resp.status_code == 200
+        render_id = render_resp.json()["render_id"]
+        done = _wait_render(client, render_id)
+        assert done["status"] == "success", f"Render error: {done.get('error')}"
+        assert done["subfolder"] == "edited"
+        assert done["output_filename"] == "trimmed_clip.mp4"
+        assert done["output"] is not None
+
+        saved_path = outputs / "edited" / "trimmed_clip.mp4"
+        proj_path = outputs / "edited" / "trimmed_clip.fhproj.json"
+        assert saved_path.is_file()
+        assert proj_path.is_file()
+        assert done["project_filename"] == "trimmed_clip.fhproj.json"
+        out_info = probe_video(saved_path)
+        assert 1.1 <= out_info["duration_s"] <= 1.5
+
+        # Verify .fhproj.json is excluded from gallery/library listings
+        raw_out_resp = client.get("/outputs")
+        assert raw_out_resp.status_code == 200
+        assert all(not o["filename"].endswith(".fhproj.json") for o in raw_out_resp.json()["outputs"])
+
+        # Verify viewable via Outputs library, facets, job lookup, and Export tool
+        lib_resp = client.get("/library/items?kind=video")
+        assert lib_resp.status_code == 200
+        lib_items = lib_resp.json()["items"]
+        assert all(not it["filename"].endswith(".fhproj.json") for it in lib_items)
+        edited_entry = next(
+            (it for it in lib_items if it["filename"] == "trimmed_clip.mp4" and it["subfolder"] == "edited"),
+            None,
+        )
+        assert edited_entry is not None
+        assert edited_entry["workflow_id"] == "video-editor"
+        assert edited_entry["workflow_name"] == "Video Editor"
+
+        facets_resp = client.get("/library/facets")
+        assert facets_resp.status_code == 200
+        facets = facets_resp.json()
+        assert any(sf["subfolder"] == "edited" for sf in facets["subfolders"])
+        assert any(wf["workflow_name"] == "Video Editor" for wf in facets["workflows"])
+
+        job_resp = client.get("/outputs/trimmed_clip.mp4/job?subfolder=edited")
+        assert job_resp.status_code == 200
+        assert job_resp.json()["job"]["workflow_name"] == "Video Editor"
+        assert job_resp.json()["has_editor_project"] is True
+        assert job_resp.json()["project_filename"] == "trimmed_clip.fhproj.json"
+
+        export_resp = client.post(
+            "/library/export",
+            json={
+                "destination_dir": str(export_dest),
+                "scope": "items",
+                "items": [{"filename": "trimmed_clip.mp4", "subfolder": "edited"}],
+                "include_meta": True,
+                "conflict": "skip",
+            },
+        )
+        assert export_resp.status_code == 200
+        assert export_resp.json()["copied"] == 1
+        assert (export_dest / "trimmed_clip.mp4").is_file()
+        assert (export_dest / "trimmed_clip.mp4.meta.json").is_file()
+        assert (export_dest / "trimmed_clip.fhproj.json").is_file()
+
+
+def test_video_editor_heterogeneous_join_and_download_only(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    clip1 = outputs / "clip1.mp4"
+    clip2 = outputs / "clip2.mp4"
+    _make_sample_video(clip1, width=320, height=240, fps=24, duration_s=1.5, with_audio=True)
+    _make_sample_video(clip2, width=480, height=270, fps=30, duration_s=1.5, with_audio=False)
+
+    with TestClient(app) as client:
+        # Request copy mode on incompatible clips + download-only (not saved to outputs)
+        render_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {"filename": "clip1.mp4", "subfolder": "", "start_s": 0.2, "end_s": 1.2},
+                    {"filename": "clip2.mp4", "subfolder": "", "start_s": 0.0, "end_s": 1.0},
+                ],
+                "output_filename": "joined_dl_only",
+                "save_to_outputs": False,
+                "mode": "copy",
+                "format": "mp4",
+                "resolution": "auto",
+                "fit_mode": "contain",
+                "include_audio": True,
+            },
+        )
+        assert render_resp.status_code == 200
+        done = _wait_render(client, render_resp.json()["render_id"])
+        assert done["status"] == "success", f"Render error: {done.get('error')}"
+        assert done["notice"] is not None  # fell back to normalized reencode
+        assert done["output"] is None
+        assert done["download_url"] == f"/video-editor/jobs/{done['render_id']}/download"
+        assert done["project_download_url"] == f"/video-editor/jobs/{done['render_id']}/project"
+        assert not (outputs / "joined_dl_only.mp4").exists()
+
+        proj_dl_resp = client.get(done["project_download_url"])
+        assert proj_dl_resp.status_code == 200
+        proj_json = proj_dl_resp.json()
+        assert proj_json["schema_version"] == 1
+        assert len(proj_json["segments"]) == 2
+
+        dl_resp = client.get(done["download_url"])
+        assert dl_resp.status_code == 200
+        assert len(dl_resp.content) > 0
+
+        downloaded_path = tmp_path / "dl_check.mp4"
+        downloaded_path.write_bytes(dl_resp.content)
+        joined_info = probe_video(downloaded_path)
+        assert joined_info["width"] == 480
+        assert joined_info["height"] == 270
+        assert joined_info["has_audio"] is True
+        assert 1.7 <= joined_info["duration_s"] <= 2.3
+
+
+def test_video_editor_rejects_traversal(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    (tmp_path / "outputs").mkdir()
+    secret = tmp_path / "secret.mp4"
+    secret.write_bytes(b"notavideo")
+
+    with TestClient(app) as client:
+        probe_resp = client.post(
+            "/video-editor/probe",
+            json={"items": [{"filename": "../secret.mp4", "subfolder": ""}]},
+        )
+        assert probe_resp.status_code == 200
+        assert probe_resp.json()["items"][0]["error"] is not None
+
+        render_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [{"filename": "../secret.mp4", "subfolder": "", "start_s": 0, "end_s": 1}],
+                "subfolder": "../escape",
+            },
+        )
+        assert render_resp.status_code in (400, 404)
+
+
+def test_video_editor_project_sidecar_lifecycle_and_restore(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "src_life.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.5, with_audio=True)
+
+    with TestClient(app) as client:
+        render_resp = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [{"filename": "src_life.mp4", "subfolder": "", "start_s": 0.2, "end_s": 1.6}],
+                "output_filename": "proj_video",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "project": {
+                    "project_name": "My Cut Project",
+                    "sources": [{"filename": "src_life.mp4", "subfolder": ""}],
+                    "trim_drafts": {"/src_life.mp4": {"in_s": 0.2, "out_s": 1.6, "mute": False}},
+                    "segments": [{"filename": "src_life.mp4", "subfolder": "", "start_s": 0.2, "end_s": 1.6}],
+                },
+            },
+        )
+        assert render_resp.status_code == 200
+        done = _wait_render(client, render_resp.json()["render_id"])
+        assert done["status"] == "success"
+
+        # List projects & load from output
+        list_resp = client.get("/video-editor/projects")
+        assert list_resp.status_code == 200
+        out_projs = list_resp.json()["output_projects"]
+        assert len(out_projs) == 1
+        assert out_projs[0]["name"] == "My Cut Project"
+        assert out_projs[0]["project_filename"] == "proj_video.fhproj.json"
+
+        load_resp = client.get("/video-editor/projects/from-output?filename=proj_video.mp4&subfolder=edited")
+        assert load_resp.status_code == 200
+        loaded = load_resp.json()
+        assert loaded["source_kind"] == "output_file"
+        assert loaded["missing_files"] == []
+        assert len(loaded["resolved_sources"]) == 1
+        assert loaded["project"]["segments"][0]["start_s"] == 0.2
+
+        dl_proj_resp = client.get(
+            "/video-editor/projects/from-output/download?filename=proj_video.mp4&subfolder=edited"
+        )
+        assert dl_proj_resp.status_code == 200
+        assert dl_proj_resp.json()["project_name"] == "My Cut Project"
+
+        # Rename output renames .fhproj.json sidecar too
+        ren_resp = client.post(
+            "/outputs/proj_video.mp4/rename?subfolder=edited",
+            json={"new_name": "renamed_proj"},
+        )
+        assert ren_resp.status_code == 200
+        assert not (outputs / "edited" / "proj_video.fhproj.json").exists()
+        assert (outputs / "edited" / "renamed_proj.fhproj.json").is_file()
+
+        # Delete output deletes .fhproj.json sidecar too
+        del_resp = client.delete("/outputs/renamed_proj.mp4?subfolder=edited")
+        assert del_resp.status_code == 200
+        assert not (outputs / "edited" / "renamed_proj.fhproj.json").exists()
+
+
+def test_video_editor_sqlite_drafts_autosave_and_import_missing(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    c1 = outputs / "c1.mp4"
+    c2 = outputs / "c2.mp4"
+    _make_sample_video(c1, duration_s=2.0, with_audio=True)
+    _make_sample_video(c2, duration_s=2.0, with_audio=True)
+
+    proj_payload = {
+        "project_name": "Draft One",
+        "sources": [
+            {"filename": "c1.mp4", "subfolder": ""},
+            {"filename": "c2.mp4", "subfolder": ""},
+        ],
+        "trim_drafts": {"/c1.mp4": {"in_s": 0.1, "out_s": 1.2, "mute": False}},
+        "segments": [
+            {"filename": "c1.mp4", "subfolder": "", "start_s": 0.1, "end_s": 1.2, "mute": False},
+            {"filename": "c2.mp4", "subfolder": "", "start_s": 0.0, "end_s": 1.5, "mute": True},
+        ],
+    }
+
+    with TestClient(app) as client:
+        # Autosave put / list / clear
+        auto_resp = client.put("/video-editor/autosave", json=proj_payload)
+        assert auto_resp.status_code == 200
+        assert auto_resp.json()["source_kind"] == "autosave"
+
+        save_resp = client.post(
+            "/video-editor/projects",
+            json={"name": "Draft One", "project": proj_payload},
+        )
+        assert save_resp.status_code == 200
+        draft_id = save_resp.json()["project_id"]
+
+        listed = client.get("/video-editor/projects").json()
+        assert listed["autosave"] is not None
+        assert len(listed["drafts"]) == 1
+        assert listed["drafts"][0]["name"] == "Draft One"
+
+        # Delete one source clip and verify missing_files detection on load & manual import
+        c2.unlink()
+
+        load_draft = client.get(f"/video-editor/projects/{draft_id}")
+        assert load_draft.status_code == 200
+        ld = load_draft.json()
+        assert len(ld["resolved_sources"]) == 1
+        assert ld["resolved_sources"][0]["filename"] == "c1.mp4"
+        assert len(ld["missing_files"]) == 1
+        assert ld["missing_files"][0]["filename"] == "c2.mp4"
+        assert len(ld["project"]["segments"]) == 1
+
+        imp_resp = client.post("/video-editor/projects/import", json={"project": proj_payload})
+        assert imp_resp.status_code == 200
+        assert imp_resp.json()["source_kind"] == "imported"
+        assert len(imp_resp.json()["missing_files"]) == 1
+
+        # Clear autosave & delete draft
+        assert client.delete("/video-editor/autosave").status_code == 200
+        assert client.delete(f"/video-editor/projects/{draft_id}").status_code == 200
+        listed_after = client.get("/video-editor/projects").json()
+        assert listed_after["autosave"] is None
+        assert listed_after["drafts"] == []

@@ -28,6 +28,7 @@ import {
   PanelRight,
   Pencil,
   PlayCircle,
+  Scissors,
   Search,
   Settings,
   Star,
@@ -119,6 +120,8 @@ interface Props {
   onRevealInFolder?: (o: OutputFile) => void;
   onRenameOutput?: (o: LibraryItem, newName: string) => Promise<LibraryItem | null>;
   onOpenExport?: (items: OutputFile[]) => void;
+  onEditVideos?: (videos: OutputFile[]) => void;
+  onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
   onChanged?: () => void;
   activeJobsBar?: React.ReactNode;
 }
@@ -320,6 +323,8 @@ export default function OutputsLibraryView({
   onRevealInFolder,
   onRenameOutput,
   onOpenExport,
+  onEditVideos,
+  onRestoreEditorProject,
   onChanged,
   activeJobsBar,
 }: Props) {
@@ -1457,6 +1462,10 @@ export default function OutputsLibraryView({
     () => items.filter((it) => selectedMulti.has(keyOf(it))),
     [items, selectedMulti]
   );
+  const selectedVideoItems = useMemo(
+    () => selectedMultiItems.filter((it) => isVideoFile(it.filename)),
+    [selectedMultiItems]
+  );
   const showBatchInInspector = inspectorOpen && selecting && selectedMultiItems.length > 0;
 
   const canRefSelected =
@@ -2255,6 +2264,22 @@ export default function OutputsLibraryView({
                   </button>
                 )}
 
+                {onEditVideos && selectedVideoItems.length >= 1 && (
+                  <button
+                    type="button"
+                    disabled={batchBusy !== null}
+                    onClick={() => {
+                      onEditVideos(selectedVideoItems);
+                      exitSelect();
+                    }}
+                    title={t.libraryEditVideosTooltip}
+                    className="flex items-center gap-1.5 rounded-lg border border-accent/60 bg-accent/20 px-3 py-1 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/30 disabled:opacity-40"
+                  >
+                    <Scissors size={11} />
+                    {format(t.libraryEditVideos, selectedVideoItems.length)}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={selectedMulti.size === 0 || batchBusy !== null}
@@ -2480,6 +2505,16 @@ export default function OutputsLibraryView({
                           <Maximize2 size={13} />
                         </button>
                       )}
+                      {onEditVideos && isVideoFile(selectedItem.filename) && (
+                        <button
+                          type="button"
+                          onClick={() => onEditVideos([selectedItem])}
+                          title={t.libraryEditVideo}
+                          className="rounded-md border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-accent-hover"
+                        >
+                          <Scissors size={13} />
+                        </button>
+                      )}
                       {canRefSelected && (
                         <button
                           type="button"
@@ -2572,6 +2607,7 @@ export default function OutputsLibraryView({
                         : undefined
                     }
                     onOpenInHistory={onOpenInHistory}
+                    onRestoreEditorProject={onRestoreEditorProject}
                   />
                 </div>
               </>

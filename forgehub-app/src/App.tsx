@@ -3,6 +3,8 @@ import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useS
 import {
   BatchNotesMode,
   BatchRecord,
+  EditorProjectLoadResponse,
+  EditorProjectSummary,
   EnhancerEngine,
   ForgeHubClient,
   ForgeHubSettings,
@@ -28,6 +30,17 @@ import OutputThumb, { isAudioFile, isVideoFile } from "./components/OutputThumb"
 import RecipeForm from "./components/RecipeForm";
 import SettingsDialog, { SettingsSection } from "./components/SettingsDialog";
 import Sidebar from "./components/Sidebar";
+import RestoreProjectConfirmModal from "./components/editor/RestoreProjectConfirmModal";
+import VideoEditorView from "./components/editor/VideoEditorView";
+import {
+  buildEditorProjectPayload,
+  clipKey,
+  createDefaultExportSettings,
+  type EditorExportSettings,
+  makeSegmentId,
+  type TimelineSegment,
+  type TrimDraft,
+} from "./components/editor/types";
 import { LangContext, Language, format, getStoredLang, storeLang, useT } from "./i18n";
 
 interface PendingImport {
@@ -508,6 +521,138 @@ export default function App() {
   }, []);
   const [libraryFilters, setLibraryFilters] = useState<LibraryFilters>(DEFAULT_LIBRARY_FILTERS);
   const [libraryFacets, setLibraryFacets] = useState<LibraryFacetsResponse | null>(null);
+  const [editorSources, setEditorSources] = useState<OutputFile[]>([]);
+  const [editorActiveKey, setEditorActiveKey] = useState<string | null>(null);
+  const [editorSegments, setEditorSegments] = useState<TimelineSegment[]>([]);
+  const [editorTrimDrafts, setEditorTrimDrafts] = useState<Record<string, TrimDraft>>({});
+  const [editorExportSettings, setEditorExportSettings] = useState<EditorExportSettings>(
+    createDefaultExportSettings
+  );
+  const [editorActiveProjectId, setEditorActiveProjectId] = useState<string | null>(null);
+  const [editorActiveProjectName, setEditorActiveProjectName] = useState("");
+  const [editorAutosaveSummary, setEditorAutosaveSummary] = useState<EditorProjectSummary | null>(
+    null
+  );
+  const [editorMissingFilesNotice, setEditorMissingFilesNotice] = useState<string[]>([]);
+  const [pendingRestoreProject, setPendingRestoreProject] =
+    useState<EditorProjectLoadResponse | null>(null);
+
+  const openVideosInEditor = useCallback(
+    (videos: OutputFile[]) => {
+      const onlyVideos = videos.filter((v) => isVideoFile(v.filename));
+      if (onlyVideos.length === 0) return;
+      setEditorSources((prev) => {
+        const existing = new Set(prev.map(clipKey));
+        const added = onlyVideos.filter((v) => !existing.has(clipKey(v)));
+        return [...prev, ...added];
+      });
+      setEditorActiveKey(clipKey(onlyVideos[0]));
+      setGalleryOpen(false);
+      setLightboxState(null);
+      setAppMode("editor");
+    },
+    [setAppMode]
+  );
+
+  const applyRestoredEditorProject = useCallback(
+    (loaded: EditorProjectLoadResponse, strategy: "replace" | "append") => {
+      const resolvedMap = new Map<string, OutputFile>();
+      for (const src of loaded.resolved_sources) {
+        resolvedMap.set(clipKey(src), src);
+      }
+
+      const nextSegs: TimelineSegment[] = [];
+      for (const s of loaded.project.segments) {
+        const k = clipKey({ filename: s.filename, subfolder: s.subfolder || "" });
+        const src = resolvedMap.get(k);
+        if (!src) continue;
+        const startS = Math.max(0, Number(s.start_s || 0));
+        const endS =
+          typeof s.end_s === "number" && s.end_s > startS ? Number(s.end_s) : startS + 0.05;
+        nextSegs.push({
+          id: makeSegmentId(),
+          sourceKey: k,
+          source: src,
+          startS,
+          endS,
+          mute: Boolean(s.mute),
+        });
+      }
+
+      const importedDrafts: Record<string, TrimDraft> = {};
+      for (const [k, d] of Object.entries(loaded.project.trim_drafts || {})) {
+        importedDrafts[k] = {
+          inS: Math.max(0, Number(d.in_s || 0)),
+          outS: Math.max(0, Number(d.out_s || 0)),
+          mute: Boolean(d.mute),
+        };
+      }
+
+      if (strategy === "replace") {
+        setEditorSources(loaded.resolved_sources);
+        setEditorSegments(nextSegs);
+        setEditorTrimDrafts(importedDrafts);
+        const actKey = loaded.project.active_source
+          ? clipKey(loaded.project.active_source)
+          : null;
+        setEditorActiveKey(
+          actKey && resolvedMap.has(actKey)
+            ? actKey
+            : loaded.resolved_sources[0]
+            ? clipKey(loaded.resolved_sources[0])
+            : null
+        );
+        setEditorExportSettings({
+          ...createDefaultExportSettings(),
+          ...(loaded.project.export_settings || {}),
+        });
+        setEditorActiveProjectId(loaded.source_kind === "draft" ? loaded.project_id ?? null : null);
+        setEditorActiveProjectName(loaded.name || loaded.project.project_name || "");
+      } else {
+        setEditorSources((prev) => {
+          const existing = new Set(prev.map(clipKey));
+          return [...prev, ...loaded.resolved_sources.filter((s) => !existing.has(clipKey(s)))];
+        });
+        setEditorSegments((prev) => [...prev, ...nextSegs]);
+        setEditorTrimDrafts((prev) => ({ ...importedDrafts, ...prev }));
+        setEditorActiveKey((prev) =>
+          prev || (loaded.resolved_sources[0] ? clipKey(loaded.resolved_sources[0]) : null)
+        );
+      }
+
+      setEditorMissingFilesNotice(
+        loaded.missing_files.map((m) => (m.subfolder ? `${m.subfolder}/${m.filename}` : m.filename))
+      );
+      setPendingRestoreProject(null);
+      setGalleryOpen(false);
+      setLightboxState(null);
+      setAppMode("editor");
+    },
+    [setAppMode]
+  );
+
+  const requestRestoreEditorProject = useCallback(
+    (loaded: EditorProjectLoadResponse) => {
+      if (editorSources.length === 0 && editorSegments.length === 0) {
+        applyRestoredEditorProject(loaded, "replace");
+        return;
+      }
+      setPendingRestoreProject(loaded);
+    },
+    [editorSources.length, editorSegments.length, applyRestoredEditorProject]
+  );
+
+  const restoreProjectFromOutput = useCallback(
+    async (o: OutputFile) => {
+      try {
+        const loaded = await client.loadEditorProjectFromOutput(o);
+        requestRestoreEditorProject(loaded);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client, requestRestoreEditorProject]
+  );
   const [reindexing, setReindexing] = useState(false);
   const [reindexNotice, setReindexNotice] = useState<string | null>(null);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
@@ -928,6 +1073,16 @@ export default function App() {
 
     setLightboxState(null);
     setPreviewKey(null);
+    setEditorSources([]);
+    setEditorActiveKey(null);
+    setEditorSegments([]);
+    setEditorTrimDrafts({});
+    setEditorExportSettings(createDefaultExportSettings());
+    setEditorActiveProjectId(null);
+    setEditorActiveProjectName("");
+    setEditorAutosaveSummary(null);
+    setEditorMissingFilesNotice([]);
+    setPendingRestoreProject(null);
     setJobTexts({});
     setError("");
     setDataDirVersion((n) => n + 1);
@@ -1010,6 +1165,16 @@ export default function App() {
     setOutputsTotal(0);
     setPreviewKey(null);
     setLightboxState(null);
+    setEditorSources([]);
+    setEditorActiveKey(null);
+    setEditorSegments([]);
+    setEditorTrimDrafts({});
+    setEditorExportSettings(createDefaultExportSettings());
+    setEditorActiveProjectId(null);
+    setEditorActiveProjectName("");
+    setEditorAutosaveSummary(null);
+    setEditorMissingFilesNotice([]);
+    setPendingRestoreProject(null);
     setActiveJobs([]);
     setActiveBatches([]);
     prevActiveIdsRef.current = new Set();
@@ -1035,6 +1200,53 @@ export default function App() {
   }, [appMode, outputsRefreshToken, libraryRefreshToken, dataDirVersion, refreshLibraryFacets]);
 
   useEffect(() => {
+    let active = true;
+    client
+      .listEditorProjects()
+      .then((res) => {
+        if (active) setEditorAutosaveSummary(res.autosave ?? null);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, dataDirVersion]);
+
+  useEffect(() => {
+    if (editorSources.length === 0 && editorSegments.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const payload = buildEditorProjectPayload({
+        projectName:
+          editorActiveProjectName || editorExportSettings.output_filename || "Autosave",
+        sources: editorSources,
+        activeKey: editorActiveKey,
+        trimDrafts: editorTrimDrafts,
+        segments: editorSegments,
+        exportSettings: editorExportSettings,
+      });
+      client
+        .saveEditorAutosave(payload)
+        .then((summary) => {
+          if (mountedRef.current) setEditorAutosaveSummary(summary);
+        })
+        .catch(() => {
+          /* ignore transient autosave errors */
+        });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    client,
+    editorSources,
+    editorActiveKey,
+    editorTrimDrafts,
+    editorSegments,
+    editorExportSettings,
+    editorActiveProjectName,
+  ]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
         if (e.key === "1") {
@@ -1043,6 +1255,9 @@ export default function App() {
         } else if (e.key === "2") {
           e.preventDefault();
           setAppMode("outputs");
+        } else if (e.key === "3") {
+          e.preventDefault();
+          setAppMode("editor");
         }
       }
     };
@@ -1585,6 +1800,7 @@ export default function App() {
           mode={appMode}
           onModeChange={setAppMode}
           favoritesCount={libraryFacets?.favorites}
+          editorCount={editorSources.length}
           workflows={workflows}
           selectedId={selectedId}
           onSelect={selectWorkflow}
@@ -1596,11 +1812,12 @@ export default function App() {
           collapsedGroups={collapsedGroups}
           onToggleGroup={toggleCollapsedGroup}
         />
-      ) : (
+      ) : appMode === "outputs" ? (
         <LibrarySidebar
           mode={appMode}
           onModeChange={setAppMode}
           endpointId={endpointId}
+          editorCount={editorSources.length}
           facets={libraryFacets}
           filters={libraryFilters}
           onUpdateFilters={updateLibraryFilters}
@@ -1620,9 +1837,62 @@ export default function App() {
           onRenameCollection={handleRenameCollection}
           onDeleteCollection={handleDeleteCollection}
         />
-      )}
+      ) : null}
 
-      {appMode === "outputs" ? (
+      {appMode === "editor" ? (
+        <VideoEditorView
+          mode={appMode}
+          onModeChange={setAppMode}
+          favoritesCount={libraryFacets?.favorites}
+          client={client}
+          endpointId={endpointId}
+          sources={editorSources}
+          setSources={setEditorSources}
+          activeKey={editorActiveKey}
+          setActiveKey={setEditorActiveKey}
+          segments={editorSegments}
+          setSegments={setEditorSegments}
+          trimDrafts={editorTrimDrafts}
+          setTrimDrafts={setEditorTrimDrafts}
+          exportSettings={editorExportSettings}
+          setExportSettings={setEditorExportSettings}
+          activeProjectId={editorActiveProjectId}
+          setActiveProjectId={setEditorActiveProjectId}
+          activeProjectName={editorActiveProjectName}
+          setActiveProjectName={setEditorActiveProjectName}
+          autosaveSummary={editorAutosaveSummary}
+          missingFilesNotice={editorMissingFilesNotice}
+          onDismissMissingFiles={() => setEditorMissingFilesNotice([])}
+          onRequestRestoreProject={requestRestoreEditorProject}
+          activeJobsCount={activeJobs.length}
+          historyOpen={historyOpen}
+          onToggleHistory={() => setHistoryOpen((o) => !o)}
+          settingsOpen={settingsOpen}
+          onOpenSettings={() => { setSettingsInitialSection(null); setSettingsOpen(true); }}
+          activeJobsBar={activeJobsBarNode}
+          onOutputsChanged={() => {
+            void refreshHeroOutputs();
+            void refreshLibraryFacets();
+            setOutputsRefreshToken((n) => n + 1);
+            setLibraryRefreshToken((n) => n + 1);
+          }}
+          onOpenExport={(targetItems) =>
+            setExportModalState({
+              open: true,
+              scope: "items",
+              items: targetItems,
+            })
+          }
+          onRevealInFolder={(o) => void revealOutputFile(o)}
+          onViewInOutputs={(targetSub) => {
+            updateLibraryFilters({
+              ...DEFAULT_LIBRARY_FILTERS,
+              subfolder: targetSub || "",
+            });
+            setAppMode("outputs");
+          }}
+        />
+      ) : appMode === "outputs" ? (
         <OutputsLibraryView
           client={client}
           facets={libraryFacets}
@@ -1689,6 +1959,8 @@ export default function App() {
               collectionId: libraryFilters.collectionId || undefined,
             })
           }
+          onEditVideos={openVideosInEditor}
+          onRestoreEditorProject={restoreProjectFromOutput}
           onChanged={() => {
             void refreshHeroOutputs();
             void refreshLibraryFacets();
@@ -2143,6 +2415,8 @@ export default function App() {
         }}
         onCancelJob={cancelJob}
         onRevealInFolder={(o) => void revealOutputFile(o)}
+        onEditVideo={(o) => openVideosInEditor([o])}
+        onRestoreEditorProject={restoreProjectFromOutput}
         onToggleFavorite={async (o) => {
           await toggleOutputFavorite(o);
         }}
@@ -2222,6 +2496,16 @@ export default function App() {
         collections={libraryFacets?.collections ?? []}
         initialCollectionId={exportModalState.collectionId}
         onClose={() => setExportModalState((prev) => ({ ...prev, open: false }))}
+      />
+
+      <RestoreProjectConfirmModal
+        pending={pendingRestoreProject}
+        onConfirm={(strategy) => {
+          if (pendingRestoreProject) {
+            applyRestoredEditorProject(pendingRestoreProject, strategy);
+          }
+        }}
+        onCancel={() => setPendingRestoreProject(null)}
       />
     </div>
     </LangContext.Provider>

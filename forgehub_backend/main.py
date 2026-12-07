@@ -19,7 +19,7 @@ import copy
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from forgehub_backend import config as cfg
@@ -37,7 +37,9 @@ from forgehub_backend.files import (
     cleanup_storage_files,
     delete_output_file,
     export_output_files,
+    find_project_path_for,
     get_storage_cleanup_summary,
+    is_sidecar_filename,
     output_path,
     read_output_file,
     rename_output_file,
@@ -58,6 +60,12 @@ from forgehub_backend.models import (
     CollectionCreateRequest,
     CollectionItemsRequest,
     CollectionUpdateRequest,
+    EditorProjectImportRequest,
+    EditorProjectListResponse,
+    EditorProjectLoadResponse,
+    EditorProjectPayload,
+    EditorProjectSaveRequest,
+    EditorProjectSummary,
     EnhancePromptRequest,
     EnhancePromptResponse,
     ExecuteRequest,
@@ -81,10 +89,23 @@ from forgehub_backend.models import (
     RevealOutputRequest,
     RevealOutputResponse,
     UpdateEndpointWorkersRequest,
+    VideoProbeItem,
+    VideoProbeRequest,
+    VideoProbeResponse,
+    VideoRenderRequest,
+    VideoRenderStatus,
     WorkflowListResponse,
     WorkflowMeta,
 )
 from forgehub_backend.prompt_enhancer import enhance_prompt
+from forgehub_backend.video_editor import (
+    VIDEO_RENDER_MANAGER,
+    extract_project_stats,
+    list_output_file_projects,
+    load_project_from_output,
+    probe_video,
+    resolve_editor_project,
+)
 from forgehub_backend.workflow_catalog import WorkflowCatalog
 from forgehub_backend.wildcard_sync import start_wildcard_sync
 from forgehub_backend.workflow_sync import start_workflow_sync
@@ -145,9 +166,11 @@ async def lifespan(app: FastAPI):
     backend = get_backend()
     app.state.backend = backend
     await _initialize_storage_runtime(catalog, backend)
+    await asyncio.to_thread(VIDEO_RENDER_MANAGER.cleanup_expired_renders)
     try:
         yield
     finally:
+        VIDEO_RENDER_MANAGER.close()
         await CHAT_PROXY.close()
         backend = getattr(app.state, "backend", None)
         if backend is not None and hasattr(backend, "close"):
@@ -1106,7 +1129,7 @@ async def list_outputs(
 
     candidates: list[tuple[Path, Any]] = []
     for p in base.rglob("*"):
-        if not p.is_file() or p.name.startswith(".") or p.name.endswith(".meta.json"):
+        if not p.is_file() or p.name.startswith(".") or is_sidecar_filename(p.name):
             continue
         if kind_norm and _output_kind(p.name) != kind_norm:
             continue
@@ -1182,7 +1205,7 @@ async def outputs_meta(limit: int = 30):
         return {"entries": []}
     entries = []
     for p in sorted(base.rglob("*"), key=lambda x: x.stat().st_mtime, reverse=True):
-        if not p.is_file() or p.name.startswith(".") or p.name.endswith(".meta.json"):
+        if not p.is_file() or p.name.startswith(".") or is_sidecar_filename(p.name):
             continue
         meta = read_output_meta(p)
         if not meta:
@@ -1226,23 +1249,40 @@ async def output_job(filename: str, subfolder: str = "") -> OutputJobResponse:
     backend = getattr(app.state, "backend", None)
     store = backend.store if backend is not None and hasattr(backend, "store") else JobStore()
 
+    proj_filename: str | None = None
+    try:
+        file_path = output_path(filename, sub, "output")
+    except (FileNotFoundError, ValueError):
+        file_path = None
+    if file_path is not None and file_path.is_file():
+        proj_path = find_project_path_for(file_path)
+        if proj_path is not None:
+            proj_filename = proj_path.name
+
     rec = await asyncio.to_thread(store.find_job_by_output, filename, sub, True)
     if rec is not None:
-        return OutputJobResponse(source="job_store", job=rec)
+        return OutputJobResponse(
+            source="job_store",
+            job=rec,
+            has_editor_project=proj_filename is not None,
+            project_filename=proj_filename,
+        )
 
-    try:
-        path = output_path(filename, sub, "output")
-    except (FileNotFoundError, ValueError):
+    if file_path is None or not file_path.is_file():
         return OutputJobResponse(source="none", job=None)
-    if not path.is_file():
-        return OutputJobResponse(source="none", job=None)
+    path = file_path
 
     meta = await asyncio.to_thread(read_output_meta, path)
     if meta is None:
-        return OutputJobResponse(source="none", job=None)
+        return OutputJobResponse(
+            source="none",
+            job=None,
+            has_editor_project=proj_filename is not None,
+            project_filename=proj_filename,
+        )
 
     wf_id = str(meta.get("workflow") or "unknown")
-    wf_name = wf_id
+    wf_name = str(meta.get("workflow_name") or wf_id)
     catalog = getattr(app.state, "catalog", None)
     if catalog is not None:
         wf_res = catalog.get_workflow(wf_id)
@@ -1295,42 +1335,54 @@ async def output_job(filename: str, subfolder: str = "") -> OutputJobResponse:
         files_total=1,
         outputs=[out],
     )
-    return OutputJobResponse(source="embedded_meta", job=synthetic)
+    return OutputJobResponse(
+        source="embedded_meta",
+        job=synthetic,
+        has_editor_project=proj_filename is not None,
+        project_filename=proj_filename,
+    )
+
+
+def _media_mime_type(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    mime_map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".mkv": "video/x-matroska",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+    }
+    return mime_map.get(ext, "application/octet-stream")
 
 
 @app.get("/outputs/{filename}")
-async def output_proxy(request: Request, filename: str, subfolder: str = "", type: str = "output"):
+async def output_proxy(
+    filename: str,
+    subfolder: str = "",
+    type: str = "output",
+    download: bool = False,
+):
     try:
-        data = read_output_file(filename, subfolder, type)
-        content_type = "application/octet-stream"
-        if filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
-            content_type = "image/" + filename.split(".")[-1].lower()
-        elif filename.lower().endswith((".mp4", ".webm", ".mov")):
-            content_type = "video/" + filename.split(".")[-1].lower()
-        elif filename.lower().endswith((".mp3", ".wav", ".ogg", ".flac")):
-            content_type = "audio/" + filename.split(".")[-1].lower()
-        range_header = request.headers.get("range")
-        if range_header and range_header.startswith("bytes="):
-            import re
-            m = re.match(r"bytes=(\d*)-(\d*)", range_header)
-            if m:
-                start = int(m.group(1)) if m.group(1) else 0
-                end = int(m.group(2)) if m.group(2) else len(data) - 1
-                end = min(end, len(data) - 1)
-                if start <= end:
-                    return Response(
-                        content=data[start : end + 1],
-                        status_code=206,
-                        media_type=content_type,
-                        headers={
-                            "Content-Range": f"bytes {start}-{end}/{len(data)}",
-                            "Accept-Ranges": "bytes",
-                            "Content-Length": str(end - start + 1),
-                        },
-                    )
-        return Response(content=data, media_type=content_type, headers={"Accept-Ranges": "bytes"})
+        path = output_path(filename, subfolder, type)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Output not found")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Output not found")
+    return FileResponse(
+        path=path,
+        media_type=_media_mime_type(path.name),
+        filename=path.name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+    )
 
 
 @app.get("/outputs/{filename}/thumb")
@@ -1701,6 +1753,229 @@ async def delete_output(filename: str, subfolder: str = ""):
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Output not found")
     _get_store().delete_media_item(filename, subfolder)
+    return {"ok": True}
+
+
+@app.post("/video-editor/probe")
+async def video_editor_probe(body: VideoProbeRequest) -> VideoProbeResponse:
+    def _probe_all() -> list[VideoProbeItem]:
+        results: list[VideoProbeItem] = []
+        for item in body.items:
+            sub = (item.subfolder or "").replace("\\", "/").strip("/")
+            try:
+                path = output_path(item.filename, sub, "output")
+            except (FileNotFoundError, ValueError) as exc:
+                results.append(
+                    VideoProbeItem(
+                        filename=item.filename,
+                        subfolder=sub,
+                        error=str(exc),
+                    )
+                )
+                continue
+            info = probe_video(path, filename=item.filename, subfolder=sub)
+            results.append(VideoProbeItem(**info))
+        return results
+
+    probed = await asyncio.to_thread(_probe_all)
+    return VideoProbeResponse(items=probed)
+
+
+@app.post("/video-editor/render")
+async def video_editor_render(body: VideoRenderRequest) -> VideoRenderStatus:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    try:
+        return await asyncio.to_thread(
+            VIDEO_RENDER_MANAGER.start_render,
+            body,
+            store=store,
+            workflow_names=wf_names,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/video-editor/jobs/{render_id}")
+async def video_editor_status(render_id: str) -> VideoRenderStatus:
+    status = VIDEO_RENDER_MANAGER.get_status(render_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return status
+
+
+@app.post("/video-editor/jobs/{render_id}/cancel")
+async def video_editor_cancel(render_id: str) -> VideoRenderStatus:
+    status = VIDEO_RENDER_MANAGER.cancel(render_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return status
+
+
+@app.get("/video-editor/jobs/{render_id}/download")
+async def video_editor_download(render_id: str):
+    res = VIDEO_RENDER_MANAGER.get_download_path(render_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Rendered file not available")
+    path, fname = res
+    return FileResponse(
+        path=path,
+        media_type=_media_mime_type(fname),
+        filename=fname,
+        content_disposition_type="attachment",
+    )
+
+
+@app.get("/video-editor/jobs/{render_id}/project")
+async def video_editor_job_project_download(render_id: str):
+    res = VIDEO_RENDER_MANAGER.get_project_download_path(render_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Project file not available")
+    path, fname = res
+    return FileResponse(
+        path=path,
+        media_type="application/json",
+        filename=fname,
+        content_disposition_type="attachment",
+    )
+
+
+@app.get("/video-editor/projects")
+async def video_editor_list_projects() -> EditorProjectListResponse:
+    store = _get_store()
+    autosave_raw, drafts_raw = await asyncio.to_thread(store.list_editor_projects)
+    output_projects = await asyncio.to_thread(list_output_file_projects)
+    return EditorProjectListResponse(
+        autosave=EditorProjectSummary(**autosave_raw) if autosave_raw else None,
+        drafts=[EditorProjectSummary(**d) for d in drafts_raw],
+        output_projects=output_projects,
+    )
+
+
+@app.post("/video-editor/projects")
+async def video_editor_save_project(body: EditorProjectSaveRequest) -> EditorProjectSummary:
+    store = _get_store()
+    seg_count, total_dur, thumb_fn, thumb_sub = extract_project_stats(body.project)
+    payload = body.project.model_dump()
+    payload["project_name"] = body.name.strip()
+    payload["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        saved = await asyncio.to_thread(
+            store.save_editor_project,
+            name=body.name,
+            project=payload,
+            project_id=body.project_id,
+            is_autosave=False,
+            thumbnail_filename=thumb_fn,
+            thumbnail_subfolder=thumb_sub,
+            segment_count=seg_count,
+            total_duration_s=total_dur,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return EditorProjectSummary(**saved)
+
+
+@app.put("/video-editor/autosave")
+async def video_editor_save_autosave(body: EditorProjectPayload) -> EditorProjectSummary:
+    store = _get_store()
+    seg_count, total_dur, thumb_fn, thumb_sub = extract_project_stats(body)
+    payload = body.model_dump()
+    payload["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    saved = await asyncio.to_thread(
+        store.save_editor_project,
+        name=body.project_name or "Autosave",
+        project=payload,
+        is_autosave=True,
+        thumbnail_filename=thumb_fn,
+        thumbnail_subfolder=thumb_sub,
+        segment_count=seg_count,
+        total_duration_s=total_dur,
+    )
+    return EditorProjectSummary(**saved)
+
+
+@app.delete("/video-editor/autosave")
+async def video_editor_clear_autosave():
+    store = _get_store()
+    await asyncio.to_thread(store.delete_editor_project, store.AUTOSAVE_PROJECT_ID)
+    return {"ok": True}
+
+
+@app.get("/video-editor/projects/from-output")
+async def video_editor_load_from_output(
+    filename: str,
+    subfolder: str = "",
+) -> EditorProjectLoadResponse:
+    try:
+        return await asyncio.to_thread(load_project_from_output, filename, subfolder)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/video-editor/projects/from-output/download")
+async def video_editor_download_from_output(filename: str, subfolder: str = ""):
+    sub = (subfolder or "").replace("\\", "/").strip("/")
+    try:
+        video_path = output_path(filename, sub, "output")
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status_code=404, detail="Output not found")
+    if not video_path.is_file():
+        raise HTTPException(status_code=404, detail="Output not found")
+    proj_path = find_project_path_for(video_path)
+    if proj_path is None or not proj_path.is_file():
+        raise HTTPException(status_code=404, detail="No project file found for this video")
+    return FileResponse(
+        path=proj_path,
+        media_type="application/json",
+        filename=proj_path.name,
+        content_disposition_type="attachment",
+    )
+
+
+@app.post("/video-editor/projects/import")
+async def video_editor_import_project(
+    body: EditorProjectImportRequest,
+) -> EditorProjectLoadResponse:
+    try:
+        return await asyncio.to_thread(
+            resolve_editor_project,
+            body.project,
+            source_kind="imported",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/video-editor/projects/{project_id}")
+async def video_editor_get_project(project_id: str) -> EditorProjectLoadResponse:
+    store = _get_store()
+    rec = await asyncio.to_thread(store.get_editor_project, project_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    kind = "autosave" if rec.get("source_kind") == "autosave" else "draft"
+    try:
+        return await asyncio.to_thread(
+            resolve_editor_project,
+            rec.get("project") or {},
+            project_id=str(rec["project_id"]),
+            name=str(rec["name"]),
+            source_kind=kind,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/video-editor/projects/{project_id}")
+async def video_editor_delete_project(project_id: str):
+    store = _get_store()
+    deleted = await asyncio.to_thread(store.delete_editor_project, project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Project not found")
     return {"ok": True}
 
 

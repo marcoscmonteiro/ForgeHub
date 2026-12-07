@@ -463,6 +463,106 @@ export interface Translations {
   storageCleanupPreservedDone: string;
   libraryCleanupPreset: string;
   libraryExcludeFavoritesChip: string;
+
+  // Video Editor
+  modeEditor: string;
+  editorTitle: string;
+  editorSources: string;
+  editorAddFromOutputs: string;
+  editorAddAllFull: string;
+  editorEmptyTitle: string;
+  editorEmptyHint: string;
+  editorGoToOutputs: string;
+  editorTrimIn: string;
+  editorTrimOut: string;
+  editorSetIn: string;
+  editorSetOut: string;
+  editorResetTrim: string;
+  editorPlaySelection: string;
+  editorStepBack: string;
+  editorStepForward: string;
+  editorSelectedDuration: string;
+  editorAddCutToTimeline: string;
+  editorAddFullToTimeline: string;
+  editorUpdateSegment: string;
+  editorCancelEditSegment: string;
+  editorMuteSegment: string;
+  editorTimelineTitle: string;
+  editorTimelineEmpty: string;
+  editorTimelineTotal: string;
+  editorClearTimeline: string;
+  editorExportTitle: string;
+  editorFilename: string;
+  editorSaveToOutputs: string;
+  editorSubfolder: string;
+  editorDownloadFile: string;
+  editorDestinationRequired: string;
+  editorModeLabel: string;
+  editorModeReencode: string;
+  editorModeCopy: string;
+  editorFormatLabel: string;
+  editorQualityLabel: string;
+  editorQualityHigh: string;
+  editorQualityBalanced: string;
+  editorQualityCompact: string;
+  editorResolutionLabel: string;
+  editorResolutionAuto: string;
+  editorResolutionFirst: string;
+  editorFitLabel: string;
+  editorFitContain: string;
+  editorFitCover: string;
+  editorIncludeAudio: string;
+  editorExportBtn: string;
+  editorRendering: string;
+  editorRenderDone: string;
+  editorRenderCancelled: string;
+  editorOpenInOutputs: string;
+  editorExportToFolder: string;
+  editorRevealFile: string;
+  editorDuplicateSegment: string;
+  editorMoveLeft: string;
+  editorMoveRight: string;
+  editorRemoveSource: string;
+  editorNoAudioTrack: string;
+  libraryEditVideos: string;
+  libraryEditVideo: string;
+  libraryEditVideosTooltip: string;
+  editorModeTrimClip: string;
+  editorModeSequencePreview: string;
+  editorPreviewSequenceBtn: string;
+  editorSequenceSegmentCounter: string;
+  editorSequenceLoop: string;
+  editorSequenceRestart: string;
+  editorSequencePrev: string;
+  editorSequenceNext: string;
+  editorDragToReorder: string;
+  editorEditSegmentCut: string;
+  editorSaveProject: string;
+  editorSaveProjectTitle: string;
+  editorProjectNamePlaceholder: string;
+  editorProjectSaved: string;
+  editorOpenProject: string;
+  editorExportProjectFile: string;
+  editorImportProjectFile: string;
+  editorAutosaveBanner: string;
+  editorAutosaveRestored: string;
+  editorAutosaveSavedAt: string;
+  editorProjectsTabDrafts: string;
+  editorProjectsTabOutputs: string;
+  editorProjectsEmptyDrafts: string;
+  editorProjectsEmptyOutputs: string;
+  editorProjectsAutosaveLabel: string;
+  editorProjectsMissingBadge: string;
+  editorProjectsMissingWarning: string;
+  editorRestoreFromMeta: string;
+  editorDownloadProjectFile: string;
+  editorProjectFileSavedHint: string;
+  editorConfirmRestoreTitle: string;
+  editorConfirmRestoreBody: string;
+  editorConfirmReplace: string;
+  editorConfirmAppend: string;
+  editorProjectDeleteConfirm: string;
+  editorImportInvalidFile: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -889,6 +989,105 @@ export const translations: Record<Language, Translations> = {
     storageCleanupPreservedDone: " {0} favorite(s) preserved.",
     libraryCleanupPreset: "Cleanup: non-fav 30d+",
     libraryExcludeFavoritesChip: "Non-favorites only",
+
+    modeEditor: "Editor",
+    editorTitle: "Video Editor",
+    editorSources: "Selected Clips",
+    editorAddFromOutputs: "Add from Outputs",
+    editorAddAllFull: "Add all to timeline",
+    editorEmptyTitle: "No videos in the editor yet",
+    editorEmptyHint: "Select one or more videos in Outputs (multi-select or inspector) to trim and join them here.",
+    editorGoToOutputs: "Browse Outputs",
+    editorTrimIn: "In",
+    editorTrimOut: "Out",
+    editorSetIn: "Set In (I)",
+    editorSetOut: "Set Out (O)",
+    editorResetTrim: "Reset trim",
+    editorPlaySelection: "Loop selection",
+    editorStepBack: "Step back 1 frame (←)",
+    editorStepForward: "Step forward 1 frame (→)",
+    editorSelectedDuration: "Selection",
+    editorAddCutToTimeline: "Add cut to timeline",
+    editorAddFullToTimeline: "Add full clip",
+    editorUpdateSegment: "Update segment",
+    editorCancelEditSegment: "Cancel edit",
+    editorMuteSegment: "Mute audio",
+    editorTimelineTitle: "Join Sequence",
+    editorTimelineEmpty: "Preview a clip above, mark In / Out points (optional), and add segments to build your video.",
+    editorTimelineTotal: "{0} segment(s) · Total {1}",
+    editorClearTimeline: "Clear sequence",
+    editorExportTitle: "Export Video",
+    editorFilename: "Output filename",
+    editorSaveToOutputs: "Save to Outputs library",
+    editorSubfolder: "Outputs subfolder",
+    editorDownloadFile: "Download file via browser/app",
+    editorDestinationRequired: "Enable 'Save to Outputs' or 'Download' to export.",
+    editorModeLabel: "Processing mode",
+    editorModeReencode: "Normalized (frame-accurate)",
+    editorModeCopy: "Fast stream copy (if compatible)",
+    editorFormatLabel: "Format",
+    editorQualityLabel: "Quality",
+    editorQualityHigh: "High",
+    editorQualityBalanced: "Balanced",
+    editorQualityCompact: "Compact",
+    editorResolutionLabel: "Resolution",
+    editorResolutionAuto: "Auto (max)",
+    editorResolutionFirst: "Match first clip",
+    editorFitLabel: "Aspect fit",
+    editorFitContain: "Contain (letterbox)",
+    editorFitCover: "Cover (center crop)",
+    editorIncludeAudio: "Include audio tracks",
+    editorExportBtn: "Render & Export",
+    editorRendering: "Rendering…",
+    editorRenderDone: "Video rendered successfully!",
+    editorRenderCancelled: "Render cancelled.",
+    editorOpenInOutputs: "View in Outputs",
+    editorExportToFolder: "Export to folder…",
+    editorRevealFile: "Show in folder",
+    editorDuplicateSegment: "Duplicate segment",
+    editorMoveLeft: "Move earlier",
+    editorMoveRight: "Move later",
+    editorRemoveSource: "Remove from sources",
+    editorNoAudioTrack: "No audio",
+    libraryEditVideos: "Cut / Join ({0})",
+    libraryEditVideo: "Cut / Edit video",
+    libraryEditVideosTooltip: "Open selected video(s) in the Video Editor",
+    editorModeTrimClip: "Trim Clip",
+    editorModeSequencePreview: "Preview Assembled",
+    editorPreviewSequenceBtn: "Preview Sequence",
+    editorSequenceSegmentCounter: "Segment {0} / {1}",
+    editorSequenceLoop: "Loop sequence",
+    editorSequenceRestart: "Restart",
+    editorSequencePrev: "Previous segment",
+    editorSequenceNext: "Next segment",
+    editorDragToReorder: "Drag to reorder",
+    editorEditSegmentCut: "Edit cut",
+    editorSaveProject: "Save Project",
+    editorSaveProjectTitle: "Save Video Editor Project",
+    editorProjectNamePlaceholder: "Project name…",
+    editorProjectSaved: "Project saved",
+    editorOpenProject: "Open Project",
+    editorExportProjectFile: "Export .fhproj.json",
+    editorImportProjectFile: "Import .fhproj.json",
+    editorAutosaveBanner: "An autosaved editing session is available ({0} segment(s) · {1}).",
+    editorAutosaveRestored: "Restore autosave",
+    editorAutosaveSavedAt: "Autosaved",
+    editorProjectsTabDrafts: "Saved Drafts ({0})",
+    editorProjectsTabOutputs: "Exported Videos (.fhproj.json) ({0})",
+    editorProjectsEmptyDrafts: "No saved project drafts yet.",
+    editorProjectsEmptyOutputs: "No exported videos with .fhproj.json project files found yet.",
+    editorProjectsAutosaveLabel: "Latest Autosave",
+    editorProjectsMissingBadge: "{0} missing clip(s)",
+    editorProjectsMissingWarning: "Some original source clips from this project are missing from Outputs and were skipped: {0}",
+    editorRestoreFromMeta: "Restore Project in Editor",
+    editorDownloadProjectFile: "Download .fhproj.json",
+    editorProjectFileSavedHint: "Project file saved: {0}",
+    editorConfirmRestoreTitle: "Editor already has an active project",
+    editorConfirmRestoreBody: "Load '{0}' ({1} segment(s) · {2}) by replacing your current workspace or appending to the existing sequence?",
+    editorConfirmReplace: "Replace current project",
+    editorConfirmAppend: "Append to sequence",
+    editorProjectDeleteConfirm: "Delete saved project '{0}'?",
+    editorImportInvalidFile: "Could not import project file: invalid or unsupported .fhproj.json.",
   },
 
   it: {
@@ -1314,6 +1513,105 @@ export const translations: Record<Language, Translations> = {
     storageCleanupPreservedDone: " {0} preferiti conservati.",
     libraryCleanupPreset: "Pulizia: non pref. +30g",
     libraryExcludeFavoritesChip: "Solo non preferiti",
+
+    modeEditor: "Editor",
+    editorTitle: "Editor Video",
+    editorSources: "Clip selezionate",
+    editorAddFromOutputs: "Aggiungi da Output",
+    editorAddAllFull: "Aggiungi tutto alla timeline",
+    editorEmptyTitle: "Nessun video nell'editor",
+    editorEmptyHint: "Seleziona uno o più video in Output (selezione multipla o ispettore) per tagliarli e unirli qui.",
+    editorGoToOutputs: "Sfoglia Output",
+    editorTrimIn: "Inizio",
+    editorTrimOut: "Fine",
+    editorSetIn: "Imposta Inizio (I)",
+    editorSetOut: "Imposta Fine (O)",
+    editorResetTrim: "Ripristina taglio",
+    editorPlaySelection: "Loop selezione",
+    editorStepBack: "Indietro 1 fotogramma (←)",
+    editorStepForward: "Avanti 1 fotogramma (→)",
+    editorSelectedDuration: "Selezione",
+    editorAddCutToTimeline: "Aggiungi taglio alla timeline",
+    editorAddFullToTimeline: "Aggiungi intero",
+    editorUpdateSegment: "Aggiorna segmento",
+    editorCancelEditSegment: "Annulla modifica",
+    editorMuteSegment: "Silenzia audio",
+    editorTimelineTitle: "Sequenza di unione",
+    editorTimelineEmpty: "Guarda l'anteprima sopra, imposta Inizio / Fine (opzionale) e aggiungi i segmenti.",
+    editorTimelineTotal: "{0} segmento/i · Totale {1}",
+    editorClearTimeline: "Svuota sequenza",
+    editorExportTitle: "Esporta Video",
+    editorFilename: "Nome file di output",
+    editorSaveToOutputs: "Salva nella libreria Output",
+    editorSubfolder: "Sottocartella Output",
+    editorDownloadFile: "Scarica file dal browser/app",
+    editorDestinationRequired: "Attiva 'Salva in Output' o 'Scarica' per esportare.",
+    editorModeLabel: "Modalità di elaborazione",
+    editorModeReencode: "Normalizzato (preciso al frame)",
+    editorModeCopy: "Copia diretta veloce (se compatibile)",
+    editorFormatLabel: "Formato",
+    editorQualityLabel: "Qualità",
+    editorQualityHigh: "Alta",
+    editorQualityBalanced: "Bilanciata",
+    editorQualityCompact: "Compatta",
+    editorResolutionLabel: "Risoluzione",
+    editorResolutionAuto: "Auto (massima)",
+    editorResolutionFirst: "Come la prima clip",
+    editorFitLabel: "Adattamento proporzioni",
+    editorFitContain: "Adatta (bande nere)",
+    editorFitCover: "Riempi (ritaglio centrale)",
+    editorIncludeAudio: "Includi tracce audio",
+    editorExportBtn: "Elabora ed Esporta",
+    editorRendering: "Elaborazione…",
+    editorRenderDone: "Video elaborato con successo!",
+    editorRenderCancelled: "Elaborazione annullata.",
+    editorOpenInOutputs: "Vedi in Output",
+    editorExportToFolder: "Esporta in cartella…",
+    editorRevealFile: "Mostra nella cartella",
+    editorDuplicateSegment: "Duplica segmento",
+    editorMoveLeft: "Sposta prima",
+    editorMoveRight: "Sposta dopo",
+    editorRemoveSource: "Rimuovi dalle sorgenti",
+    editorNoAudioTrack: "Senza audio",
+    libraryEditVideos: "Taglia / Unisci ({0})",
+    libraryEditVideo: "Taglia / Modifica video",
+    libraryEditVideosTooltip: "Apri i video selezionati nell'Editor Video",
+    editorModeTrimClip: "Taglia Clip",
+    editorModeSequencePreview: "Anteprima Montaggio",
+    editorPreviewSequenceBtn: "Anteprima Sequenza",
+    editorSequenceSegmentCounter: "Segmento {0} / {1}",
+    editorSequenceLoop: "Loop sequenza",
+    editorSequenceRestart: "Ricomincia",
+    editorSequencePrev: "Segmento precedente",
+    editorSequenceNext: "Segmento successivo",
+    editorDragToReorder: "Trascina per riordinare",
+    editorEditSegmentCut: "Modifica taglio",
+    editorSaveProject: "Salva Progetto",
+    editorSaveProjectTitle: "Salva progetto Editor Video",
+    editorProjectNamePlaceholder: "Nome progetto…",
+    editorProjectSaved: "Progetto salvato",
+    editorOpenProject: "Apri Progetto",
+    editorExportProjectFile: "Esporta .fhproj.json",
+    editorImportProjectFile: "Importa .fhproj.json",
+    editorAutosaveBanner: "È disponibile una sessione salvata automaticamente ({0} segmento/i · {1}).",
+    editorAutosaveRestored: "Ripristina salvataggio automatico",
+    editorAutosaveSavedAt: "Salvato auto",
+    editorProjectsTabDrafts: "Bozze salvate ({0})",
+    editorProjectsTabOutputs: "Video esportati (.fhproj.json) ({0})",
+    editorProjectsEmptyDrafts: "Nessuna bozza salvata.",
+    editorProjectsEmptyOutputs: "Nessun video esportato con file .fhproj.json trovato.",
+    editorProjectsAutosaveLabel: "Ultimo salvataggio automatico",
+    editorProjectsMissingBadge: "{0} clip mancante/i",
+    editorProjectsMissingWarning: "Alcune clip originali di questo progetto non sono più in Output e sono state saltate: {0}",
+    editorRestoreFromMeta: "Ripristina progetto nell'Editor",
+    editorDownloadProjectFile: "Scarica .fhproj.json",
+    editorProjectFileSavedHint: "File progetto salvato: {0}",
+    editorConfirmRestoreTitle: "L'Editor ha già un progetto aperto",
+    editorConfirmRestoreBody: "Caricare '{0}' ({1} segmento/i · {2}) sostituendo il progetto attuale o accodandolo alla sequenza?",
+    editorConfirmReplace: "Sostituisci progetto attuale",
+    editorConfirmAppend: "Accoda alla sequenza",
+    editorProjectDeleteConfirm: "Eliminare il progetto salvato '{0}'?",
+    editorImportInvalidFile: "Impossibile importare il file: .fhproj.json non valido.",
   },
 
   es: {
@@ -1739,6 +2037,105 @@ export const translations: Record<Language, Translations> = {
     storageCleanupPreservedDone: " {0} favorito(s) conservados.",
     libraryCleanupPreset: "Limpieza: no fav. +30d",
     libraryExcludeFavoritesChip: "Solo no favoritos",
+
+    modeEditor: "Editor",
+    editorTitle: "Editor de Video",
+    editorSources: "Clips seleccionados",
+    editorAddFromOutputs: "Añadir desde Salidas",
+    editorAddAllFull: "Añadir todos a la línea",
+    editorEmptyTitle: "No hay videos en el editor",
+    editorEmptyHint: "Selecciona uno o más videos en Salidas (selección múltiple o inspector) para recortarlos y unirlos aquí.",
+    editorGoToOutputs: "Explorar Salidas",
+    editorTrimIn: "Inicio",
+    editorTrimOut: "Fin",
+    editorSetIn: "Marcar Inicio (I)",
+    editorSetOut: "Marcar Fin (O)",
+    editorResetTrim: "Restablecer corte",
+    editorPlaySelection: "Repetir selección",
+    editorStepBack: "Retroceder 1 cuadro (←)",
+    editorStepForward: "Avanzar 1 cuadro (→)",
+    editorSelectedDuration: "Selección",
+    editorAddCutToTimeline: "Añadir corte a la secuencia",
+    editorAddFullToTimeline: "Añadir completo",
+    editorUpdateSegment: "Actualizar segmento",
+    editorCancelEditSegment: "Cancelar edición",
+    editorMuteSegment: "Silenciar audio",
+    editorTimelineTitle: "Secuencia de unión",
+    editorTimelineEmpty: "Previsualiza un clip arriba, marca Inicio / Fin (opcional) y añade segmentos.",
+    editorTimelineTotal: "{0} segmento(s) · Total {1}",
+    editorClearTimeline: "Limpiar secuencia",
+    editorExportTitle: "Exportar Video",
+    editorFilename: "Nombre del archivo",
+    editorSaveToOutputs: "Guardar en Salidas",
+    editorSubfolder: "Subcarpeta en Salidas",
+    editorDownloadFile: "Descargar desde app/navegador",
+    editorDestinationRequired: "Activa 'Guardar en Salidas' o 'Descargar' para exportar.",
+    editorModeLabel: "Modo de procesamiento",
+    editorModeReencode: "Normalizado (preciso al cuadro)",
+    editorModeCopy: "Copia directa rápida (si es compatible)",
+    editorFormatLabel: "Formato",
+    editorQualityLabel: "Calidad",
+    editorQualityHigh: "Alta",
+    editorQualityBalanced: "Equilibrada",
+    editorQualityCompact: "Compacta",
+    editorResolutionLabel: "Resolución",
+    editorResolutionAuto: "Auto (máxima)",
+    editorResolutionFirst: "Igual al primer clip",
+    editorFitLabel: "Ajuste de proporción",
+    editorFitContain: "Ajustar (barras negras)",
+    editorFitCover: "Rellenar (recorte central)",
+    editorIncludeAudio: "Incluir pistas de audio",
+    editorExportBtn: "Procesar y Exportar",
+    editorRendering: "Procesando…",
+    editorRenderDone: "¡Video procesado con éxito!",
+    editorRenderCancelled: "Procesamiento cancelado.",
+    editorOpenInOutputs: "Ver en Salidas",
+    editorExportToFolder: "Exportar a carpeta…",
+    editorRevealFile: "Mostrar en carpeta",
+    editorDuplicateSegment: "Duplicar segmento",
+    editorMoveLeft: "Mover antes",
+    editorMoveRight: "Mover después",
+    editorRemoveSource: "Quitar de fuentes",
+    editorNoAudioTrack: "Sin audio",
+    libraryEditVideos: "Cortar / Unir ({0})",
+    libraryEditVideo: "Cortar / Editar video",
+    libraryEditVideosTooltip: "Abrir los videos seleccionados en el Editor de Video",
+    editorModeTrimClip: "Recortar Clip",
+    editorModeSequencePreview: "Vista Previa Montada",
+    editorPreviewSequenceBtn: "Previsualizar Secuencia",
+    editorSequenceSegmentCounter: "Segmento {0} / {1}",
+    editorSequenceLoop: "Repetir secuencia",
+    editorSequenceRestart: "Reiniciar",
+    editorSequencePrev: "Segmento anterior",
+    editorSequenceNext: "Segmento siguiente",
+    editorDragToReorder: "Arrastra para reordenar",
+    editorEditSegmentCut: "Editar corte",
+    editorSaveProject: "Guardar Proyecto",
+    editorSaveProjectTitle: "Guardar proyecto del Editor",
+    editorProjectNamePlaceholder: "Nombre del proyecto…",
+    editorProjectSaved: "Proyecto guardado",
+    editorOpenProject: "Abrir Proyecto",
+    editorExportProjectFile: "Exportar .fhproj.json",
+    editorImportProjectFile: "Importar .fhproj.json",
+    editorAutosaveBanner: "Hay una sesión autoguardada disponible ({0} segmento(s) · {1}).",
+    editorAutosaveRestored: "Restaurar autoguardado",
+    editorAutosaveSavedAt: "Autoguardado",
+    editorProjectsTabDrafts: "Borradores guardados ({0})",
+    editorProjectsTabOutputs: "Videos exportados (.fhproj.json) ({0})",
+    editorProjectsEmptyDrafts: "No hay borradores guardados todavía.",
+    editorProjectsEmptyOutputs: "No se encontraron videos exportados con archivo .fhproj.json.",
+    editorProjectsAutosaveLabel: "Último autoguardado",
+    editorProjectsMissingBadge: "{0} clip(s) faltante(s)",
+    editorProjectsMissingWarning: "Faltan algunos clips originales de este proyecto en Salidas y se omitieron: {0}",
+    editorRestoreFromMeta: "Restaurar proyecto en el Editor",
+    editorDownloadProjectFile: "Descargar .fhproj.json",
+    editorProjectFileSavedHint: "Archivo de proyecto guardado: {0}",
+    editorConfirmRestoreTitle: "El Editor ya tiene un proyecto abierto",
+    editorConfirmRestoreBody: "¿Cargar '{0}' ({1} segmento(s) · {2}) reemplazando el proyecto actual o añadiéndolo a la secuencia?",
+    editorConfirmReplace: "Reemplazar proyecto actual",
+    editorConfirmAppend: "Añadir a la secuencia",
+    editorProjectDeleteConfirm: "¿Eliminar el proyecto guardado '{0}'?",
+    editorImportInvalidFile: "No se pudo importar el proyecto: archivo .fhproj.json no válido.",
   },
 
   pt: {
@@ -2164,6 +2561,105 @@ export const translations: Record<Language, Translations> = {
     storageCleanupPreservedDone: " {0} favorito(s) preservado(s).",
     libraryCleanupPreset: "Limpeza: não fav. +30d",
     libraryExcludeFavoritesChip: "Somente não favoritos",
+
+    modeEditor: "Editor",
+    editorTitle: "Editor de Vídeo",
+    editorSources: "Vídeos Selecionados",
+    editorAddFromOutputs: "Adicionar de Saídas",
+    editorAddAllFull: "Adicionar todos à sequência",
+    editorEmptyTitle: "Nenhum vídeo no editor ainda",
+    editorEmptyHint: "Selecione um ou mais vídeos na aba Saídas (seleção múltipla ou inspetor) para cortar e juntar aqui.",
+    editorGoToOutputs: "Ir para Saídas",
+    editorTrimIn: "Início",
+    editorTrimOut: "Fim",
+    editorSetIn: "Marcar Início (I)",
+    editorSetOut: "Marcar Fim (O)",
+    editorResetTrim: "Limpar corte",
+    editorPlaySelection: "Loop na seleção",
+    editorStepBack: "Voltar 1 frame (←)",
+    editorStepForward: "Avançar 1 frame (→)",
+    editorSelectedDuration: "Duração do corte",
+    editorAddCutToTimeline: "Adicionar corte à sequência",
+    editorAddFullToTimeline: "Adicionar inteiro",
+    editorUpdateSegment: "Atualizar trecho",
+    editorCancelEditSegment: "Cancelar edição",
+    editorMuteSegment: "Silenciar áudio",
+    editorTimelineTitle: "Sequência para Junção",
+    editorTimelineEmpty: "Faça o preview de um vídeo acima, defina Início / Fim (opcional) e adicione à sequência.",
+    editorTimelineTotal: "{0} trecho(s) · Total {1}",
+    editorClearTimeline: "Limpar sequência",
+    editorExportTitle: "Exportar Vídeo",
+    editorFilename: "Nome do arquivo",
+    editorSaveToOutputs: "Salvar na biblioteca de Saídas",
+    editorSubfolder: "Subpasta em Saídas",
+    editorDownloadFile: "Baixar pelo app/navegador",
+    editorDestinationRequired: "Ative 'Salvar em Saídas' ou 'Baixar' para exportar.",
+    editorModeLabel: "Modo de processamento",
+    editorModeReencode: "Normalizado (corte exato no frame)",
+    editorModeCopy: "Cópia direta rápida (se compatível)",
+    editorFormatLabel: "Formato",
+    editorQualityLabel: "Qualidade",
+    editorQualityHigh: "Alta",
+    editorQualityBalanced: "Balanceada",
+    editorQualityCompact: "Compacta",
+    editorResolutionLabel: "Resolução",
+    editorResolutionAuto: "Auto (máxima)",
+    editorResolutionFirst: "Igual ao 1º vídeo",
+    editorFitLabel: "Ajuste de proporção",
+    editorFitContain: "Ajustar (barras pretas)",
+    editorFitCover: "Preencher (corte central)",
+    editorIncludeAudio: "Incluir trilhas de áudio",
+    editorExportBtn: "Renderizar e Exportar",
+    editorRendering: "Renderizando…",
+    editorRenderDone: "Vídeo renderizado com sucesso!",
+    editorRenderCancelled: "Renderização cancelada.",
+    editorOpenInOutputs: "Ver em Saídas",
+    editorExportToFolder: "Exportar para pasta…",
+    editorRevealFile: "Mostrar na pasta",
+    editorDuplicateSegment: "Duplicar trecho",
+    editorMoveLeft: "Mover para esquerda",
+    editorMoveRight: "Mover para direita",
+    editorRemoveSource: "Remover da lista",
+    editorNoAudioTrack: "Sem áudio",
+    libraryEditVideos: "Cortar / Juntar ({0})",
+    libraryEditVideo: "Cortar / Editar vídeo",
+    libraryEditVideosTooltip: "Abrir vídeos selecionados no Editor de Vídeo",
+    editorModeTrimClip: "Recortar Clipe",
+    editorModeSequencePreview: "Preview Montado",
+    editorPreviewSequenceBtn: "Preview Montado",
+    editorSequenceSegmentCounter: "Trecho {0} / {1}",
+    editorSequenceLoop: "Loop da sequência",
+    editorSequenceRestart: "Reiniciar",
+    editorSequencePrev: "Trecho anterior",
+    editorSequenceNext: "Próximo trecho",
+    editorDragToReorder: "Arraste para reordenar",
+    editorEditSegmentCut: "Editar corte",
+    editorSaveProject: "Salvar Projeto",
+    editorSaveProjectTitle: "Salvar projeto do Editor de Vídeo",
+    editorProjectNamePlaceholder: "Nome do projeto…",
+    editorProjectSaved: "Projeto salvo",
+    editorOpenProject: "Abrir Projeto",
+    editorExportProjectFile: "Exportar .fhproj.json",
+    editorImportProjectFile: "Importar .fhproj.json",
+    editorAutosaveBanner: "Há uma sessão salva automaticamente ({0} trecho(s) · {1}).",
+    editorAutosaveRestored: "Restaurar rascunho automático",
+    editorAutosaveSavedAt: "Salvo auto",
+    editorProjectsTabDrafts: "Rascunhos Salvos ({0})",
+    editorProjectsTabOutputs: "Vídeos Exportados (.fhproj.json) ({0})",
+    editorProjectsEmptyDrafts: "Nenhum rascunho de projeto salvo ainda.",
+    editorProjectsEmptyOutputs: "Nenhum vídeo exportado com arquivo .fhproj.json encontrado.",
+    editorProjectsAutosaveLabel: "Último Auto-save",
+    editorProjectsMissingBadge: "{0} clipe(s) ausente(s)",
+    editorProjectsMissingWarning: "Alguns clipes originais deste projeto não estão mais em Saídas e foram ignorados: {0}",
+    editorRestoreFromMeta: "Restaurar Projeto no Editor",
+    editorDownloadProjectFile: "Baixar .fhproj.json",
+    editorProjectFileSavedHint: "Arquivo de projeto salvo: {0}",
+    editorConfirmRestoreTitle: "Já existe um projeto aberto no Editor",
+    editorConfirmRestoreBody: "Deseja carregar '{0}' ({1} trecho(s) · {2}) substituindo o projeto atual ou anexando à sequência?",
+    editorConfirmReplace: "Substituir projeto atual",
+    editorConfirmAppend: "Anexar à sequência",
+    editorProjectDeleteConfirm: "Excluir o projeto salvo '{0}'?",
+    editorImportInvalidFile: "Não foi possível importar o projeto: arquivo .fhproj.json inválido.",
   },
 };
 

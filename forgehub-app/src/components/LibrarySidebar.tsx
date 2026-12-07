@@ -64,6 +64,7 @@ interface Props {
   mode: AppMode;
   onModeChange: (mode: AppMode) => void;
   endpointId: string;
+  editorCount?: number;
   facets: LibraryFacetsResponse | null;
   filters: LibraryFilters;
   onUpdateFilters: (patch: Partial<LibraryFilters>) => void;
@@ -81,6 +82,7 @@ export default function LibrarySidebar({
   mode,
   onModeChange,
   endpointId,
+  editorCount,
   facets,
   filters,
   onUpdateFilters,
@@ -211,7 +213,7 @@ export default function LibrarySidebar({
   return (
     <aside className="flex w-[290px] shrink-0 flex-col border-r border-border bg-bg-elev/70">
       <div className="border-b border-border px-4 py-4">
-        <ModeSwitcher mode={mode} onChange={onModeChange} favoritesCount={favCount} />
+        <ModeSwitcher mode={mode} onChange={onModeChange} favoritesCount={favCount} editorCount={editorCount} />
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3">

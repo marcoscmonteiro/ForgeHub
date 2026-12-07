@@ -8,6 +8,7 @@ import {
   Music,
   PanelRight,
   Repeat,
+  Scissors,
   SkipForward,
   Star,
   StepBack,
@@ -38,6 +39,8 @@ interface Props {
   onUsePromptOnly?: (prompt: string) => void;
   onCancelJob?: (jobId: string) => Promise<void>;
   onRevealInFolder?: (o: OutputFile) => void;
+  onEditVideo?: (o: OutputFile) => void;
+  onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
   onToggleFavorite?: (o: OutputFile) => Promise<void>;
   onDelete?: (o: OutputFile) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
@@ -137,6 +140,8 @@ export default function OutputLightbox({
   onUsePromptOnly,
   onCancelJob,
   onRevealInFolder,
+  onEditVideo,
+  onRestoreEditorProject,
   onToggleFavorite,
   onDelete,
   onDeleteJob,
@@ -758,6 +763,16 @@ export default function OutputLightbox({
                 <Star size={15} className={output.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
               </button>
             )}
+            {onEditVideo && isVideo(output.filename) && (
+              <button
+                type="button"
+                onClick={() => onEditVideo(output)}
+                title={t.libraryEditVideo}
+                className="flex items-center gap-1.5 rounded-lg border border-accent/50 bg-accent/15 px-2.5 py-1.5 font-medium text-accent-hover transition-colors hover:bg-accent/25"
+              >
+                <Scissors size={15} />
+              </button>
+            )}
             {onRevealInFolder && (
               <button
                 type="button"
@@ -821,6 +836,7 @@ export default function OutputLightbox({
           onCancelJob={onCancelJob ? handleCancelJob : undefined}
           onDeleteJob={onDeleteJob ? handleDeleteJob : undefined}
           onOpenInHistory={onOpenInHistory}
+          onRestoreEditorProject={onRestoreEditorProject}
         />
       )}
     </div>,

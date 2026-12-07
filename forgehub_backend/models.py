@@ -377,9 +377,150 @@ class BatchListResponse(BaseModel):
 class OutputJobResponse(BaseModel):
     source: Literal["job_store", "embedded_meta", "none"]
     job: JobRecord | None = None
+    has_editor_project: bool = False
+    project_filename: str | None = None
 
 
 class UpdateEndpointWorkersRequest(BaseModel):
     endpoint_id: str = ""
     workers_max: int = Field(..., ge=1, le=50)
     api_key: str | None = None
+
+
+class VideoRef(BaseModel):
+    filename: str
+    subfolder: str = ""
+
+
+class VideoProbeRequest(BaseModel):
+    items: list[VideoRef] = Field(default_factory=list)
+
+
+class VideoProbeItem(BaseModel):
+    filename: str
+    subfolder: str = ""
+    duration_s: float = 0.0
+    width: int = 0
+    height: int = 0
+    fps: float = 0.0
+    video_codec: str = ""
+    has_audio: bool = False
+    audio_codec: str = ""
+    sample_rate: int = 0
+    size_bytes: int = 0
+    error: str | None = None
+
+
+class VideoProbeResponse(BaseModel):
+    items: list[VideoProbeItem] = Field(default_factory=list)
+
+
+class VideoEditSegment(BaseModel):
+    filename: str
+    subfolder: str = ""
+    start_s: float = 0.0
+    end_s: float | None = None
+    mute: bool = False
+
+
+class EditorTrimDraftPayload(BaseModel):
+    in_s: float = 0.0
+    out_s: float = 0.0
+    mute: bool = False
+
+
+class EditorExportSettingsPayload(BaseModel):
+    output_filename: str = ""
+    save_to_outputs: bool = True
+    subfolder: str = "edited"
+    mode: Literal["reencode", "copy"] = "reencode"
+    format: Literal["mp4", "webm"] = "mp4"
+    quality: Literal["high", "balanced", "compact"] = "balanced"
+    resolution: Literal["auto", "first", "1080p", "720p"] = "auto"
+    fit_mode: Literal["contain", "cover"] = "contain"
+    include_audio: bool = True
+
+
+class EditorProjectPayload(BaseModel):
+    app: str = "forgehub"
+    type: str = "video_editor_project"
+    schema_version: int = 1
+    project_name: str = ""
+    saved_at: str = ""
+    rendered_output: VideoRef | None = None
+    active_source: VideoRef | None = None
+    sources: list[VideoRef] = Field(default_factory=list)
+    trim_drafts: dict[str, EditorTrimDraftPayload] = Field(default_factory=dict)
+    segments: list[VideoEditSegment] = Field(default_factory=list)
+    export_settings: EditorExportSettingsPayload = Field(default_factory=EditorExportSettingsPayload)
+
+
+class EditorProjectSaveRequest(BaseModel):
+    project_id: str | None = None
+    name: str
+    project: EditorProjectPayload
+
+
+class EditorProjectImportRequest(BaseModel):
+    project: dict[str, Any]
+
+
+class EditorProjectSummary(BaseModel):
+    project_id: str
+    name: str
+    source_kind: Literal["autosave", "draft", "output_file"]
+    thumbnail: str | None = None
+    segment_count: int = 0
+    total_duration_s: float = 0.0
+    updated_at: float = 0.0
+    created_at: float = 0.0
+    output_filename: str | None = None
+    output_subfolder: str = ""
+    project_filename: str | None = None
+    missing_count: int = 0
+
+
+class EditorProjectListResponse(BaseModel):
+    autosave: EditorProjectSummary | None = None
+    drafts: list[EditorProjectSummary] = Field(default_factory=list)
+    output_projects: list[EditorProjectSummary] = Field(default_factory=list)
+
+
+class EditorProjectLoadResponse(BaseModel):
+    project_id: str | None = None
+    name: str = ""
+    source_kind: Literal["autosave", "draft", "output_file", "imported"] = "imported"
+    project: EditorProjectPayload
+    resolved_sources: list[OutputFile] = Field(default_factory=list)
+    missing_files: list[VideoRef] = Field(default_factory=list)
+
+
+class VideoRenderRequest(BaseModel):
+    segments: list[VideoEditSegment] = Field(default_factory=list)
+    output_filename: str = ""
+    save_to_outputs: bool = True
+    subfolder: str = "edited"
+    mode: Literal["reencode", "copy"] = "reencode"
+    format: Literal["mp4", "webm"] = "mp4"
+    quality: Literal["high", "balanced", "compact"] = "balanced"
+    resolution: Literal["auto", "first", "1080p", "720p"] = "auto"
+    fit_mode: Literal["contain", "cover"] = "contain"
+    include_audio: bool = True
+    project: EditorProjectPayload | None = None
+
+
+class VideoRenderStatus(BaseModel):
+    render_id: str
+    status: Literal["queued", "running", "success", "error", "cancelled"]
+    progress: float = 0.0
+    elapsed_ms: int = 0
+    total_duration_s: float = 0.0
+    output_filename: str = ""
+    subfolder: str = ""
+    save_to_outputs: bool = True
+    output: LibraryItem | None = None
+    download_url: str | None = None
+    project_filename: str | None = None
+    project_download_url: str | None = None
+    notice: str | None = None
+    error: str | None = None

@@ -16,6 +16,8 @@ from forgehub_backend.config import SETTINGS
 from forgehub_backend.files import (
     IMAGE_THUMB_EXTS,
     VIDEO_THUMB_EXTS,
+    find_project_path_for,
+    is_sidecar_filename,
     output_path,
     read_output_meta,
     thumb_url,
@@ -156,6 +158,21 @@ CREATE TABLE IF NOT EXISTS collection_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_collection_items_file ON collection_items(subfolder, filename);
+
+CREATE TABLE IF NOT EXISTS editor_projects (
+    project_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    is_autosave INTEGER NOT NULL DEFAULT 0,
+    project_json TEXT NOT NULL,
+    thumbnail_filename TEXT NOT NULL DEFAULT '',
+    thumbnail_subfolder TEXT NOT NULL DEFAULT '',
+    segment_count INTEGER NOT NULL DEFAULT 0,
+    total_duration_s REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_editor_projects_updated ON editor_projects(is_autosave, updated_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
     filename,
@@ -518,7 +535,7 @@ def _extract_media_metadata(
         params = meta.get("parameters") if isinstance(meta.get("parameters"), dict) else {}
         texts = meta.get("texts") if isinstance(meta.get("texts"), dict) else {}
         wf_id = str(meta.get("workflow") or "")
-        wf_name = str(workflow_names.get(wf_id) or wf_id)
+        wf_name = str(workflow_names.get(wf_id) or meta.get("workflow_name") or wf_id)
         return {
             "job_id": None,
             "workflow_id": wf_id,
@@ -1049,7 +1066,7 @@ class JobStore:
                 conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
                 try:
                     conn.executescript(
-                        "DELETE FROM media_tags; DELETE FROM collection_items; DELETE FROM collections; DELETE FROM media_items; DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
+                        "DELETE FROM editor_projects; DELETE FROM media_tags; DELETE FROM collection_items; DELETE FROM collections; DELETE FROM media_items; DELETE FROM job_outputs; DELETE FROM jobs; DELETE FROM batches; DELETE FROM store_meta;"
                     )
                     conn.commit()
                     conn.execute("VACUUM")
@@ -1082,7 +1099,7 @@ class JobStore:
                 if base.is_dir():
                     files = [
                         p for p in base.rglob("*")
-                        if p.is_file() and not p.name.startswith(".") and not p.name.endswith(".meta.json")
+                        if p.is_file() and not p.name.startswith(".") and not is_sidecar_filename(p.name)
                     ]
                     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
                     for p in files:
@@ -1383,7 +1400,7 @@ class JobStore:
                 seen: set[tuple[str, str]] = set()
 
                 for p in base.rglob("*"):
-                    if not p.is_file() or p.name.startswith(".") or p.name.endswith(".meta.json"):
+                    if not p.is_file() or p.name.startswith(".") or is_sidecar_filename(p.name):
                         continue
                     try:
                         st = p.stat()
@@ -1583,6 +1600,159 @@ class JobStore:
                 if not updated:
                     return None
                 return _enrich_media_dicts(conn, [_media_row_to_dict(updated)])[0]
+            finally:
+                conn.close()
+
+    # --- Video Editor Projects & Autosave ------------------------------------
+
+    AUTOSAVE_PROJECT_ID = "__autosave__"
+
+    @staticmethod
+    def _editor_project_row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+        is_auto = bool(row["is_autosave"])
+        t_file = str(row["thumbnail_filename"] or "")
+        t_sub = _normalize_subfolder(str(row["thumbnail_subfolder"] or ""))
+        t_url = thumb_url(t_file, t_sub) if t_file else None
+        return {
+            "project_id": str(row["project_id"]),
+            "name": str(row["name"]),
+            "source_kind": "autosave" if is_auto else "draft",
+            "thumbnail": t_url,
+            "segment_count": int(row["segment_count"] or 0),
+            "total_duration_s": float(row["total_duration_s"] or 0.0),
+            "updated_at": float(row["updated_at"] or 0.0),
+            "created_at": float(row["created_at"] or 0.0),
+            "output_filename": None,
+            "output_subfolder": "",
+            "project_filename": None,
+            "missing_count": 0,
+        }
+
+    def save_editor_project(
+        self,
+        *,
+        name: str,
+        project: dict[str, Any],
+        project_id: str | None = None,
+        is_autosave: bool = False,
+        thumbnail_filename: str = "",
+        thumbnail_subfolder: str = "",
+        segment_count: int = 0,
+        total_duration_s: float = 0.0,
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if is_autosave:
+            pid = self.AUTOSAVE_PROJECT_ID
+            clean_name = clean_name or "Autosave"
+        else:
+            if not clean_name:
+                raise ValueError("Project name is required")
+            pid = (project_id or "").strip() or f"proj_{uuid.uuid4().hex[:12]}"
+            if pid == self.AUTOSAVE_PROJECT_ID:
+                pid = f"proj_{uuid.uuid4().hex[:12]}"
+
+        now = time.time()
+        payload = json.dumps(project, ensure_ascii=False)
+        t_sub = _normalize_subfolder(thumbnail_subfolder)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO editor_projects (
+                        project_id, name, is_autosave, project_json,
+                        thumbnail_filename, thumbnail_subfolder,
+                        segment_count, total_duration_s, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id) DO UPDATE SET
+                        name = excluded.name,
+                        is_autosave = excluded.is_autosave,
+                        project_json = excluded.project_json,
+                        thumbnail_filename = excluded.thumbnail_filename,
+                        thumbnail_subfolder = excluded.thumbnail_subfolder,
+                        segment_count = excluded.segment_count,
+                        total_duration_s = excluded.total_duration_s,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        pid,
+                        clean_name[:120],
+                        1 if is_autosave else 0,
+                        payload,
+                        str(thumbnail_filename or ""),
+                        t_sub,
+                        int(segment_count),
+                        float(total_duration_s),
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                assert row is not None
+                return self._editor_project_row_to_summary(row)
+            finally:
+                conn.close()
+
+    def list_editor_projects(self) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM editor_projects ORDER BY is_autosave DESC, updated_at DESC"
+                ).fetchall()
+                autosave: dict[str, Any] | None = None
+                drafts: list[dict[str, Any]] = []
+                for row in rows:
+                    summary = self._editor_project_row_to_summary(row)
+                    if row["is_autosave"]:
+                        autosave = summary
+                    else:
+                        drafts.append(summary)
+                return autosave, drafts
+            finally:
+                conn.close()
+
+    def get_editor_project(self, project_id: str) -> dict[str, Any] | None:
+        pid = (project_id or "").strip()
+        if not pid:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                try:
+                    proj = json.loads(row["project_json"] or "{}")
+                except Exception:
+                    proj = {}
+                summary = self._editor_project_row_to_summary(row)
+                summary["project"] = proj
+                return summary
+            finally:
+                conn.close()
+
+    def delete_editor_project(self, project_id: str) -> bool:
+        pid = (project_id or "").strip()
+        if not pid:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                )
+                conn.commit()
+                return cur.rowcount > 0
             finally:
                 conn.close()
 
@@ -2045,6 +2215,159 @@ class JobStore:
             finally:
                 conn.close()
 
+    # --- Video Editor Projects & Autosave ------------------------------------
+
+    AUTOSAVE_PROJECT_ID = "__autosave__"
+
+    @staticmethod
+    def _editor_project_row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+        is_auto = bool(row["is_autosave"])
+        t_file = str(row["thumbnail_filename"] or "")
+        t_sub = _normalize_subfolder(str(row["thumbnail_subfolder"] or ""))
+        t_url = thumb_url(t_file, t_sub) if t_file else None
+        return {
+            "project_id": str(row["project_id"]),
+            "name": str(row["name"]),
+            "source_kind": "autosave" if is_auto else "draft",
+            "thumbnail": t_url,
+            "segment_count": int(row["segment_count"] or 0),
+            "total_duration_s": float(row["total_duration_s"] or 0.0),
+            "updated_at": float(row["updated_at"] or 0.0),
+            "created_at": float(row["created_at"] or 0.0),
+            "output_filename": None,
+            "output_subfolder": "",
+            "project_filename": None,
+            "missing_count": 0,
+        }
+
+    def save_editor_project(
+        self,
+        *,
+        name: str,
+        project: dict[str, Any],
+        project_id: str | None = None,
+        is_autosave: bool = False,
+        thumbnail_filename: str = "",
+        thumbnail_subfolder: str = "",
+        segment_count: int = 0,
+        total_duration_s: float = 0.0,
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if is_autosave:
+            pid = self.AUTOSAVE_PROJECT_ID
+            clean_name = clean_name or "Autosave"
+        else:
+            if not clean_name:
+                raise ValueError("Project name is required")
+            pid = (project_id or "").strip() or f"proj_{uuid.uuid4().hex[:12]}"
+            if pid == self.AUTOSAVE_PROJECT_ID:
+                pid = f"proj_{uuid.uuid4().hex[:12]}"
+
+        now = time.time()
+        payload = json.dumps(project, ensure_ascii=False)
+        t_sub = _normalize_subfolder(thumbnail_subfolder)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO editor_projects (
+                        project_id, name, is_autosave, project_json,
+                        thumbnail_filename, thumbnail_subfolder,
+                        segment_count, total_duration_s, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id) DO UPDATE SET
+                        name = excluded.name,
+                        is_autosave = excluded.is_autosave,
+                        project_json = excluded.project_json,
+                        thumbnail_filename = excluded.thumbnail_filename,
+                        thumbnail_subfolder = excluded.thumbnail_subfolder,
+                        segment_count = excluded.segment_count,
+                        total_duration_s = excluded.total_duration_s,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        pid,
+                        clean_name[:120],
+                        1 if is_autosave else 0,
+                        payload,
+                        str(thumbnail_filename or ""),
+                        t_sub,
+                        int(segment_count),
+                        float(total_duration_s),
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                assert row is not None
+                return self._editor_project_row_to_summary(row)
+            finally:
+                conn.close()
+
+    def list_editor_projects(self) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM editor_projects ORDER BY is_autosave DESC, updated_at DESC"
+                ).fetchall()
+                autosave: dict[str, Any] | None = None
+                drafts: list[dict[str, Any]] = []
+                for row in rows:
+                    summary = self._editor_project_row_to_summary(row)
+                    if row["is_autosave"]:
+                        autosave = summary
+                    else:
+                        drafts.append(summary)
+                return autosave, drafts
+            finally:
+                conn.close()
+
+    def get_editor_project(self, project_id: str) -> dict[str, Any] | None:
+        pid = (project_id or "").strip()
+        if not pid:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                try:
+                    proj = json.loads(row["project_json"] or "{}")
+                except Exception:
+                    proj = {}
+                summary = self._editor_project_row_to_summary(row)
+                summary["project"] = proj
+                return summary
+            finally:
+                conn.close()
+
+    def delete_editor_project(self, project_id: str) -> bool:
+        pid = (project_id or "").strip()
+        if not pid:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
     def batch_update_media_tags(
         self,
         items: list[tuple[str, str]],
@@ -2481,6 +2804,13 @@ class JobStore:
                     total_bytes += os.lstat(meta_p).st_size
                 except OSError:
                     pass
+            proj_p = find_project_path_for(p)
+            if proj_p is not None and proj_p.is_file():
+                files += 1
+                try:
+                    total_bytes += os.lstat(proj_p).st_size
+                except OSError:
+                    pass
         return {"items": items, "files": files, "bytes": total_bytes}
 
     def prune_non_favorites(self) -> dict[str, int]:
@@ -2648,5 +2978,158 @@ class JobStore:
                 if not updated:
                     return None
                 return _enrich_media_dicts(conn, [_media_row_to_dict(updated)])[0]
+            finally:
+                conn.close()
+
+    # --- Video Editor Projects & Autosave ------------------------------------
+
+    AUTOSAVE_PROJECT_ID = "__autosave__"
+
+    @staticmethod
+    def _editor_project_row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+        is_auto = bool(row["is_autosave"])
+        t_file = str(row["thumbnail_filename"] or "")
+        t_sub = _normalize_subfolder(str(row["thumbnail_subfolder"] or ""))
+        t_url = thumb_url(t_file, t_sub) if t_file else None
+        return {
+            "project_id": str(row["project_id"]),
+            "name": str(row["name"]),
+            "source_kind": "autosave" if is_auto else "draft",
+            "thumbnail": t_url,
+            "segment_count": int(row["segment_count"] or 0),
+            "total_duration_s": float(row["total_duration_s"] or 0.0),
+            "updated_at": float(row["updated_at"] or 0.0),
+            "created_at": float(row["created_at"] or 0.0),
+            "output_filename": None,
+            "output_subfolder": "",
+            "project_filename": None,
+            "missing_count": 0,
+        }
+
+    def save_editor_project(
+        self,
+        *,
+        name: str,
+        project: dict[str, Any],
+        project_id: str | None = None,
+        is_autosave: bool = False,
+        thumbnail_filename: str = "",
+        thumbnail_subfolder: str = "",
+        segment_count: int = 0,
+        total_duration_s: float = 0.0,
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if is_autosave:
+            pid = self.AUTOSAVE_PROJECT_ID
+            clean_name = clean_name or "Autosave"
+        else:
+            if not clean_name:
+                raise ValueError("Project name is required")
+            pid = (project_id or "").strip() or f"proj_{uuid.uuid4().hex[:12]}"
+            if pid == self.AUTOSAVE_PROJECT_ID:
+                pid = f"proj_{uuid.uuid4().hex[:12]}"
+
+        now = time.time()
+        payload = json.dumps(project, ensure_ascii=False)
+        t_sub = _normalize_subfolder(thumbnail_subfolder)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO editor_projects (
+                        project_id, name, is_autosave, project_json,
+                        thumbnail_filename, thumbnail_subfolder,
+                        segment_count, total_duration_s, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id) DO UPDATE SET
+                        name = excluded.name,
+                        is_autosave = excluded.is_autosave,
+                        project_json = excluded.project_json,
+                        thumbnail_filename = excluded.thumbnail_filename,
+                        thumbnail_subfolder = excluded.thumbnail_subfolder,
+                        segment_count = excluded.segment_count,
+                        total_duration_s = excluded.total_duration_s,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        pid,
+                        clean_name[:120],
+                        1 if is_autosave else 0,
+                        payload,
+                        str(thumbnail_filename or ""),
+                        t_sub,
+                        int(segment_count),
+                        float(total_duration_s),
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                assert row is not None
+                return self._editor_project_row_to_summary(row)
+            finally:
+                conn.close()
+
+    def list_editor_projects(self) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM editor_projects ORDER BY is_autosave DESC, updated_at DESC"
+                ).fetchall()
+                autosave: dict[str, Any] | None = None
+                drafts: list[dict[str, Any]] = []
+                for row in rows:
+                    summary = self._editor_project_row_to_summary(row)
+                    if row["is_autosave"]:
+                        autosave = summary
+                    else:
+                        drafts.append(summary)
+                return autosave, drafts
+            finally:
+                conn.close()
+
+    def get_editor_project(self, project_id: str) -> dict[str, Any] | None:
+        pid = (project_id or "").strip()
+        if not pid:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                try:
+                    proj = json.loads(row["project_json"] or "{}")
+                except Exception:
+                    proj = {}
+                summary = self._editor_project_row_to_summary(row)
+                summary["project"] = proj
+                return summary
+            finally:
+                conn.close()
+
+    def delete_editor_project(self, project_id: str) -> bool:
+        pid = (project_id or "").strip()
+        if not pid:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM editor_projects WHERE project_id = ?",
+                    (pid,),
+                )
+                conn.commit()
+                return cur.rowcount > 0
             finally:
                 conn.close()

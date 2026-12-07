@@ -12,6 +12,7 @@ import {
   Loader2,
   PanelRightClose,
   RotateCcw,
+  Scissors,
   Sparkles,
   Trash2,
   X,
@@ -38,6 +39,7 @@ interface Props {
   onCancelJob?: (jobId: string) => Promise<void>;
   onDeleteJob?: (jobId: string) => Promise<void>;
   onOpenInHistory?: (jobId?: string) => void;
+  onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
 }
 
 function keyOf(o: Pick<OutputFile, "subfolder" | "filename">) {
@@ -80,11 +82,12 @@ export default function JobInspectorPanel({
   onCancelJob,
   onDeleteJob,
   onOpenInHistory,
+  onRestoreEditorProject,
 }: Props) {
   const t = useT();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [promptApplied, setPromptApplied] = useState(false);
-  const [busyAction, setBusyAction] = useState<"cancel" | "deleteJob" | null>(null);
+  const [busyAction, setBusyAction] = useState<"cancel" | "deleteJob" | "restoreProject" | null>(null);
 
   const copyText = (key: string, text: string) => {
     if (!text) return;
@@ -136,6 +139,8 @@ export default function JobInspectorPanel({
 
   const job = lookup?.job ?? null;
   const source = lookup?.source ?? "none";
+  const isVideoEditorJob = job?.workflow_id === "video-editor";
+  const hasEditorProject = Boolean(lookup?.has_editor_project);
   const isJobStore = source === "job_store" && job !== null;
   const isActive =
     job !== null &&
@@ -234,6 +239,49 @@ export default function JobInspectorPanel({
 
       {/* Scrollable Body */}
       <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+        {!loading && hasEditorProject && (
+          <div className="space-y-2 rounded-xl border border-accent/45 bg-accent/10 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent-hover">
+                <Scissors size={12} />
+                {lookup?.project_filename || ".fhproj.json"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onRestoreEditorProject && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={async () => {
+                    setBusyAction("restoreProject");
+                    try {
+                      await onRestoreEditorProject(currentOutput);
+                    } finally {
+                      setBusyAction(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/60 bg-accent/20 px-2.5 py-1.5 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/30 disabled:opacity-50"
+                >
+                  {busyAction === "restoreProject" ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Scissors size={12} />
+                  )}
+                  {t.editorRestoreFromMeta}
+                </button>
+              )}
+              <a
+                href={client.outputProjectDownloadUrl(currentOutput)}
+                download={lookup?.project_filename || undefined}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-elev px-2.5 py-1.5 text-[11px] font-medium text-text transition-colors hover:border-accent/50 hover:text-accent-hover"
+              >
+                <Download size={12} />
+                {t.editorDownloadProjectFile}
+              </a>
+            </div>
+          </div>
+        )}
+
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-muted">
             <Loader2 size={15} className="animate-spin text-accent" />
@@ -300,7 +348,7 @@ export default function JobInspectorPanel({
 
             {/* Action buttons */}
             <div className="flex flex-wrap items-center gap-1.5">
-              {onImportJob && (
+              {onImportJob && !isVideoEditorJob && (
                 <button
                   type="button"
                   onClick={() => void onImportJob(job)}

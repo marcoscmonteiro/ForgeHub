@@ -15,6 +15,7 @@ interface Props {
   mode: AppMode;
   onModeChange: (mode: AppMode) => void;
   favoritesCount?: number;
+  editorCount?: number;
   workflows: Workflow[];
   selectedId: string;
   onSelect: (id: string) => void;
@@ -31,6 +32,7 @@ export default function Sidebar({
   mode,
   onModeChange,
   favoritesCount,
+  editorCount,
   workflows,
   selectedId,
   onSelect,
@@ -68,7 +70,7 @@ export default function Sidebar({
   return (
     <aside className="flex w-[290px] shrink-0 flex-col border-r border-border bg-bg-elev/70">
       <div className="border-b border-border px-4 py-4">
-        <ModeSwitcher mode={mode} onChange={onModeChange} favoritesCount={favoritesCount} />
+        <ModeSwitcher mode={mode} onChange={onModeChange} favoritesCount={favoritesCount} editorCount={editorCount} />
         <div className="relative mt-3.5">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
           <input

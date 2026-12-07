@@ -1,0 +1,1264 @@
+"""Local FFmpeg-powered video probing, trimming, and joining service."""
+
+from __future__ import annotations
+
+import collections
+import json
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any, Literal
+
+from forgehub_backend.config import SETTINGS
+from forgehub_backend.files import (
+    PROJECT_SUFFIX,
+    VIDEO_THUMB_EXTS,
+    _ffmpeg_bin,
+    _ffprobe_bin,
+    _safe_filename,
+    finalize_output_file,
+    find_project_path_for,
+    output_path,
+    prepare_temp_output,
+    project_path_for,
+    thumb_url,
+)
+from forgehub_backend.models import (
+    EditorExportSettingsPayload,
+    EditorProjectLoadResponse,
+    EditorProjectPayload,
+    EditorProjectSummary,
+    LibraryItem,
+    OutputFile,
+    VideoEditSegment,
+    VideoRef,
+    VideoRenderRequest,
+    VideoRenderStatus,
+)
+
+_RENDER_TTL_SECONDS = 2 * 3600
+_QUALITY_CRF_MP4 = {"high": "18", "balanced": "21", "compact": "26"}
+_QUALITY_CRF_WEBM = {"high": "24", "balanced": "30", "compact": "35"}
+_MIN_SEGMENT_DURATION_S = 0.05
+
+
+def _has_real_executable(cmd: str) -> bool:
+    if not cmd:
+        return False
+    p = Path(cmd)
+    if p.is_file():
+        return True
+    return shutil.which(cmd) is not None
+
+
+def _parse_fps(raw: str | None) -> float:
+    if not raw or raw in ("0/0", "N/A"):
+        return 0.0
+    if "/" in raw:
+        parts = raw.split("/", 1)
+        try:
+            num = float(parts[0])
+            den = float(parts[1])
+            return round(num / den, 3) if den > 0 else 0.0
+        except (ValueError, ZeroDivisionError):
+            return 0.0
+    try:
+        return round(float(raw), 3)
+    except ValueError:
+        return 0.0
+
+
+def _probe_with_ffprobe(path: Path) -> dict[str, Any] | None:
+    exe = _ffprobe_bin()
+    if not _has_real_executable(exe):
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                exe,
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except Exception:
+        return None
+
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    v_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"), None)
+    if not v_stream:
+        return None
+
+    duration_s = 0.0
+    for cand in (fmt.get("duration"), v_stream.get("duration")):
+        if cand is not None:
+            try:
+                val = float(cand)
+                if val > 0:
+                    duration_s = val
+                    break
+            except (TypeError, ValueError):
+                pass
+
+    width = int(v_stream.get("width") or 0)
+    height = int(v_stream.get("height") or 0)
+    fps = _parse_fps(v_stream.get("avg_frame_rate")) or _parse_fps(v_stream.get("r_frame_rate"))
+    video_codec = str(v_stream.get("codec_name") or "")
+
+    has_audio = a_stream is not None
+    audio_codec = str(a_stream.get("codec_name") or "") if a_stream else ""
+    sample_rate = 0
+    if a_stream and a_stream.get("sample_rate"):
+        try:
+            sample_rate = int(a_stream["sample_rate"])
+        except (TypeError, ValueError):
+            sample_rate = 0
+
+    return {
+        "duration_s": round(duration_s, 3),
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "video_codec": video_codec,
+        "has_audio": has_audio,
+        "audio_codec": audio_codec,
+        "sample_rate": sample_rate,
+    }
+
+
+def _probe_with_ffmpeg_stderr(path: Path) -> dict[str, Any] | None:
+    """Fallback metadata probe using `ffmpeg -hide_banner -i` (portable builds lack ffprobe)."""
+    exe = _ffmpeg_bin()
+    try:
+        proc = subprocess.run(
+            [exe, "-hide_banner", "-i", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+    except Exception:
+        return None
+
+    text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    if not text.strip():
+        return None
+
+    duration_s = 0.0
+    dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if dm:
+        duration_s = int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
+
+    vm = re.search(r"Stream\s+#\d+:\d+.*?Video:\s*(.+)", text)
+    if not vm:
+        return None
+    vline = vm.group(1)
+
+    codec_m = re.match(r"([a-zA-Z0-9_]+)", vline.strip())
+    video_codec = codec_m.group(1).lower() if codec_m else ""
+
+    dim_m = re.search(r"(?:^|,\s*)(\d{2,5})x(\d{2,5})(?:\s|,|$|\[)", vline)
+    width = int(dim_m.group(1)) if dim_m else 0
+    height = int(dim_m.group(2)) if dim_m else 0
+
+    fps_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:fps|tbr)\b", vline)
+    fps = round(float(fps_m.group(1)), 3) if fps_m else 0.0
+
+    am = re.search(r"Stream\s+#\d+:\d+.*?Audio:\s*(.+)", text)
+    has_audio = am is not None
+    audio_codec = ""
+    sample_rate = 0
+    if am:
+        aline = am.group(1)
+        ac_m = re.match(r"([a-zA-Z0-9_]+)", aline.strip())
+        audio_codec = ac_m.group(1).lower() if ac_m else ""
+        sr_m = re.search(r"(\d+)\s*Hz", aline)
+        if sr_m:
+            sample_rate = int(sr_m.group(1))
+
+    return {
+        "duration_s": round(duration_s, 3),
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "video_codec": video_codec,
+        "has_audio": has_audio,
+        "audio_codec": audio_codec,
+        "sample_rate": sample_rate,
+    }
+
+
+def probe_video(path: Path, *, filename: str = "", subfolder: str = "") -> dict[str, Any]:
+    """Probe technical metadata of a video file using ffprobe with ffmpeg -i fallback."""
+    fname = filename or path.name
+    base_info: dict[str, Any] = {
+        "filename": fname,
+        "subfolder": subfolder,
+        "duration_s": 0.0,
+        "width": 0,
+        "height": 0,
+        "fps": 0.0,
+        "video_codec": "",
+        "has_audio": False,
+        "audio_codec": "",
+        "sample_rate": 0,
+        "size_bytes": 0,
+        "error": None,
+    }
+    if not path.is_file():
+        base_info["error"] = f"Output not found: {fname}"
+        return base_info
+
+    try:
+        base_info["size_bytes"] = int(path.stat().st_size)
+    except OSError:
+        base_info["size_bytes"] = 0
+
+    parsed = _probe_with_ffprobe(path) or _probe_with_ffmpeg_stderr(path)
+    if not parsed or parsed.get("width", 0) <= 0 or parsed.get("height", 0) <= 0 or parsed.get("duration_s", 0.0) <= 0.0:
+        base_info["error"] = f"Unable to inspect video metadata for {fname}"
+        return base_info
+
+    base_info.update(parsed)
+    return base_info
+
+
+def _sanitize_subfolder(raw: str) -> str:
+    cleaned = (raw or "").replace("\\", "/").strip().strip("/")
+    if not cleaned:
+        return ""
+    if cleaned.startswith("/") or ":" in cleaned.split("/", 1)[0]:
+        raise ValueError("Invalid subfolder path")
+    parts: list[str] = []
+    for part in cleaned.split("/"):
+        seg = part.strip()
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            raise ValueError("Subfolder cannot contain '..'")
+        safe = _safe_filename(seg).strip(".")
+        if not safe:
+            raise ValueError("Invalid subfolder name")
+        parts.append(safe)
+    return "/".join(parts)
+
+
+def _sanitize_output_name(raw: str, fmt: str) -> str:
+    cleaned = (raw or "").strip()
+    if "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise ValueError("Output filename cannot contain path separators")
+    ext = f".{fmt}"
+    if not cleaned:
+        return f"edited_{time.strftime('%Y%m%d_%H%M%S')}{ext}"
+    for known in (".mp4", ".webm", ".mov", ".mkv"):
+        if cleaned.lower().endswith(known):
+            cleaned = cleaned[: -len(known)]
+            break
+    stem = _safe_filename(cleaned).strip(".")
+    if not stem:
+        stem = f"edited_{time.strftime('%Y%m%d_%H%M%S')}"
+    return f"{stem}{ext}"
+
+
+def _even(val: float | int) -> int:
+    return max(2, int(round(float(val) / 2.0)) * 2)
+
+
+def _fit_bounds(src_w: int, src_h: int, max_long: int, max_short: int) -> tuple[int, int]:
+    if src_w <= 0 or src_h <= 0:
+        return _even(max_long), _even(max_short)
+    if src_w > src_h:
+        bw, bh = max_long, max_short
+    elif src_h > src_w:
+        bw, bh = max_short, max_long
+    else:
+        bw, bh = max_short, max_short
+    scale = min(bw / src_w, bh / src_h)
+    return _even(src_w * scale), _even(src_h * scale)
+
+
+def _resolve_target_dimensions(
+    probes: list[dict[str, Any]],
+    preset: str,
+) -> tuple[int, int]:
+    w0 = int(probes[0]["width"])
+    h0 = int(probes[0]["height"])
+    if preset == "first":
+        return _even(w0), _even(h0)
+    if preset == "1080p":
+        return _fit_bounds(w0, h0, 1920, 1080)
+    if preset == "720p":
+        return _fit_bounds(w0, h0, 1280, 720)
+    # "auto": exact if single clip, or max bounding box across clips
+    if len(probes) == 1:
+        return _even(w0), _even(h0)
+    max_w = max(int(p["width"]) for p in probes)
+    max_h = max(int(p["height"]) for p in probes)
+    return _even(max_w), _even(max_h)
+
+
+def _check_stream_copy_compatible(
+    resolved: list[tuple[VideoEditSegment, Path, dict[str, Any]]],
+    req: VideoRenderRequest,
+) -> tuple[bool, str | None]:
+    expected_ext = f".{req.format}"
+    if any(path.suffix.lower() != expected_ext for _, path, _ in resolved):
+        return False, "Source clips do not all match target container format; using normalized re-encode."
+
+    first_p = resolved[0][2]
+    vcodec0 = first_p["video_codec"]
+    w0, h0 = first_p["width"], first_p["height"]
+    eff_audio0 = bool(req.include_audio and first_p["has_audio"] and not resolved[0][0].mute)
+    acodec0 = first_p["audio_codec"] if eff_audio0 else ""
+
+    for seg, _, p in resolved[1:]:
+        if p["video_codec"] != vcodec0:
+            return False, "Source clips use different video codecs; using normalized re-encode."
+        if p["width"] != w0 or p["height"] != h0:
+            return False, "Source clips have different resolutions; using normalized re-encode."
+        eff_audio = bool(req.include_audio and p["has_audio"] and not seg.mute)
+        if eff_audio != eff_audio0:
+            return False, "Source clips have mixed audio tracks/mute state; using normalized re-encode."
+        if eff_audio and p["audio_codec"] != acodec0:
+            return False, "Source clips use different audio codecs; using normalized re-encode."
+
+    return True, None
+
+
+def _escape_ffconcat_path(path: Path) -> str:
+    return str(path.resolve()).replace("\\", "/").replace("'", "'\\''")
+
+
+def _parse_out_time_us(line: str) -> int | None:
+    if line.startswith("out_time_us="):
+        val = line.split("=", 1)[1].strip()
+        if val and val != "N/A":
+            try:
+                return max(0, int(val))
+            except ValueError:
+                return None
+    if line.startswith("out_time="):
+        val = line.split("=", 1)[1].strip()
+        m = re.match(r"(\d+):(\d+):(\d+(?:\.\d+)?)", val)
+        if m:
+            sec = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+            return max(0, int(sec * 1_000_000))
+    return None
+
+
+def extract_project_stats(project: EditorProjectPayload) -> tuple[int, float, str, str]:
+    """Return (segment_count, total_duration_s, thumb_filename, thumb_subfolder)."""
+    seg_count = len(project.segments)
+    total_dur = 0.0
+    for seg in project.segments:
+        if seg.end_s is not None and seg.end_s > seg.start_s:
+            total_dur += float(seg.end_s - seg.start_s)
+    thumb_fn = ""
+    thumb_sub = ""
+    if project.segments:
+        thumb_fn = project.segments[0].filename
+        thumb_sub = (project.segments[0].subfolder or "").replace("\\", "/").strip("/")
+    elif project.sources:
+        thumb_fn = project.sources[0].filename
+        thumb_sub = (project.sources[0].subfolder or "").replace("\\", "/").strip("/")
+    return seg_count, round(total_dur, 3), thumb_fn, thumb_sub
+
+
+def build_project_snapshot(
+    req: VideoRenderRequest,
+    segment_specs: list[dict[str, Any]],
+    *,
+    output_filename: str,
+    output_subfolder: str,
+) -> dict[str, Any]:
+    """Build a standalone EditorProjectV1 payload for .fhproj.json persistence."""
+    seen_refs: set[tuple[str, str]] = set()
+    sources: list[dict[str, str]] = []
+
+    def _add_ref(fname: str, sub: str) -> None:
+        norm_sub = (sub or "").replace("\\", "/").strip("/")
+        key = (norm_sub, fname)
+        if not fname or key in seen_refs:
+            return
+        seen_refs.add(key)
+        sources.append({"filename": fname, "subfolder": norm_sub})
+
+    if req.project and req.project.sources:
+        for ref in req.project.sources:
+            _add_ref(ref.filename, ref.subfolder)
+    for sp in segment_specs:
+        _add_ref(sp["filename"], sp["subfolder"])
+
+    trim_drafts: dict[str, dict[str, Any]] = {}
+    if req.project and req.project.trim_drafts:
+        for k, d in req.project.trim_drafts.items():
+            trim_drafts[str(k)] = {
+                "in_s": round(float(d.in_s), 3),
+                "out_s": round(float(d.out_s), 3),
+                "mute": bool(d.mute),
+            }
+
+    active_source: dict[str, str] | None = None
+    if req.project and req.project.active_source and req.project.active_source.filename:
+        active_source = {
+            "filename": req.project.active_source.filename,
+            "subfolder": (req.project.active_source.subfolder or "").replace("\\", "/").strip("/"),
+        }
+    elif sources:
+        active_source = dict(sources[0])
+
+    segments_list = [
+        {
+            "filename": sp["filename"],
+            "subfolder": sp["subfolder"],
+            "start_s": round(float(sp["start_s"]), 3),
+            "end_s": round(float(sp["end_s"]), 3),
+            "mute": bool(sp["mute"]),
+        }
+        for sp in segment_specs
+    ]
+
+    stem = Path(output_filename).stem
+    proj_name = (req.project.project_name if req.project and req.project.project_name else "") or stem
+    return {
+        "app": "forgehub",
+        "type": "video_editor_project",
+        "schema_version": 1,
+        "project_name": proj_name,
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "rendered_output": (
+            {"filename": output_filename, "subfolder": output_subfolder}
+            if req.save_to_outputs
+            else None
+        ),
+        "active_source": active_source,
+        "sources": sources,
+        "trim_drafts": trim_drafts,
+        "segments": segments_list,
+        "export_settings": {
+            "output_filename": stem,
+            "save_to_outputs": bool(req.save_to_outputs),
+            "subfolder": output_subfolder if req.save_to_outputs else req.subfolder,
+            "mode": req.mode,
+            "format": req.format,
+            "quality": req.quality,
+            "resolution": req.resolution,
+            "fit_mode": req.fit_mode,
+            "include_audio": bool(req.include_audio),
+        },
+    }
+
+
+def resolve_editor_project(
+    raw: dict[str, Any],
+    *,
+    project_id: str | None = None,
+    name: str = "",
+    source_kind: Literal["autosave", "draft", "output_file", "imported"] = "imported",
+) -> EditorProjectLoadResponse:
+    """Validate an EditorProjectV1 payload and resolve all source videos in outputs/."""
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid project format: expected JSON object")
+    if "segments" not in raw and "sources" not in raw:
+        raise ValueError("Invalid video editor project: missing 'sources' or 'segments'")
+
+    try:
+        parsed = EditorProjectPayload.model_validate(raw)
+    except Exception as exc:
+        raise ValueError(f"Invalid video editor project schema: {exc}") from exc
+
+    resolved_sources: list[OutputFile] = []
+    missing_files: list[VideoRef] = []
+    existing_keys: set[tuple[str, str]] = set()
+    checked_keys: set[tuple[str, str]] = set()
+
+    def _check_ref(fname: str, sub: str) -> None:
+        norm_sub = (sub or "").replace("\\", "/").strip("/")
+        key = (norm_sub, fname)
+        if not fname or key in checked_keys:
+            return
+        checked_keys.add(key)
+        try:
+            p = output_path(fname, norm_sub, "output")
+        except (FileNotFoundError, ValueError):
+            missing_files.append(VideoRef(filename=fname, subfolder=norm_sub))
+            return
+        if not p.is_file():
+            missing_files.append(VideoRef(filename=fname, subfolder=norm_sub))
+            return
+        existing_keys.add(key)
+        st = p.stat()
+        qs = f"?subfolder={urllib.parse.quote(norm_sub)}" if norm_sub else ""
+        resolved_sources.append(
+            OutputFile(
+                filename=fname,
+                subfolder=norm_sub,
+                type="output",
+                url=f"/outputs/{urllib.parse.quote(fname)}{qs}",
+                thumb=thumb_url(fname, norm_sub),
+                size=int(st.st_size),
+                mtime=float(st.st_mtime),
+                media_type="video",
+            )
+        )
+
+    for src in parsed.sources:
+        _check_ref(src.filename, src.subfolder)
+    for seg in parsed.segments:
+        _check_ref(seg.filename, seg.subfolder)
+
+    valid_sources = [VideoRef(filename=it.filename, subfolder=it.subfolder) for it in resolved_sources]
+    valid_segments: list[VideoEditSegment] = []
+    for seg in parsed.segments:
+        norm_sub = (seg.subfolder or "").replace("\\", "/").strip("/")
+        if (norm_sub, seg.filename) in existing_keys:
+            valid_segments.append(
+                VideoEditSegment(
+                    filename=seg.filename,
+                    subfolder=norm_sub,
+                    start_s=max(0.0, float(seg.start_s)),
+                    end_s=float(seg.end_s) if seg.end_s is not None else None,
+                    mute=bool(seg.mute),
+                )
+            )
+
+    active_source = parsed.active_source
+    if active_source is not None:
+        a_sub = (active_source.subfolder or "").replace("\\", "/").strip("/")
+        if (a_sub, active_source.filename) not in existing_keys:
+            active_source = valid_sources[0] if valid_sources else None
+    elif valid_sources:
+        active_source = valid_sources[0]
+
+    clean_project = EditorProjectPayload(
+        app=parsed.app,
+        type=parsed.type,
+        schema_version=parsed.schema_version,
+        project_name=parsed.project_name or name,
+        saved_at=parsed.saved_at,
+        rendered_output=parsed.rendered_output,
+        active_source=active_source,
+        sources=valid_sources,
+        trim_drafts=parsed.trim_drafts,
+        segments=valid_segments,
+        export_settings=parsed.export_settings or EditorExportSettingsPayload(),
+    )
+
+    resolved_name = name or clean_project.project_name or "Untitled Project"
+    return EditorProjectLoadResponse(
+        project_id=project_id,
+        name=resolved_name,
+        source_kind=source_kind,
+        project=clean_project,
+        resolved_sources=resolved_sources,
+        missing_files=missing_files,
+    )
+
+
+def load_project_from_output(filename: str, subfolder: str = "") -> EditorProjectLoadResponse:
+    sub = (subfolder or "").replace("\\", "/").strip("/")
+    video_path = output_path(filename, sub, "output")
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Output not found: {filename}")
+    proj_path = find_project_path_for(video_path)
+    if proj_path is None or not proj_path.is_file():
+        raise FileNotFoundError(f"No project file found for '{filename}'")
+    try:
+        raw = json.loads(proj_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Corrupt project file '{proj_path.name}': {exc}") from exc
+    fallback_name = proj_path.name[:-len(PROJECT_SUFFIX)] if proj_path.name.endswith(PROJECT_SUFFIX) else proj_path.stem
+    return resolve_editor_project(
+        raw,
+        project_id=f"out:{sub}/{filename}",
+        name=str(raw.get("project_name") or fallback_name) if isinstance(raw, dict) else fallback_name,
+        source_kind="output_file",
+    )
+
+
+def list_output_file_projects() -> list[EditorProjectSummary]:
+    base = (SETTINGS.storage_dir / "outputs").resolve()
+    if not base.is_dir():
+        return []
+
+    summaries: list[EditorProjectSummary] = []
+    for p in base.rglob(f"*{PROJECT_SUFFIX}"):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            parsed = EditorProjectPayload.model_validate(raw)
+        except Exception:
+            continue
+
+        try:
+            rel = p.relative_to(base)
+        except ValueError:
+            continue
+        sub = rel.parent.as_posix() if str(rel.parent) != "." else ""
+        stem = p.name[:-len(PROJECT_SUFFIX)] if p.name.endswith(PROJECT_SUFFIX) else p.stem
+
+        out_fname = ""
+        out_sub = sub
+        if parsed.rendered_output and parsed.rendered_output.filename:
+            cand_sub = (parsed.rendered_output.subfolder or "").replace("\\", "/").strip("/")
+            try:
+                cand_path = output_path(parsed.rendered_output.filename, cand_sub, "output")
+                if cand_path.is_file():
+                    out_fname = cand_path.name
+                    out_sub = cand_sub
+            except (FileNotFoundError, ValueError):
+                pass
+
+        if not out_fname:
+            for ext in VIDEO_THUMB_EXTS:
+                cand = p.parent / f"{stem}{ext}"
+                if cand.is_file():
+                    out_fname = cand.name
+                    out_sub = sub
+                    break
+
+        checked: set[tuple[str, str]] = set()
+        missing_count = 0
+        first_existing_thumb: str | None = None
+        for ref in [*parsed.sources, *[VideoRef(filename=s.filename, subfolder=s.subfolder) for s in parsed.segments]]:
+            r_sub = (ref.subfolder or "").replace("\\", "/").strip("/")
+            k = (r_sub, ref.filename)
+            if not ref.filename or k in checked:
+                continue
+            checked.add(k)
+            try:
+                rp = output_path(ref.filename, r_sub, "output")
+                if not rp.is_file():
+                    missing_count += 1
+                elif first_existing_thumb is None:
+                    first_existing_thumb = thumb_url(ref.filename, r_sub)
+            except (FileNotFoundError, ValueError):
+                missing_count += 1
+
+        seg_count, total_dur, thumb_fn, thumb_sub = extract_project_stats(parsed)
+        t_url = (
+            thumb_url(out_fname, out_sub)
+            if out_fname
+            else (thumb_url(thumb_fn, thumb_sub) if thumb_fn else first_existing_thumb)
+        )
+        try:
+            mtime = float(p.stat().st_mtime)
+        except OSError:
+            mtime = 0.0
+
+        summaries.append(
+            EditorProjectSummary(
+                project_id=f"out:{out_sub}/{out_fname or p.name}",
+                name=parsed.project_name or stem,
+                source_kind="output_file",
+                thumbnail=t_url,
+                segment_count=seg_count,
+                total_duration_s=total_dur,
+                updated_at=mtime,
+                created_at=mtime,
+                output_filename=out_fname or None,
+                output_subfolder=out_sub,
+                project_filename=p.name,
+                missing_count=missing_count,
+            )
+        )
+
+    summaries.sort(key=lambda s: s.updated_at, reverse=True)
+    return summaries
+
+
+class VideoRenderManager:
+    """Tracks asynchronous local FFmpeg trim/join jobs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._procs: dict[str, subprocess.Popen[str]] = {}
+        self._threads: dict[str, threading.Thread] = {}
+
+    def _tmp_renders_dir(self) -> Path:
+        d = (SETTINGS.storage_dir / "tmp_renders").resolve()
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def cleanup_expired_renders(self, max_age_s: float = _RENDER_TTL_SECONDS) -> int:
+        d = (SETTINGS.storage_dir / "tmp_renders").resolve()
+        if not d.is_dir():
+            return 0
+        now = time.time()
+        removed = 0
+        for p in d.iterdir():
+            if not p.is_file():
+                continue
+            try:
+                if (now - p.stat().st_mtime) > max_age_s:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+        return removed
+
+    def start_render(
+        self,
+        req: VideoRenderRequest,
+        *,
+        store=None,
+        workflow_names: dict[str, str] | None = None,
+    ) -> VideoRenderStatus:
+        if not req.segments:
+            raise ValueError("At least one video segment is required")
+
+        clean_sub = _sanitize_subfolder(req.subfolder) if req.save_to_outputs else ""
+        safe_name = _sanitize_output_name(req.output_filename, req.format)
+
+        resolved: list[tuple[VideoEditSegment, Path, dict[str, Any]]] = []
+        segment_specs: list[dict[str, Any]] = []
+        total_duration_s = 0.0
+
+        for seg in req.segments:
+            sub = (seg.subfolder or "").replace("\\", "/").strip("/")
+            src = output_path(seg.filename, sub, "output")
+            if not src.is_file():
+                raise FileNotFoundError(f"Output not found: {seg.filename}")
+            info = probe_video(src, filename=seg.filename, subfolder=sub)
+            if info.get("error"):
+                raise ValueError(str(info["error"]))
+            dur_total = float(info["duration_s"])
+            start_s = max(0.0, float(seg.start_s or 0.0))
+            end_s = dur_total if seg.end_s is None else min(dur_total, float(seg.end_s))
+            if end_s - start_s < _MIN_SEGMENT_DURATION_S:
+                raise ValueError(
+                    f"Segment for '{seg.filename}' is too short ({end_s - start_s:.2f}s); minimum is {_MIN_SEGMENT_DURATION_S:.2f}s"
+                )
+            resolved.append((seg, src, info))
+            seg_dur = end_s - start_s
+            total_duration_s += seg_dur
+            segment_specs.append({
+                "filename": seg.filename,
+                "subfolder": sub,
+                "path": src,
+                "probe": info,
+                "start_s": start_s,
+                "end_s": end_s,
+                "duration_s": seg_dur,
+                "mute": bool(seg.mute),
+            })
+
+        effective_mode = req.mode
+        notice: str | None = None
+        if req.mode == "copy":
+            ok_copy, copy_reason = _check_stream_copy_compatible(resolved, req)
+            if not ok_copy:
+                effective_mode = "reencode"
+                notice = copy_reason
+
+        render_id = uuid.uuid4().hex[:12]
+        tmp_dir = self._tmp_renders_dir()
+        concat_file: Path | None = None
+
+        if req.save_to_outputs:
+            _, out_tmp = prepare_temp_output(safe_name, clean_sub)
+        else:
+            out_tmp = tmp_dir / f".tmp_{render_id}_{safe_name}"
+
+        ff = _ffmpeg_bin()
+        cmd: list[str]
+        any_audio = bool(
+            req.include_audio and any(sp["probe"]["has_audio"] and not sp["mute"] for sp in segment_specs)
+        )
+
+        if effective_mode == "copy":
+            if len(segment_specs) == 1:
+                sp = segment_specs[0]
+                cmd = [
+                    ff,
+                    "-y",
+                    "-hide_banner",
+                    "-nostats",
+                    "-progress",
+                    "pipe:1",
+                    "-ss",
+                    f"{sp['start_s']:.3f}",
+                    "-t",
+                    f"{sp['duration_s']:.3f}",
+                    "-i",
+                    str(sp["path"]),
+                    "-c",
+                    "copy",
+                ]
+                if not any_audio:
+                    cmd.append("-an")
+                cmd.extend(["-avoid_negative_ts", "make_zero"])
+                if req.format == "mp4":
+                    cmd.extend(["-movflags", "+faststart"])
+                cmd.append(str(out_tmp))
+            else:
+                concat_file = tmp_dir / f".concat_{render_id}.txt"
+                lines = []
+                for sp in segment_specs:
+                    lines.append(f"file '{_escape_ffconcat_path(sp['path'])}'")
+                    lines.append(f"inpoint {sp['start_s']:.3f}")
+                    lines.append(f"outpoint {sp['end_s']:.3f}")
+                concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                cmd = [
+                    ff,
+                    "-y",
+                    "-hide_banner",
+                    "-nostats",
+                    "-progress",
+                    "pipe:1",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_file),
+                    "-c",
+                    "copy",
+                ]
+                if not any_audio:
+                    cmd.append("-an")
+                if req.format == "mp4":
+                    cmd.extend(["-movflags", "+faststart"])
+                cmd.append(str(out_tmp))
+        else:
+            target_w, target_h = _resolve_target_dimensions(
+                [sp["probe"] for sp in segment_specs],
+                req.resolution,
+            )
+            fps_vals = [float(sp["probe"]["fps"] or 0.0) for sp in segment_specs if float(sp["probe"]["fps"] or 0.0) > 0]
+            target_fps = max(12.0, min(60.0, max(fps_vals))) if fps_vals else 30.0
+
+            cmd = [ff, "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
+            for sp in segment_specs:
+                cmd.extend([
+                    "-ss",
+                    f"{sp['start_s']:.3f}",
+                    "-t",
+                    f"{sp['duration_s']:.3f}",
+                    "-i",
+                    str(sp["path"]),
+                ])
+
+            filter_parts: list[str] = []
+            concat_inputs: list[str] = []
+            for idx, sp in enumerate(segment_specs):
+                if req.fit_mode == "cover":
+                    v_chain = (
+                        f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                        f"crop={target_w}:{target_h},fps={target_fps:.3f},setsar=1,format=yuv420p[v{idx}]"
+                    )
+                else:
+                    v_chain = (
+                        f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+                        f"fps={target_fps:.3f},setsar=1,format=yuv420p[v{idx}]"
+                    )
+                filter_parts.append(v_chain)
+                concat_inputs.append(f"[v{idx}]")
+
+                if any_audio:
+                    if sp["probe"]["has_audio"] and not sp["mute"]:
+                        a_chain = (
+                            f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
+                        )
+                    else:
+                        a_chain = (
+                            f"anullsrc=channel_layout=stereo:sample_rate=48000,"
+                            f"atrim=duration={sp['duration_s']:.6f}[a{idx}]"
+                        )
+                    filter_parts.append(a_chain)
+                    concat_inputs.append(f"[a{idx}]")
+
+            n_seg = len(segment_specs)
+            if n_seg == 1:
+                v_map = "[v0]"
+                a_map = "[a0]" if any_audio else None
+            else:
+                a_out_tag = "[aout]" if any_audio else ""
+                filter_parts.append(
+                    f"{''.join(concat_inputs)}concat=n={n_seg}:v=1:a={1 if any_audio else 0}[vout]{a_out_tag}"
+                )
+                v_map = "[vout]"
+                a_map = "[aout]" if any_audio else None
+
+            cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", v_map])
+            if a_map:
+                cmd.extend(["-map", a_map])
+            else:
+                cmd.append("-an")
+
+            if req.format == "webm":
+                crf = _QUALITY_CRF_WEBM.get(req.quality, "30")
+                cmd.extend(["-c:v", "libvpx-vp9", "-crf", crf, "-b:v", "0", "-row-mt", "1"])
+                if any_audio:
+                    cmd.extend(["-c:a", "libopus", "-b:a", "128k"])
+            else:
+                crf = _QUALITY_CRF_MP4.get(req.quality, "21")
+                cmd.extend([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    crf,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                ])
+                if any_audio:
+                    cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+
+            cmd.append(str(out_tmp))
+
+        meta = {
+            "app": "forgehub",
+            "workflow": "video-editor",
+            "workflow_name": "Video Editor",
+            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "parameters": {
+                "mode": effective_mode,
+                "format": req.format,
+                "quality": req.quality,
+                "resolution": req.resolution,
+                "fit_mode": req.fit_mode,
+                "include_audio": req.include_audio,
+                "segment_count": len(segment_specs),
+                "total_duration_s": round(total_duration_s, 3),
+            },
+        }
+        project_snapshot = build_project_snapshot(
+            req,
+            segment_specs,
+            output_filename=safe_name,
+            output_subfolder=clean_sub,
+        )
+
+        started_at = time.time()
+        job_state: dict[str, Any] = {
+            "render_id": render_id,
+            "status": "queued",
+            "progress": 0.0,
+            "elapsed_ms": 0,
+            "total_duration_s": round(total_duration_s, 3),
+            "output_filename": safe_name,
+            "subfolder": clean_sub,
+            "save_to_outputs": bool(req.save_to_outputs),
+            "output": None,
+            "download_url": None,
+            "project_filename": None,
+            "project_download_url": None,
+            "notice": notice,
+            "error": None,
+            "cancel_requested": False,
+            "download_path": None,
+            "project_path": None,
+            "started_at": started_at,
+        }
+
+        with self._lock:
+            self._jobs[render_id] = job_state
+
+        thread = threading.Thread(
+            target=self._run_worker,
+            args=(
+                render_id,
+                cmd,
+                out_tmp,
+                concat_file,
+                safe_name,
+                clean_sub,
+                bool(req.save_to_outputs),
+                total_duration_s,
+                meta,
+                project_snapshot,
+                store,
+                workflow_names or {},
+            ),
+            daemon=True,
+        )
+        with self._lock:
+            self._threads[render_id] = thread
+        thread.start()
+
+        return self.get_status(render_id)  # type: ignore[return-value]
+
+    def _run_worker(
+        self,
+        render_id: str,
+        cmd: list[str],
+        out_tmp: Path,
+        concat_file: Path | None,
+        safe_name: str,
+        clean_sub: str,
+        save_to_outputs: bool,
+        total_duration_s: float,
+        meta: dict[str, Any],
+        project_snapshot: dict[str, Any],
+        store,
+        workflow_names: dict[str, str],
+    ) -> None:
+        stderr_tail: collections.deque[str] = collections.deque(maxlen=60)
+        proc: subprocess.Popen[str] | None = None
+        total_us = max(1, int(total_duration_s * 1_000_000))
+
+        def _drain_stderr(pipe) -> None:
+            try:
+                for line in pipe:
+                    stderr_tail.append(line.rstrip())
+            except Exception:
+                pass
+
+        try:
+            with self._lock:
+                job = self._jobs.get(render_id)
+                if not job or job["cancel_requested"]:
+                    if job:
+                        job["status"] = "cancelled"
+                    return
+                job["status"] = "running"
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            with self._lock:
+                self._procs[render_id] = proc
+                if self._jobs[render_id]["cancel_requested"]:
+                    proc.terminate()
+
+            err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
+            err_thread.start()
+
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    out_us = _parse_out_time_us(line)
+                    with self._lock:
+                        job = self._jobs[render_id]
+                        job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+                        if out_us is not None:
+                            pct = min(0.99, max(0.0, out_us / total_us))
+                            job["progress"] = round(pct, 4)
+
+            ret = proc.wait()
+            err_thread.join(timeout=2)
+
+            with self._lock:
+                cancelled = bool(self._jobs[render_id]["cancel_requested"])
+
+            if cancelled:
+                out_tmp.unlink(missing_ok=True)
+                with self._lock:
+                    job = self._jobs[render_id]
+                    job["status"] = "cancelled"
+                    job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+                return
+
+            if ret != 0 or not out_tmp.is_file() or out_tmp.stat().st_size == 0:
+                out_tmp.unlink(missing_ok=True)
+                tail = "\n".join(stderr_tail).strip()
+                msg = tail.splitlines()[-1] if tail else f"FFmpeg exited with code {ret}"
+                with self._lock:
+                    job = self._jobs[render_id]
+                    job["status"] = "error"
+                    job["error"] = msg
+                    job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+                return
+
+            if save_to_outputs:
+                final_path = finalize_output_file(out_tmp, safe_name, clean_sub, meta=meta)
+                project_snapshot["rendered_output"] = {
+                    "filename": final_path.name,
+                    "subfolder": clean_sub,
+                }
+                if not project_snapshot.get("project_name"):
+                    project_snapshot["project_name"] = final_path.stem
+                proj_path = project_path_for(final_path)
+                proj_path.write_text(
+                    json.dumps(project_snapshot, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                if store is not None:
+                    try:
+                        store.upsert_media_file(final_path.name, clean_sub, workflow_names=workflow_names)
+                    except Exception:
+                        pass
+                st = final_path.stat()
+                qs = f"?subfolder={urllib.parse.quote(clean_sub)}" if clean_sub else ""
+                dl_qs = f"{qs}&download=true" if qs else "?download=true"
+                proj_qs = f"?filename={urllib.parse.quote(final_path.name)}" + (
+                    f"&subfolder={urllib.parse.quote(clean_sub)}" if clean_sub else ""
+                )
+                out_item = LibraryItem(
+                    filename=final_path.name,
+                    subfolder=clean_sub,
+                    type="output",
+                    url=f"/outputs/{urllib.parse.quote(final_path.name)}{qs}",
+                    thumb=thumb_url(final_path.name, clean_sub),
+                    size=int(st.st_size),
+                    mtime=float(st.st_mtime),
+                    media_type="video",
+                    is_favorite=False,
+                    workflow_id="video-editor",
+                    workflow_name="Video Editor",
+                    prompt_snippet="",
+                    meta_source="sidecar",
+                )
+                with self._lock:
+                    job = self._jobs[render_id]
+                    job["status"] = "success"
+                    job["progress"] = 1.0
+                    job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+                    job["output_filename"] = final_path.name
+                    job["subfolder"] = clean_sub
+                    job["output"] = out_item
+                    job["download_url"] = f"/outputs/{urllib.parse.quote(final_path.name)}{dl_qs}"
+                    job["download_path"] = final_path
+                    job["project_filename"] = proj_path.name
+                    job["project_download_url"] = f"/video-editor/projects/from-output/download{proj_qs}"
+                    job["project_path"] = proj_path
+            else:
+                final_tmp = self._tmp_renders_dir() / f"{render_id}_{safe_name}"
+                out_tmp.replace(final_tmp)
+                proj_fname = f"{Path(safe_name).stem}{PROJECT_SUFFIX}"
+                proj_tmp = self._tmp_renders_dir() / f"{render_id}_{proj_fname}"
+                proj_tmp.write_text(
+                    json.dumps(project_snapshot, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                with self._lock:
+                    job = self._jobs[render_id]
+                    job["status"] = "success"
+                    job["progress"] = 1.0
+                    job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+                    job["output_filename"] = safe_name
+                    job["download_url"] = f"/video-editor/jobs/{render_id}/download"
+                    job["download_path"] = final_tmp
+                    job["project_filename"] = proj_fname
+                    job["project_download_url"] = f"/video-editor/jobs/{render_id}/project"
+                    job["project_path"] = proj_tmp
+        except Exception as exc:
+            out_tmp.unlink(missing_ok=True)
+            with self._lock:
+                job = self._jobs.get(render_id)
+                if job is not None:
+                    job["status"] = "cancelled" if job["cancel_requested"] else "error"
+                    if not job["cancel_requested"]:
+                        job["error"] = str(exc)
+                    job["elapsed_ms"] = int((time.time() - job["started_at"]) * 1000)
+        finally:
+            if concat_file is not None:
+                concat_file.unlink(missing_ok=True)
+            with self._lock:
+                self._procs.pop(render_id, None)
+                self._threads.pop(render_id, None)
+
+    def get_status(self, render_id: str) -> VideoRenderStatus | None:
+        with self._lock:
+            job = self._jobs.get(render_id)
+            if job is None:
+                return None
+            elapsed = job["elapsed_ms"]
+            if job["status"] in ("queued", "running"):
+                elapsed = int((time.time() - job["started_at"]) * 1000)
+            return VideoRenderStatus(
+                render_id=job["render_id"],
+                status=job["status"],
+                progress=float(job["progress"]),
+                elapsed_ms=elapsed,
+                total_duration_s=float(job["total_duration_s"]),
+                output_filename=job["output_filename"],
+                subfolder=job["subfolder"],
+                save_to_outputs=bool(job["save_to_outputs"]),
+                output=job["output"],
+                download_url=job["download_url"],
+                project_filename=job.get("project_filename"),
+                project_download_url=job.get("project_download_url"),
+                notice=job["notice"],
+                error=job["error"],
+            )
+
+    def cancel(self, render_id: str) -> VideoRenderStatus | None:
+        with self._lock:
+            job = self._jobs.get(render_id)
+            if job is None:
+                return None
+            if job["status"] in ("success", "error", "cancelled"):
+                return self.get_status(render_id)
+            job["cancel_requested"] = True
+            proc = self._procs.get(render_id)
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        return self.get_status(render_id)
+
+    def get_download_path(self, render_id: str) -> tuple[Path, str] | None:
+        with self._lock:
+            job = self._jobs.get(render_id)
+            if job is None or job["status"] != "success":
+                return None
+            p = job.get("download_path")
+            fname = job.get("output_filename") or "edited.mp4"
+            if isinstance(p, Path) and p.is_file():
+                return p, str(fname)
+        return None
+
+    def get_project_download_path(self, render_id: str) -> tuple[Path, str] | None:
+        with self._lock:
+            job = self._jobs.get(render_id)
+            if job is None or job["status"] != "success":
+                return None
+            p = job.get("project_path")
+            fname = job.get("project_filename") or f"edited{PROJECT_SUFFIX}"
+            if isinstance(p, Path) and p.is_file():
+                return p, str(fname)
+        return None
+
+    def close(self) -> None:
+        with self._lock:
+            procs = list(self._procs.values())
+            for job in self._jobs.values():
+                if job["status"] in ("queued", "running"):
+                    job["cancel_requested"] = True
+        for proc in procs:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+VIDEO_RENDER_MANAGER = VideoRenderManager()

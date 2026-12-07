@@ -255,6 +255,8 @@ export interface OutputMetaEntry {
 export interface OutputJobLookup {
   source: "job_store" | "embedded_meta" | "none";
   job: JobRecord | null;
+  has_editor_project?: boolean;
+  project_filename?: string | null;
 }
 
 export interface RunpodEndpoint {
@@ -441,6 +443,131 @@ export interface BatchRecord {
 export interface BatchListResponse {
   batches: BatchRecord[];
   total: number;
+}
+
+export interface VideoProbeItem {
+  filename: string;
+  subfolder: string;
+  duration_s: number;
+  width: number;
+  height: number;
+  fps: number;
+  video_codec: string;
+  has_audio: boolean;
+  audio_codec: string;
+  sample_rate: number;
+  size_bytes: number;
+  error?: string | null;
+}
+
+export interface VideoProbeResponse {
+  items: VideoProbeItem[];
+}
+
+export interface VideoEditSegmentPayload {
+  filename: string;
+  subfolder: string;
+  start_s: number;
+  end_s?: number | null;
+  mute?: boolean;
+}
+
+export interface EditorVideoRef {
+  filename: string;
+  subfolder: string;
+}
+
+export interface EditorTrimDraftPayload {
+  in_s: number;
+  out_s: number;
+  mute: boolean;
+}
+
+export interface EditorExportSettingsPayload {
+  output_filename: string;
+  save_to_outputs: boolean;
+  subfolder: string;
+  mode: "reencode" | "copy";
+  format: "mp4" | "webm";
+  quality: "high" | "balanced" | "compact";
+  resolution: "auto" | "first" | "1080p" | "720p";
+  fit_mode: "contain" | "cover";
+  include_audio: boolean;
+}
+
+export interface EditorProjectPayload {
+  app?: string;
+  type?: string;
+  schema_version?: number;
+  project_name: string;
+  saved_at?: string;
+  rendered_output?: EditorVideoRef | null;
+  active_source?: EditorVideoRef | null;
+  sources: EditorVideoRef[];
+  trim_drafts: Record<string, EditorTrimDraftPayload>;
+  segments: VideoEditSegmentPayload[];
+  export_settings: EditorExportSettingsPayload;
+}
+
+export interface EditorProjectSummary {
+  project_id: string;
+  name: string;
+  source_kind: "autosave" | "draft" | "output_file";
+  thumbnail?: string | null;
+  segment_count: number;
+  total_duration_s: number;
+  updated_at: number;
+  created_at: number;
+  output_filename?: string | null;
+  output_subfolder: string;
+  project_filename?: string | null;
+  missing_count: number;
+}
+
+export interface EditorProjectListResponse {
+  autosave: EditorProjectSummary | null;
+  drafts: EditorProjectSummary[];
+  output_projects: EditorProjectSummary[];
+}
+
+export interface EditorProjectLoadResponse {
+  project_id?: string | null;
+  name: string;
+  source_kind: "autosave" | "draft" | "output_file" | "imported";
+  project: EditorProjectPayload;
+  resolved_sources: OutputFile[];
+  missing_files: EditorVideoRef[];
+}
+
+export interface VideoRenderRequest {
+  segments: VideoEditSegmentPayload[];
+  output_filename?: string;
+  save_to_outputs?: boolean;
+  subfolder?: string;
+  mode?: "reencode" | "copy";
+  format?: "mp4" | "webm";
+  quality?: "high" | "balanced" | "compact";
+  resolution?: "auto" | "first" | "1080p" | "720p";
+  fit_mode?: "contain" | "cover";
+  include_audio?: boolean;
+  project?: EditorProjectPayload | null;
+}
+
+export interface VideoRenderStatus {
+  render_id: string;
+  status: "queued" | "running" | "success" | "error" | "cancelled";
+  progress: number;
+  elapsed_ms: number;
+  total_duration_s: number;
+  output_filename: string;
+  subfolder: string;
+  save_to_outputs: boolean;
+  output?: LibraryItem | null;
+  download_url?: string | null;
+  project_filename?: string | null;
+  project_download_url?: string | null;
+  notice?: string | null;
+  error?: string | null;
 }
 
 export class ForgeHubClient {
@@ -1109,5 +1236,141 @@ export class ForgeHubClient {
     }
     const data = (await response.json()) as { filename: string; url: string };
     return { ...data, url: this.abs(data.url) };
+  }
+
+  async probeVideos(
+    items: Array<Pick<OutputFile, "filename" | "subfolder">>
+  ): Promise<VideoProbeResponse> {
+    return this.request<VideoProbeResponse>("/video-editor/probe", {
+      method: "POST",
+      body: JSON.stringify({
+        items: items.map((it) => ({ filename: it.filename, subfolder: it.subfolder || "" })),
+      }),
+    });
+  }
+
+  async startVideoRender(req: VideoRenderRequest): Promise<VideoRenderStatus> {
+    const data = await this.request<VideoRenderStatus>("/video-editor/render", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+    return this.absRenderStatus(data);
+  }
+
+  async getVideoRenderStatus(renderId: string): Promise<VideoRenderStatus> {
+    const data = await this.request<VideoRenderStatus>(
+      `/video-editor/jobs/${encodeURIComponent(renderId)}`
+    );
+    return this.absRenderStatus(data);
+  }
+
+  async cancelVideoRender(renderId: string): Promise<VideoRenderStatus> {
+    const data = await this.request<VideoRenderStatus>(
+      `/video-editor/jobs/${encodeURIComponent(renderId)}/cancel`,
+      { method: "POST" }
+    );
+    return this.absRenderStatus(data);
+  }
+
+  private absRenderStatus(status: VideoRenderStatus): VideoRenderStatus {
+    return {
+      ...status,
+      output: status.output ? this.absOutputItem(status.output) : null,
+      download_url: status.download_url ? this.abs(status.download_url) : null,
+      project_download_url: status.project_download_url
+        ? this.abs(status.project_download_url)
+        : null,
+    };
+  }
+
+  private absProjectSummary(summary: EditorProjectSummary): EditorProjectSummary {
+    return {
+      ...summary,
+      thumbnail: summary.thumbnail ? this.absThumb(summary.thumbnail) ?? null : null,
+    };
+  }
+
+  private absProjectLoad(res: EditorProjectLoadResponse): EditorProjectLoadResponse {
+    return {
+      ...res,
+      resolved_sources: this.absOutputs(res.resolved_sources),
+    };
+  }
+
+  async listEditorProjects(): Promise<EditorProjectListResponse> {
+    const data = await this.request<EditorProjectListResponse>("/video-editor/projects");
+    return {
+      autosave: data.autosave ? this.absProjectSummary(data.autosave) : null,
+      drafts: (data.drafts ?? []).map((d) => this.absProjectSummary(d)),
+      output_projects: (data.output_projects ?? []).map((o) => this.absProjectSummary(o)),
+    };
+  }
+
+  async saveEditorProject(
+    name: string,
+    project: EditorProjectPayload,
+    projectId?: string | null
+  ): Promise<EditorProjectSummary> {
+    const data = await this.request<EditorProjectSummary>("/video-editor/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: projectId ?? null,
+        name,
+        project,
+      }),
+    });
+    return this.absProjectSummary(data);
+  }
+
+  async saveEditorAutosave(project: EditorProjectPayload): Promise<EditorProjectSummary> {
+    const data = await this.request<EditorProjectSummary>("/video-editor/autosave", {
+      method: "PUT",
+      body: JSON.stringify(project),
+    });
+    return this.absProjectSummary(data);
+  }
+
+  async clearEditorAutosave(): Promise<void> {
+    await this.request("/video-editor/autosave", { method: "DELETE" });
+  }
+
+  async loadEditorProject(projectId: string): Promise<EditorProjectLoadResponse> {
+    const data = await this.request<EditorProjectLoadResponse>(
+      `/video-editor/projects/${encodeURIComponent(projectId)}`
+    );
+    return this.absProjectLoad(data);
+  }
+
+  async deleteEditorProject(projectId: string): Promise<void> {
+    await this.request(`/video-editor/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async loadEditorProjectFromOutput(
+    o: Pick<OutputFile, "filename" | "subfolder">
+  ): Promise<EditorProjectLoadResponse> {
+    const sp = new URLSearchParams({ filename: o.filename });
+    if (o.subfolder) sp.set("subfolder", o.subfolder);
+    const data = await this.request<EditorProjectLoadResponse>(
+      `/video-editor/projects/from-output?${sp.toString()}`
+    );
+    return this.absProjectLoad(data);
+  }
+
+  async importEditorProject(
+    rawProject: Record<string, unknown>
+  ): Promise<EditorProjectLoadResponse> {
+    const data = await this.request<EditorProjectLoadResponse>("/video-editor/projects/import", {
+      method: "POST",
+      body: JSON.stringify({ project: rawProject }),
+    });
+    return this.absProjectLoad(data);
+  }
+
+  outputProjectDownloadUrl(o: Pick<OutputFile, "filename" | "subfolder">): string {
+    const sp = new URLSearchParams({ filename: o.filename });
+    if (o.subfolder) sp.set("subfolder", o.subfolder);
+    return this.abs(`/video-editor/projects/from-output/download?${sp.toString()}`);
   }
 }
