@@ -34,6 +34,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Volume2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -58,11 +59,17 @@ import {
   resolveEffectiveDateRange,
   toLocalYmd,
 } from "../utils/libraryDates";
+import {
+  formatMediaDuration,
+  formatMediaDurationTitle,
+  formatResolution,
+} from "../utils/mediaFormat";
 import BatchAnnotationsPanel from "./BatchAnnotationsPanel";
 import DateTimelineBar from "./DateTimelineBar";
 import JobInspectorPanel from "./JobInspectorPanel";
 import type { LibraryFilters } from "./LibrarySidebar";
 import MediaAnnotationsCard from "./MediaAnnotationsCard";
+import MediaContextMenu from "./MediaContextMenu";
 import OutputCompareModal from "./OutputCompareModal";
 import type { GalleryPaginationMode } from "./OutputsGallery";
 import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
@@ -120,8 +127,11 @@ interface Props {
   onRevealInFolder?: (o: OutputFile) => void;
   onRenameOutput?: (o: LibraryItem, newName: string) => Promise<LibraryItem | null>;
   onOpenExport?: (items: OutputFile[]) => void;
+  editorSourceKeys?: Set<string>;
+  onAddVideosToEditor?: (videos: OutputFile[]) => void;
   onEditVideos?: (videos: OutputFile[]) => void;
   onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
+  onNotify?: (msg: string) => void;
   onChanged?: () => void;
   activeJobsBar?: React.ReactNode;
 }
@@ -323,8 +333,11 @@ export default function OutputsLibraryView({
   onRevealInFolder,
   onRenameOutput,
   onOpenExport,
+  editorSourceKeys,
+  onAddVideosToEditor,
   onEditVideos,
   onRestoreEditorProject,
+  onNotify,
   onChanged,
   activeJobsBar,
 }: Props) {
@@ -358,6 +371,15 @@ export default function OutputsLibraryView({
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState("");
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: LibraryItem;
+    isBatch: boolean;
+  } | null>(null);
+  const [contextLookup, setContextLookup] = useState<OutputJobLookup | null>(null);
+  const [contextLoadingLookup, setContextLoadingLookup] = useState(false);
+  const ctxReqIdRef = useRef(0);
 
   const [marqueeBox, setMarqueeBox] = useState<{
     left: number;
@@ -908,7 +930,7 @@ export default function OutputsLibraryView({
 
   // Full 2D keyboard navigation in Library grid
   useEffect(() => {
-    if (lightboxOpen || comparePair) return;
+    if (lightboxOpen || comparePair || contextMenu) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (batchModalOpen) {
@@ -973,6 +995,7 @@ export default function OutputsLibraryView({
   }, [
     lightboxOpen,
     comparePair,
+    contextMenu,
     batchModalOpen,
     selecting,
     selectedMulti,
@@ -1513,6 +1536,44 @@ export default function OutputsLibraryView({
     return bucketItemsByDate(items, t, granularity);
   }, [groupByDate, items, t, effectiveDate.spanDays]);
 
+  const openCardContextMenu = useCallback(
+    (o: LibraryItem, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const k = keyOf(o);
+      const isBatch = selecting && selectedMulti.has(k) && selectedMulti.size > 1;
+      if (!selecting) setSelectedKey(k);
+      setContextMenu({ x: e.clientX, y: e.clientY, item: o, isBatch });
+      if (isBatch) {
+        setContextLookup(null);
+        setContextLoadingLookup(false);
+        return;
+      }
+      const cached = jobCacheRef.current.get(k);
+      if (cached) {
+        setContextLookup(cached);
+        setContextLoadingLookup(false);
+        return;
+      }
+      const reqId = ++ctxReqIdRef.current;
+      setContextLookup(null);
+      setContextLoadingLookup(true);
+      client
+        .getOutputJob(o)
+        .then((res) => {
+          jobCacheRef.current.set(k, res);
+          if (reqId === ctxReqIdRef.current) setContextLookup(res);
+        })
+        .catch(() => {
+          if (reqId === ctxReqIdRef.current) setContextLookup({ source: "none", job: null });
+        })
+        .finally(() => {
+          if (reqId === ctxReqIdRef.current) setContextLoadingLookup(false);
+        });
+    },
+    [client, selecting, selectedMulti]
+  );
+
   const renderCard = (o: LibraryItem) => {
     const k = keyOf(o);
     const isMulti = selectedMulti.has(k);
@@ -1523,11 +1584,16 @@ export default function OutputsLibraryView({
     const canRef =
       canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVid);
     const tags = o.tags ?? [];
+    const inEditor = isVid && Boolean(editorSourceKeys?.has(k));
+    const durLabel = isVid || isAud ? formatMediaDuration(o.duration_s) : "";
+    const durTitle = isVid || isAud ? formatMediaDurationTitle(o.duration_s) : "";
+    const resLabel = formatResolution(o.width, o.height);
 
     return (
       <div
         key={k}
         data-library-card={k}
+        onContextMenu={(e) => openCardContextMenu(o, e)}
         onMouseEnter={() => {
           if (!hoverPreview || !isVid || mediaHidden || selecting) return;
           if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
@@ -1650,6 +1716,33 @@ export default function OutputsLibraryView({
           <Star size={12} className={o.is_favorite ? "fill-amber-400 text-amber-400" : ""} />
         </button>
 
+        {/* Resting bottom-left In-Editor badge */}
+        {!selecting && !mediaHidden && inEditor && (
+          <span
+            data-no-marquee="true"
+            title={t.cardAlreadyInEditor}
+            className="pointer-events-none absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 rounded-md border border-accent/60 bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-accent-hover backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-0"
+          >
+            <Scissors size={9} />
+            <span>{t.cardInEditor}</span>
+          </span>
+        )}
+
+        {/* Resting bottom-right duration / audio / project badge */}
+        {!selecting && !mediaHidden && (durLabel || (isVid && o.has_editor_project)) && (
+          <span
+            data-no-marquee="true"
+            title={durTitle || (o.has_editor_project ? t.cardEditableProject : undefined)}
+            className="pointer-events-none absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-white/90 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-0"
+          >
+            {isVid && o.has_editor_project && (
+              <Scissors size={9} className="text-accent-hover" />
+            )}
+            {isVid && o.has_audio && <Volume2 size={9} className="text-white/80" />}
+            {durLabel && <span>{durLabel}</span>}
+          </span>
+        )}
+
         {/* Bottom hover action bar */}
         {!selecting && (
           <div
@@ -1657,9 +1750,19 @@ export default function OutputsLibraryView({
             className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 font-mono text-[9px] text-white/80">
+              {durLabel && (
+                <span className="shrink-0 font-mono text-[9px] font-semibold text-white/95" title={durTitle}>
+                  {durLabel}
+                </span>
+              )}
+              <span className="shrink-0 font-mono text-[9px] text-white/80" title={resLabel || undefined}>
                 {fmtSize(o.size)}
               </span>
+              {resLabel && (
+                <span className="hidden shrink-0 font-mono text-[9px] text-white/70 xl:inline">
+                  {resLabel}
+                </span>
+              )}
               {o.workflow_name && (
                 <span className="truncate rounded bg-black/55 px-1.5 py-0.5 text-[9px] text-white/85">
                   {o.workflow_name}
@@ -1667,6 +1770,25 @@ export default function OutputsLibraryView({
               )}
             </div>
             <span className="flex shrink-0 gap-1">
+              {isVid && (onAddVideosToEditor || onEditVideos) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onAddVideosToEditor) onAddVideosToEditor([o]);
+                    else onEditVideos?.([o]);
+                  }}
+                  className={clsx(
+                    "pointer-events-auto rounded-md p-1 backdrop-blur-sm transition-colors",
+                    inEditor
+                      ? "bg-accent/80 text-white hover:bg-accent"
+                      : "bg-black/65 text-white/85 hover:text-accent-hover"
+                  )}
+                  title={inEditor ? t.cardAlreadyInEditor : t.cardAddToEditor}
+                >
+                  {inEditor ? <Check size={12} /> : <Scissors size={12} />}
+                </button>
+              )}
               {canRef && (
                 <button
                   type="button"
@@ -1754,6 +1876,8 @@ export default function OutputsLibraryView({
           <option value="mtime_desc">{t.librarySortNewest}</option>
           <option value="mtime_asc">{t.librarySortOldest}</option>
           <option value="size_desc">{t.librarySortLargest}</option>
+          <option value="duration_desc">{t.librarySortLongest}</option>
+          <option value="duration_asc">{t.librarySortShortest}</option>
           <option value="name_asc">{t.librarySortName}</option>
           <option value="favorited_desc">{t.librarySortFavorites}</option>
         </select>
@@ -2684,6 +2808,111 @@ export default function OutputsLibraryView({
           }}
         />
       )}
+
+      {/* Right-click Context Menu */}
+      {contextMenu && (
+        <MediaContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          client={client}
+          target={contextMenu.item}
+          batchItems={contextMenu.isBatch ? selectedMultiItems : undefined}
+          lookup={contextLookup}
+          loadingLookup={contextLoadingLookup}
+          isInEditor={Boolean(editorSourceKeys?.has(keyOf(contextMenu.item)))}
+          collections={collectionsList}
+          targetCollectionIds={contextMenu.item.collection_ids ?? []}
+          compareTarget={selectedItem}
+          canReference={
+            canReference &&
+            (referenceKinds
+              ? !!referenceKinds[kindOf(contextMenu.item)]
+              : !isVideoFile(contextMenu.item.filename))
+          }
+          canUsePrompt={canUsePrompt}
+          mediaHidden={mediaHidden}
+          onPreview={(o, lookupJob) =>
+            onPreviewOutput(o, items, lookupJob ?? (isActiveItem(o) ? lookup?.job ?? null : null))
+          }
+          onAddToEditor={onAddVideosToEditor}
+          onOpenInEditor={onEditVideos}
+          onRestoreEditorProject={onRestoreEditorProject}
+          onImportJob={onImportJob}
+          onUsePromptOnly={onUsePromptOnly}
+          onOpenInHistory={onOpenInHistory}
+          onDeleteJob={
+            onDeleteJob
+              ? async (jobId) => {
+                  await onDeleteJob(jobId);
+                  jobCacheRef.current.delete(keyOf(contextMenu.item));
+                }
+              : undefined
+          }
+          onUseAsInput={(o) => useAsInput(o)}
+          onCompareWithSelected={(a, b) => setComparePair([a as LibraryItem, b as LibraryItem])}
+          onToggleFavorite={async (o) => {
+            await handleToggleFavorite(o);
+          }}
+          onToggleCollection={(o, cid, add) =>
+            handleCardToggleCollection(o as LibraryItem, cid, add)
+          }
+          onFilterWorkflow={(wfId) => onUpdateFilters({ workflowId: wfId })}
+          onFilterDate={(mtime) => {
+            const ymd = toLocalYmd(new Date(mtime * 1000));
+            applyDateRange(ymd, ymd);
+          }}
+          onStartRename={
+            onRenameOutput
+              ? (o) => {
+                  const targetItem = o as LibraryItem;
+                  const tk = keyOf(targetItem);
+                  const dot = targetItem.filename.lastIndexOf(".");
+                  const stem = dot > 0 ? targetItem.filename.slice(0, dot) : targetItem.filename;
+                  if (window.innerWidth >= 1024) {
+                    setSelectedKey(tk);
+                    setInspectorOpen(true);
+                    setRenamingKey(tk);
+                    setRenameValue(stem);
+                    setRenameError("");
+                  } else {
+                    const nextStem = window.prompt(t.libraryRename, stem);
+                    if (nextStem && nextStem.trim()) {
+                      void onRenameOutput(targetItem, nextStem.trim()).then((updated) => {
+                        if (!updated) return;
+                        jobCacheRef.current.delete(tk);
+                        setItems((prev) =>
+                          prev.map((it) => (keyOf(it) === tk ? updated : it))
+                        );
+                        setSelectedKey(keyOf(updated));
+                      });
+                    }
+                  }
+                }
+              : undefined
+          }
+          onExport={onOpenExport}
+          onRevealInFolder={onRevealInFolder}
+          onDelete={(o) => removeOne(o)}
+          onBatchCompare={(pair) => setComparePair([pair[0] as LibraryItem, pair[1] as LibraryItem])}
+          onBatchEdit={() => {
+            if (window.innerWidth >= 1024) setInspectorOpen(true);
+            else setBatchModalOpen(true);
+          }}
+          onBatchFavorite={(targets, fav) => batchFavoriteSelected(fav, targets)}
+          onBatchDownload={async () => {
+            await downloadSelected();
+          }}
+          onBatchDelete={async () => {
+            await removeSelected();
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
+
+  function isActiveItem(o: OutputFile) {
+    return !selecting && selectedKey === keyOf(o);
+  }
 }

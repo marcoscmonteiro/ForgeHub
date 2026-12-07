@@ -388,6 +388,126 @@ def _ffprobe_bin() -> str:
     return sib if Path(sib).is_file() else "ffprobe"
 
 
+def probe_media_tech_info(path: Path, media_type: str) -> dict[str, Any]:
+    """Extract duration_s, width, height, has_audio quickly from header / ffprobe / ffmpeg."""
+    empty: dict[str, Any] = {"duration_s": None, "width": None, "height": None, "has_audio": None}
+    try:
+        if not path.is_file():
+            return empty
+    except OSError:
+        return empty
+
+    if media_type == "image":
+        try:
+            with Image.open(path) as img:
+                w, h = img.size
+            return {"duration_s": None, "width": int(w), "height": int(h), "has_audio": None}
+        except Exception:
+            return empty
+
+    if media_type not in ("video", "audio"):
+        return empty
+
+    try:
+        if path.stat().st_size < 32:
+            return empty
+    except OSError:
+        return empty
+
+    ffprobe_exe = _ffprobe_bin()
+    if Path(ffprobe_exe).is_file() or shutil.which(ffprobe_exe):
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_exe,
+                    "-v",
+                    "quiet",
+                    "-print_format",
+                    "json",
+                    "-show_entries",
+                    "format=duration:stream=codec_type,width,height,duration",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                data = json.loads(proc.stdout)
+                streams = data.get("streams") or []
+                fmt = data.get("format") or {}
+                v_stream = next(
+                    (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"),
+                    None,
+                )
+                a_stream = next(
+                    (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"),
+                    None,
+                )
+                dur: float | None = None
+                for cand in (
+                    fmt.get("duration"),
+                    v_stream.get("duration") if v_stream else None,
+                    a_stream.get("duration") if a_stream else None,
+                ):
+                    if cand is not None:
+                        try:
+                            val = float(cand)
+                            if val > 0:
+                                dur = round(val, 3)
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                w = int(v_stream["width"]) if (media_type == "video" and v_stream and v_stream.get("width")) else None
+                h = int(v_stream["height"]) if (media_type == "video" and v_stream and v_stream.get("height")) else None
+                return {
+                    "duration_s": dur,
+                    "width": w,
+                    "height": h,
+                    "has_audio": a_stream is not None,
+                }
+        except Exception:
+            pass
+
+    # Fallback via ffmpeg -i stderr (for portable builds without ffprobe)
+    try:
+        ff_exe = _ffmpeg_bin()
+        proc = subprocess.run(
+            [ff_exe, "-hide_banner", "-i", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+        )
+        text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        if not text.strip():
+            return empty
+        dur: float | None = None
+        dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+        if dm:
+            val = int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
+            if val > 0:
+                dur = round(val, 3)
+        w: int | None = None
+        h: int | None = None
+        if media_type == "video":
+            vm = re.search(r"Stream\s+#\d+:\d+.*?Video:\s*(.+)", text)
+            if vm:
+                dim_m = re.search(r"(?:^|,\s*)(\d{2,5})x(\d{2,5})(?:\s|,|$|\[)", vm.group(1))
+                if dim_m:
+                    w = int(dim_m.group(1))
+                    h = int(dim_m.group(2))
+        has_aud = bool(re.search(r"Stream\s+#\d+:\d+.*?Audio:", text))
+        if dur is not None or w is not None or has_aud:
+            return {"duration_s": dur, "width": w, "height": h, "has_audio": has_aud}
+    except Exception:
+        pass
+    return empty
+
+
 def _read_container_meta(path: Path) -> dict | None:
     try:
         r = subprocess.run(

@@ -141,6 +141,14 @@ async def _initialize_storage_runtime(catalog: WorkflowCatalog, backend) -> None
         await asyncio.to_thread(backend.store.sync_media_index, wf_names)
     except Exception as exc:
         print(f"[ForgeHub] media library sync skipped: {exc}", flush=True)
+    else:
+        async def _backfill_probes_bg() -> None:
+            try:
+                await asyncio.to_thread(backend.store.backfill_media_probes)
+            except Exception:
+                pass
+
+        asyncio.create_task(_backfill_probes_bg())
     try:
         resumed = await backend.resume_active_jobs()
         if resumed:
@@ -1143,15 +1151,17 @@ async def list_outputs(
     page = candidates[offset : offset + limit]
 
     try:
-        fav_keys = _get_store().get_favorite_keys()
+        enrich_map = _get_store().get_outputs_enrichment_map()
     except Exception:
-        fav_keys = set()
+        enrich_map = {}
 
     items = []
     for p, stat in page:
         rel = p.relative_to(base)
         sub = rel.parent.as_posix() if str(rel.parent) != "." else ""
         qs = f"?subfolder={quote(sub)}" if sub else ""
+        enr = enrich_map.get((sub, p.name))
+        is_vid = _output_kind(p.name) == "video"
         item = {
             "filename": p.name,
             "subfolder": sub,
@@ -1159,7 +1169,19 @@ async def list_outputs(
             "url": f"/outputs/{quote(p.name)}{qs}",
             "size": stat.st_size,
             "mtime": stat.st_mtime,
-            "is_favorite": (sub, p.name) in fav_keys,
+            "is_favorite": bool(enr["is_favorite"]) if enr else False,
+            "duration_s": enr["duration_s"] if enr else None,
+            "width": enr["width"] if enr else None,
+            "height": enr["height"] if enr else None,
+            "has_audio": enr["has_audio"] if enr else None,
+            "has_editor_project": (
+                bool(enr["has_editor_project"])
+                if enr
+                else (is_vid and find_project_path_for(p) is not None)
+            ),
+            "job_id": enr["job_id"] if enr else None,
+            "workflow_id": enr["workflow_id"] if enr else None,
+            "workflow_name": enr["workflow_name"] if enr else None,
         }
         t_url = thumb_url(p.name, sub)
         if t_url:

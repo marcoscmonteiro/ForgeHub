@@ -591,6 +591,34 @@ export interface Translations {
   editorPreviewReverseNotice: string;
   editorPreviewVolBoostNotice: string;
   editorBadgeFade: string;
+
+  // Media cards, duration, editor queue & context menu
+  librarySortLongest: string;
+  librarySortShortest: string;
+  cardInEditor: string;
+  cardAddToEditor: string;
+  cardAlreadyInEditor: string;
+  cardEditableProject: string;
+  cardHasAudio: string;
+  editorAddedToast: string;
+  editorOpenNow: string;
+  ctxAddToEditor: string;
+  ctxOpenInEditor: string;
+  ctxCompareWithSelected: string;
+  ctxCopyPrompt: string;
+  ctxCopyExpandedPrompt: string;
+  ctxCopyParams: string;
+  ctxCopyPath: string;
+  ctxCopyImage: string;
+  ctxPathCopied: string;
+  ctxImageCopied: string;
+  ctxFilterWorkflow: string;
+  ctxFilterDay: string;
+  ctxCollections: string;
+  ctxLoadingMeta: string;
+  ctxBatchHeader: string;
+  ctxBatchAddToEditor: string;
+  ctxBatchOpenInEditor: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -1144,6 +1172,33 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reverse / Boomerang plays forward in preview — applied on render",
     editorPreviewVolBoostNotice: "Volume >100% boost applied on render",
     editorBadgeFade: "Fade",
+
+    librarySortLongest: "Longest duration",
+    librarySortShortest: "Shortest duration",
+    cardInEditor: "In Editor",
+    cardAddToEditor: "Add to Video Editor",
+    cardAlreadyInEditor: "Already in Video Editor",
+    cardEditableProject: "Editable .fhproj.json project",
+    cardHasAudio: "Contains audio",
+    editorAddedToast: "Added {0} video(s) to Video Editor",
+    editorOpenNow: "Open Editor",
+    ctxAddToEditor: "Add to Video Editor",
+    ctxOpenInEditor: "Open in Video Editor",
+    ctxCompareWithSelected: "Compare A/B with selected",
+    ctxCopyPrompt: "Copy prompt",
+    ctxCopyExpandedPrompt: "Copy expanded prompt",
+    ctxCopyParams: "Copy parameters (JSON)",
+    ctxCopyPath: "Copy file path",
+    ctxCopyImage: "Copy image",
+    ctxPathCopied: "File path copied",
+    ctxImageCopied: "Image copied to clipboard",
+    ctxFilterWorkflow: "Filter by this workflow",
+    ctxFilterDay: "Filter by this day",
+    ctxCollections: "Collections",
+    ctxLoadingMeta: "Loading metadata…",
+    ctxBatchHeader: "{0} selected items",
+    ctxBatchAddToEditor: "Add {0} video(s) to Editor",
+    ctxBatchOpenInEditor: "Open {0} video(s) in Editor",
   },
 
   it: {
@@ -1696,6 +1751,33 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Invertito / Boomerang riprodotto in avanti nell'anteprima — applicato al render",
     editorPreviewVolBoostNotice: "Amplificazione volume >100% applicata al render",
     editorBadgeFade: "Fade",
+
+    librarySortLongest: "Più lunghi",
+    librarySortShortest: "Più corti",
+    cardInEditor: "Nell'Editor",
+    cardAddToEditor: "Aggiungi all'Editor Video",
+    cardAlreadyInEditor: "Già nell'Editor Video",
+    cardEditableProject: "Progetto .fhproj.json modificabile",
+    cardHasAudio: "Contiene audio",
+    editorAddedToast: "Aggiunti {0} video all'Editor Video",
+    editorOpenNow: "Apri Editor",
+    ctxAddToEditor: "Aggiungi all'Editor Video",
+    ctxOpenInEditor: "Apri nell'Editor Video",
+    ctxCompareWithSelected: "Confronta A/B con selezionato",
+    ctxCopyPrompt: "Copia prompt",
+    ctxCopyExpandedPrompt: "Copia prompt espanso",
+    ctxCopyParams: "Copia parametri (JSON)",
+    ctxCopyPath: "Copia percorso file",
+    ctxCopyImage: "Copia immagine",
+    ctxPathCopied: "Percorso file copiato",
+    ctxImageCopied: "Immagine copiata negli appunti",
+    ctxFilterWorkflow: "Filtra per questo workflow",
+    ctxFilterDay: "Filtra per questo giorno",
+    ctxCollections: "Collezioni",
+    ctxLoadingMeta: "Caricamento metadati…",
+    ctxBatchHeader: "{0} elementi selezionati",
+    ctxBatchAddToEditor: "Aggiungi {0} video all'Editor",
+    ctxBatchOpenInEditor: "Apri {0} video nell'Editor",
   },
 
   es: {
@@ -2248,6 +2330,33 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reversa / Boomerang se reproduce hacia adelante en la vista previa — se aplica al renderizar",
     editorPreviewVolBoostNotice: "Aumento de volumen >100% aplicado al renderizar",
     editorBadgeFade: "Fade",
+
+    librarySortLongest: "Mayor duración",
+    librarySortShortest: "Menor duración",
+    cardInEditor: "En el Editor",
+    cardAddToEditor: "Añadir al Editor de Vídeo",
+    cardAlreadyInEditor: "Ya en el Editor de Vídeo",
+    cardEditableProject: "Proyecto .fhproj.json editable",
+    cardHasAudio: "Contiene audio",
+    editorAddedToast: "Añadidos {0} vídeo(s) al Editor de Vídeo",
+    editorOpenNow: "Abrir Editor",
+    ctxAddToEditor: "Añadir al Editor de Vídeo",
+    ctxOpenInEditor: "Abrir en el Editor de Vídeo",
+    ctxCompareWithSelected: "Comparar A/B con seleccionado",
+    ctxCopyPrompt: "Copiar prompt",
+    ctxCopyExpandedPrompt: "Copiar prompt expandido",
+    ctxCopyParams: "Copiar parámetros (JSON)",
+    ctxCopyPath: "Copiar ruta del archivo",
+    ctxCopyImage: "Copiar imagen",
+    ctxPathCopied: "Ruta copiada al portapapeles",
+    ctxImageCopied: "Imagen copiada al portapapeles",
+    ctxFilterWorkflow: "Filtrar por este workflow",
+    ctxFilterDay: "Filtrar por este día",
+    ctxCollections: "Colecciones",
+    ctxLoadingMeta: "Cargando metadatos…",
+    ctxBatchHeader: "{0} elementos seleccionados",
+    ctxBatchAddToEditor: "Añadir {0} vídeo(s) al Editor",
+    ctxBatchOpenInEditor: "Abrir {0} vídeo(s) en el Editor",
   },
 
   pt: {
@@ -2800,6 +2909,33 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reverso / Boomerang toca para frente no preview — aplicado no render",
     editorPreviewVolBoostNotice: "Ganho de volume >100% aplicado no render",
     editorBadgeFade: "Fade",
+
+    librarySortLongest: "Maior duração",
+    librarySortShortest: "Menor duração",
+    cardInEditor: "No Editor",
+    cardAddToEditor: "Adicionar ao Editor de Vídeo",
+    cardAlreadyInEditor: "Já está no Editor de Vídeo",
+    cardEditableProject: "Projeto .fhproj.json editável",
+    cardHasAudio: "Contém áudio",
+    editorAddedToast: "{0} vídeo(s) adicionado(s) ao Editor de Vídeo",
+    editorOpenNow: "Abrir Editor",
+    ctxAddToEditor: "Adicionar ao Editor de Vídeo",
+    ctxOpenInEditor: "Abrir no Editor de Vídeo",
+    ctxCompareWithSelected: "Comparar A/B com selecionado",
+    ctxCopyPrompt: "Copiar prompt",
+    ctxCopyExpandedPrompt: "Copiar prompt expandido",
+    ctxCopyParams: "Copiar parâmetros (JSON)",
+    ctxCopyPath: "Copiar caminho do arquivo",
+    ctxCopyImage: "Copiar imagem",
+    ctxPathCopied: "Caminho do arquivo copiado",
+    ctxImageCopied: "Imagem copiada para a área de transferência",
+    ctxFilterWorkflow: "Filtrar por este workflow",
+    ctxFilterDay: "Filtrar por este dia",
+    ctxCollections: "Coleções",
+    ctxLoadingMeta: "Carregando metadados…",
+    ctxBatchHeader: "{0} itens selecionados",
+    ctxBatchAddToEditor: "Adicionar {0} vídeo(s) ao Editor",
+    ctxBatchOpenInEditor: "Abrir {0} vídeo(s) no Editor",
   },
 };
 

@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import {
   Check,
   ChevronLeft,
@@ -12,13 +13,21 @@ import {
   Loader2,
   Maximize2,
   Music,
+  Scissors,
   Star,
   Trash2,
+  Volume2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ForgeHubClient, OutputFile } from "../api";
+import type { ForgeHubClient, JobRecord, OutputFile, OutputJobLookup } from "../api";
 import { format, useT } from "../i18n";
+import {
+  formatMediaDuration,
+  formatMediaDurationTitle,
+  formatResolution,
+} from "../utils/mediaFormat";
+import MediaContextMenu from "./MediaContextMenu";
 import OutputThumb, { isAudioFile, isVideoFile } from "./OutputThumb";
 
 export type GalleryPaginationMode = "continuous" | "paged";
@@ -36,10 +45,23 @@ interface Props {
   canReference?: boolean;
   referenceKinds?: { image?: boolean; audio?: boolean; video?: boolean };
   onUseAsInput?: (file: File, remoteUrl?: string) => Promise<void>;
-  onPreviewOutput?: (output: OutputFile, list: OutputFile[]) => void;
+  onPreviewOutput?: (output: OutputFile, list: OutputFile[], initialJob?: JobRecord | null) => void;
   onExpandToLibrary?: () => void;
   onDelete?: (o: OutputFile) => Promise<void>;
   onChanged?: () => void;
+  editorSourceKeys?: Set<string>;
+  canUsePrompt?: boolean;
+  onAddVideosToEditor?: (videos: OutputFile[]) => void;
+  onEditVideos?: (videos: OutputFile[]) => void;
+  onRestoreEditorProject?: (o: OutputFile) => void | Promise<void>;
+  onToggleFavorite?: (o: OutputFile) => Promise<void>;
+  onImportJob?: (job: JobRecord) => void | Promise<void>;
+  onUsePromptOnly?: (prompt: string) => void;
+  onRevealInFolder?: (o: OutputFile) => void;
+  onDeleteJob?: (jobId: string) => Promise<void>;
+  onOpenInHistory?: (jobId?: string) => void;
+  onOpenExport?: (items: OutputFile[]) => void;
+  onNotify?: (msg: string) => void;
 }
 
 function kindOf(o: OutputFile) {
@@ -71,6 +93,19 @@ export default function OutputsGallery({
   onExpandToLibrary,
   onDelete,
   onChanged,
+  editorSourceKeys,
+  canUsePrompt = false,
+  onAddVideosToEditor,
+  onEditVideos,
+  onRestoreEditorProject,
+  onToggleFavorite,
+  onImportJob,
+  onUsePromptOnly,
+  onRevealInFolder,
+  onDeleteJob,
+  onOpenInHistory,
+  onOpenExport,
+  onNotify,
 }: Props) {
   const t = useT();
   const [filter, setFilter] = useState<"all" | "image" | "video" | "audio">("all");
@@ -87,8 +122,53 @@ export default function OutputsGallery({
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchDownloading, setBatchDownloading] = useState(false);
 
+  const jobCacheRef = useRef<Map<string, OutputJobLookup>>(new Map());
+  const ctxReqIdRef = useRef(0);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: OutputFile;
+    isBatch: boolean;
+  } | null>(null);
+  const [contextLookup, setContextLookup] = useState<OutputJobLookup | null>(null);
+  const [contextLoadingLookup, setContextLoadingLookup] = useState(false);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
+
+  function openCardContextMenu(o: OutputFile, e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const k = keyOf(o);
+    const isBatch = selecting && selected.has(k) && selected.size > 1;
+    setContextMenu({ x: e.clientX, y: e.clientY, item: o, isBatch });
+    if (isBatch) {
+      setContextLookup(null);
+      setContextLoadingLookup(false);
+      return;
+    }
+    const cached = jobCacheRef.current.get(k);
+    if (cached) {
+      setContextLookup(cached);
+      setContextLoadingLookup(false);
+      return;
+    }
+    const reqId = ++ctxReqIdRef.current;
+    setContextLookup(null);
+    setContextLoadingLookup(true);
+    client
+      .getOutputJob(o)
+      .then((res) => {
+        jobCacheRef.current.set(k, res);
+        if (reqId === ctxReqIdRef.current) setContextLookup(res);
+      })
+      .catch(() => {
+        if (reqId === ctxReqIdRef.current) setContextLookup({ source: "none", job: null });
+      })
+      .finally(() => {
+        if (reqId === ctxReqIdRef.current) setContextLoadingLookup(false);
+      });
+  }
 
   // Reset page when filter, pagination mode, or page size changes.
   useEffect(() => {
@@ -358,10 +438,18 @@ export default function OutputsGallery({
 
         <div className={`grid grid-cols-2 gap-2 ${loading ? "opacity-60 transition-opacity" : ""}`}>
           {items.map((o) => {
-            const isSel = selected.has(keyOf(o));
+            const k = keyOf(o);
+            const isSel = selected.has(k);
+            const isVid = isVideoFile(o.filename);
+            const isAud = isAudioFile(o.filename);
+            const inEditor = isVid && Boolean(editorSourceKeys?.has(k));
+            const durLabel = isVid || isAud ? formatMediaDuration(o.duration_s) : "";
+            const durTitle = isVid || isAud ? formatMediaDurationTitle(o.duration_s) : "";
+            const resLabel = formatResolution(o.width, o.height);
             return (
               <div
-                key={keyOf(o)}
+                key={k}
+                onContextMenu={(e) => openCardContextMenu(o, e)}
                 className={`group relative aspect-video overflow-hidden rounded-lg border bg-bg transition-all duration-150 ${
                   isSel
                     ? "border-accent ring-1 ring-accent shadow-[0_0_14px_rgb(124_92_255/0.25)]"
@@ -402,13 +490,52 @@ export default function OutputsGallery({
                     {isSel && <Check size={10} />}
                   </span>
                 )}
+                {!selecting && !mediaHidden && inEditor && (
+                  <span
+                    title={t.cardAlreadyInEditor}
+                    className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[8px] font-semibold text-accent-hover backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-0"
+                  >
+                    <Scissors size={8} />
+                    <span>{t.cardInEditor}</span>
+                  </span>
+                )}
+                {!selecting && !mediaHidden && (durLabel || (isVid && o.has_editor_project)) && (
+                  <span
+                    title={durTitle || (o.has_editor_project ? t.cardEditableProject : undefined)}
+                    className="pointer-events-none absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-white/90 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-0"
+                  >
+                    {isVid && o.has_editor_project && <Scissors size={8} className="text-accent-hover" />}
+                    {isVid && o.has_audio && <Volume2 size={8} className="text-white/80" />}
+                    {durLabel && <span>{durLabel}</span>}
+                  </span>
+                )}
                 {!selecting && (
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 pb-1 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                    <span className="truncate text-[9px] text-white/80">
+                    <span className="truncate font-mono text-[9px] text-white/85" title={resLabel || undefined}>
+                      {durLabel ? `${durLabel} · ` : ""}
                       {fmtSize(o.size)}
+                      {resLabel ? ` · ${resLabel}` : ""}
                     </span>
-                    <span className="flex gap-1">
-                      {canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVideoFile(o.filename)) && (
+                    <span className="flex shrink-0 gap-1">
+                      {isVid && (onAddVideosToEditor || onEditVideos) && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onAddVideosToEditor) onAddVideosToEditor([o]);
+                            else onEditVideos?.([o]);
+                          }}
+                          className={clsx(
+                            "pointer-events-auto rounded-md p-1 backdrop-blur-sm transition-colors",
+                            inEditor
+                              ? "bg-accent/80 text-white hover:bg-accent"
+                              : "bg-black/60 text-white/80 hover:text-accent-hover"
+                          )}
+                          title={inEditor ? t.cardAlreadyInEditor : t.cardAddToEditor}
+                        >
+                          {inEditor ? <Check size={11} /> : <Scissors size={11} />}
+                        </button>
+                      )}
+                      {canReference && (referenceKinds ? !!referenceKinds[kindOf(o)] : !isVid) && (
                         <button
                           onClick={(e) => useAsInput(e, o)}
                           className="pointer-events-auto rounded-md bg-black/60 p-1 text-white/80 backdrop-blur-sm transition-colors hover:text-accent"
@@ -519,6 +646,76 @@ export default function OutputsGallery({
             </button>
           </div>
         </div>
+      )}
+
+      {contextMenu && (
+        <MediaContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          client={client}
+          target={contextMenu.item}
+          batchItems={
+            contextMenu.isBatch ? items.filter((it) => selected.has(keyOf(it))) : undefined
+          }
+          lookup={contextLookup}
+          loadingLookup={contextLoadingLookup}
+          isInEditor={Boolean(editorSourceKeys?.has(keyOf(contextMenu.item)))}
+          canReference={
+            canReference &&
+            (referenceKinds
+              ? !!referenceKinds[kindOf(contextMenu.item)]
+              : !isVideoFile(contextMenu.item.filename))
+          }
+          canUsePrompt={canUsePrompt}
+          mediaHidden={mediaHidden}
+          onPreview={(o, lookupJob) => onPreviewOutput?.(o, items, lookupJob)}
+          onAddToEditor={onAddVideosToEditor}
+          onOpenInEditor={onEditVideos}
+          onRestoreEditorProject={onRestoreEditorProject}
+          onImportJob={onImportJob}
+          onUsePromptOnly={onUsePromptOnly}
+          onOpenInHistory={onOpenInHistory}
+          onDeleteJob={
+            onDeleteJob
+              ? async (jobId) => {
+                  await onDeleteJob(jobId);
+                  jobCacheRef.current.delete(keyOf(contextMenu.item));
+                }
+              : undefined
+          }
+          onUseAsInput={(o) => useAsInput(null, o)}
+          onToggleFavorite={
+            onToggleFavorite
+              ? async (o) => {
+                  await onToggleFavorite(o);
+                  setItems((prev) =>
+                    prev.map((it) =>
+                      keyOf(it) === keyOf(o) ? { ...it, is_favorite: !it.is_favorite } : it
+                    )
+                  );
+                }
+              : undefined
+          }
+          onExport={onOpenExport}
+          onRevealInFolder={onRevealInFolder}
+          onDelete={async (o) => {
+            if (!window.confirm(`Delete ${o.filename}?`)) return;
+            await onDelete?.(o);
+            const ok = keyOf(o);
+            jobCacheRef.current.delete(ok);
+            setItems((prev) => prev.filter((item) => keyOf(item) !== ok));
+            setTotal((n) => Math.max(0, n - 1));
+            onChanged?.();
+          }}
+          onBatchDownload={async () => {
+            await downloadSelected();
+          }}
+          onBatchDelete={async () => {
+            await removeSelected();
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

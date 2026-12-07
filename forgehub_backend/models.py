@@ -123,6 +123,11 @@ class OutputFile(BaseModel):
     tags: list[str] = Field(default_factory=list)
     notes: str = ""
     collection_ids: list[str] = Field(default_factory=list)
+    duration_s: float | None = None
+    width: int | None = None
+    height: int | None = None
+    has_audio: bool | None = None
+    has_editor_project: bool = False
 
 
 class LibraryItem(OutputFile):

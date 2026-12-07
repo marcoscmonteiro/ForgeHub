@@ -1,5 +1,6 @@
 """SQLite-backed job persistence and unified submission history."""
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from forgehub_backend.files import (
     find_project_path_for,
     is_sidecar_filename,
     output_path,
+    probe_media_tech_info,
     read_output_meta,
     thumb_url,
 )
@@ -120,6 +122,12 @@ CREATE TABLE IF NOT EXISTS media_items (
     tags_text TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     meta_source TEXT NOT NULL DEFAULT 'none',
+    duration_s REAL,
+    width INTEGER,
+    height INTEGER,
+    has_audio INTEGER,
+    has_editor_project INTEGER NOT NULL DEFAULT 0,
+    probed_mtime REAL,
     UNIQUE(subfolder, filename)
 );
 
@@ -472,6 +480,11 @@ def _media_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "notes": str(row["notes"] or "") if "notes" in keys else "",
         "tags": [],
         "collection_ids": [],
+        "duration_s": float(row["duration_s"]) if "duration_s" in keys and row["duration_s"] is not None else None,
+        "width": int(row["width"]) if "width" in keys and row["width"] is not None else None,
+        "height": int(row["height"]) if "height" in keys and row["height"] is not None else None,
+        "has_audio": (bool(row["has_audio"]) if "has_audio" in keys and row["has_audio"] is not None else None),
+        "has_editor_project": bool(row["has_editor_project"]) if "has_editor_project" in keys else False,
     }
 
 
@@ -568,17 +581,28 @@ def _upsert_media_file_in_conn(
     *,
     job_row: sqlite3.Row | None = None,
     stat: Any = None,
+    probe_tech: bool = True,
 ) -> None:
     st = stat if stat is not None else path.stat()
     info = _extract_media_metadata(conn, path, sub, filename, workflow_names, job_row=job_row)
     mtype = media_type_for(filename)
+    has_proj = 1 if (mtype == "video" and find_project_path_for(path) is not None) else 0
+    if mtype == "image" or (probe_tech and mtype in ("video", "audio")):
+        tech = probe_media_tech_info(path, mtype)
+        probed_mt: float | None = float(st.st_mtime)
+    else:
+        tech = {"duration_s": None, "width": None, "height": None, "has_audio": None}
+        probed_mt = None
+
+    has_audio_int = None if tech["has_audio"] is None else (1 if tech["has_audio"] else 0)
     conn.execute(
         """
         INSERT INTO media_items (
             subfolder, filename, media_type, size, mtime, indexed_mtime,
             job_id, workflow_id, workflow_name,
-            prompt, prompt_expanded, parameters_text, texts_text, meta_source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            prompt, prompt_expanded, parameters_text, texts_text, meta_source,
+            duration_s, width, height, has_audio, has_editor_project, probed_mtime
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(subfolder, filename) DO UPDATE SET
             media_type = excluded.media_type,
             size = excluded.size,
@@ -591,7 +615,33 @@ def _upsert_media_file_in_conn(
             prompt_expanded = excluded.prompt_expanded,
             parameters_text = excluded.parameters_text,
             texts_text = excluded.texts_text,
-            meta_source = excluded.meta_source
+            meta_source = excluded.meta_source,
+            duration_s = CASE
+                WHEN excluded.probed_mtime IS NOT NULL THEN excluded.duration_s
+                WHEN COALESCE(media_items.probed_mtime, -1) = excluded.mtime THEN media_items.duration_s
+                ELSE NULL
+            END,
+            width = CASE
+                WHEN excluded.probed_mtime IS NOT NULL THEN excluded.width
+                WHEN COALESCE(media_items.probed_mtime, -1) = excluded.mtime THEN media_items.width
+                ELSE NULL
+            END,
+            height = CASE
+                WHEN excluded.probed_mtime IS NOT NULL THEN excluded.height
+                WHEN COALESCE(media_items.probed_mtime, -1) = excluded.mtime THEN media_items.height
+                ELSE NULL
+            END,
+            has_audio = CASE
+                WHEN excluded.probed_mtime IS NOT NULL THEN excluded.has_audio
+                WHEN COALESCE(media_items.probed_mtime, -1) = excluded.mtime THEN media_items.has_audio
+                ELSE NULL
+            END,
+            has_editor_project = excluded.has_editor_project,
+            probed_mtime = CASE
+                WHEN excluded.probed_mtime IS NOT NULL THEN excluded.probed_mtime
+                WHEN COALESCE(media_items.probed_mtime, -1) = excluded.mtime THEN media_items.probed_mtime
+                ELSE NULL
+            END
         """,
         (
             sub,
@@ -608,6 +658,12 @@ def _upsert_media_file_in_conn(
             info["parameters_text"],
             info["texts_text"],
             info["meta_source"],
+            tech["duration_s"],
+            tech["width"],
+            tech["height"],
+            has_audio_int,
+            has_proj,
+            probed_mt,
         ),
     )
 
@@ -616,6 +672,8 @@ _MEDIA_SORT_MAP = {
     "mtime_desc": "m.mtime DESC, m.id DESC",
     "mtime_asc": "m.mtime ASC, m.id ASC",
     "size_desc": "m.size DESC, m.mtime DESC",
+    "duration_desc": "CASE WHEN m.duration_s IS NULL THEN 1 ELSE 0 END ASC, m.duration_s DESC, m.mtime DESC",
+    "duration_asc": "CASE WHEN m.duration_s IS NULL THEN 1 ELSE 0 END ASC, m.duration_s ASC, m.mtime DESC",
     "name_asc": "LOWER(m.filename) ASC, m.mtime DESC",
     "favorited_desc": "m.is_favorite DESC, COALESCE(m.favorited_at, 0) DESC, m.mtime DESC",
 }
@@ -748,14 +806,21 @@ class JobStore:
                     "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('job_outputs_indexed', ?)",
                     (str(int(time.time())),),
                 )
-            # Safe Phase 1 -> Phase 2 migration for media_items and media_fts.
+            # Safe Phase 1 -> Phase 2 -> Phase 4 migration for media_items and media_fts.
             media_cols = {r["name"] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             for col_name, col_def in (
                 ("tags_text", "TEXT NOT NULL DEFAULT ''"),
                 ("notes", "TEXT NOT NULL DEFAULT ''"),
+                ("duration_s", "REAL"),
+                ("width", "INTEGER"),
+                ("height", "INTEGER"),
+                ("has_audio", "INTEGER"),
+                ("has_editor_project", "INTEGER NOT NULL DEFAULT 0"),
+                ("probed_mtime", "REAL"),
             ):
                 if col_name not in media_cols:
                     conn.execute(f"ALTER TABLE media_items ADD COLUMN {col_name} {col_def}")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_media_items_duration ON media_items(duration_s DESC)")
             fts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(media_fts)").fetchall()}
             if "notes" not in fts_cols or "tags_text" not in fts_cols:
                 conn.executescript(
@@ -1362,15 +1427,16 @@ class JobStore:
         with self._lock:
             conn = self._connect()
             try:
-                existing: dict[tuple[str, str], tuple[int, float, str | None, str]] = {}
+                existing: dict[tuple[str, str], tuple[int, float, str | None, str, int]] = {}
                 for row in conn.execute(
-                    "SELECT subfolder, filename, size, indexed_mtime, job_id, meta_source FROM media_items"
+                    "SELECT subfolder, filename, size, indexed_mtime, job_id, meta_source, has_editor_project FROM media_items"
                 ).fetchall():
                     existing[(str(row["subfolder"] or ""), str(row["filename"]))] = (
                         int(row["size"] or 0),
                         float(row["indexed_mtime"] or 0.0),
                         row["job_id"],
                         str(row["meta_source"] or "none"),
+                        int(row["has_editor_project"] or 0),
                     )
 
                 if not base.is_dir():
@@ -1398,6 +1464,7 @@ class JobStore:
                 indexed = 0
                 updated = 0
                 seen: set[tuple[str, str]] = set()
+                inline_av_probes_left = 25
 
                 for p in base.rglob("*"):
                     if not p.is_file() or p.name.startswith(".") or is_sidecar_filename(p.name):
@@ -1412,19 +1479,41 @@ class JobStore:
                     key = (sub, fname)
                     seen.add(key)
                     scanned += 1
+                    mtype = media_type_for(fname)
 
                     prev = existing.get(key)
                     expected_job_id = latest_jobs.get(key)
                     if not force and prev is not None:
-                        prev_size, prev_mtime, prev_job_id, _prev_src = prev
+                        prev_size, prev_mtime, prev_job_id, _prev_src, prev_has_proj = prev
                         if (
                             prev_size == int(st.st_size)
                             and abs(prev_mtime - float(st.st_mtime)) < 1e-3
                             and (expected_job_id is None or prev_job_id == expected_job_id)
                         ):
+                            curr_has_proj = 1 if (mtype == "video" and find_project_path_for(p) is not None) else 0
+                            if curr_has_proj != prev_has_proj:
+                                conn.execute(
+                                    "UPDATE media_items SET has_editor_project = ? WHERE subfolder = ? AND filename = ?",
+                                    (curr_has_proj, sub, fname),
+                                )
                             continue
 
-                    _upsert_media_file_in_conn(conn, p, sub, fname, wf_names, stat=st)
+                    probe_inline = True
+                    if mtype in ("video", "audio"):
+                        if inline_av_probes_left > 0:
+                            inline_av_probes_left -= 1
+                        else:
+                            probe_inline = False
+
+                    _upsert_media_file_in_conn(
+                        conn,
+                        p,
+                        sub,
+                        fname,
+                        wf_names,
+                        stat=st,
+                        probe_tech=probe_inline,
+                    )
                     if prev is None:
                         indexed += 1
                     else:
@@ -1458,6 +1547,121 @@ class JobStore:
                 }
             finally:
                 conn.close()
+
+    def backfill_media_probes(self, max_workers: int = 4) -> int:
+        """Probe media items missing technical metadata outside DB lock and persist results."""
+        with self._lock:
+            if not self.db_path.is_file():
+                return 0
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT subfolder, filename, media_type, mtime
+                    FROM media_items
+                    WHERE media_type IN ('video', 'audio', 'image')
+                      AND (probed_mtime IS NULL OR ABS(probed_mtime - mtime) >= 1e-3)
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+        if not rows:
+            return 0
+
+        tasks: list[tuple[str, str, str, float, Path]] = []
+        for r in rows:
+            sub = str(r["subfolder"] or "")
+            fname = str(r["filename"] or "")
+            mtype = str(r["media_type"] or "")
+            mtime = float(r["mtime"] or 0.0)
+            if not fname:
+                continue
+            try:
+                path = output_path(fname, sub, "output")
+            except (FileNotFoundError, ValueError):
+                continue
+            if path.is_file():
+                tasks.append((sub, fname, mtype, mtime, path))
+
+        if not tasks:
+            return 0
+
+        def _probe_one(item: tuple[str, str, str, float, Path]):
+            sub, fname, mtype, mtime, path = item
+            tech = probe_media_tech_info(path, mtype)
+            has_proj = 1 if (mtype == "video" and find_project_path_for(path) is not None) else 0
+            has_aud = None if tech["has_audio"] is None else (1 if tech["has_audio"] else 0)
+            return (
+                tech["duration_s"],
+                tech["width"],
+                tech["height"],
+                has_aud,
+                has_proj,
+                mtime,
+                sub,
+                fname,
+            )
+
+        updates: list[tuple[Any, ...]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, int(max_workers)))) as pool:
+            for res in pool.map(_probe_one, tasks):
+                updates.append(res)
+
+        if not updates:
+            return 0
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany(
+                    """
+                    UPDATE media_items
+                    SET duration_s = ?,
+                        width = ?,
+                        height = ?,
+                        has_audio = ?,
+                        has_editor_project = ?,
+                        probed_mtime = ?
+                    WHERE subfolder = ? AND filename = ?
+                    """,
+                    updates,
+                )
+                conn.commit()
+                return len(updates)
+            finally:
+                conn.close()
+
+    def get_outputs_enrichment_map(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """Fast lookup of library technical & favorite metadata for /outputs enrichment."""
+        with self._lock:
+            if not self.db_path.is_file():
+                return {}
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT subfolder, filename, is_favorite, duration_s, width, height,
+                           has_audio, has_editor_project, job_id, workflow_id, workflow_name
+                    FROM media_items
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in rows:
+            out[(str(r["subfolder"] or ""), str(r["filename"]))] = {
+                "is_favorite": bool(r["is_favorite"]),
+                "duration_s": float(r["duration_s"]) if r["duration_s"] is not None else None,
+                "width": int(r["width"]) if r["width"] is not None else None,
+                "height": int(r["height"]) if r["height"] is not None else None,
+                "has_audio": (bool(r["has_audio"]) if r["has_audio"] is not None else None),
+                "has_editor_project": bool(r["has_editor_project"]),
+                "job_id": r["job_id"],
+                "workflow_id": str(r["workflow_id"] or "") or None,
+                "workflow_name": str(r["workflow_name"] or "") or None,
+            }
+        return out
 
     def upsert_media_file(
         self,

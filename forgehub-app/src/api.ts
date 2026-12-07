@@ -121,9 +121,21 @@ export interface OutputFile {
   tags?: string[];
   notes?: string;
   collection_ids?: string[];
+  duration_s?: number | null;
+  width?: number | null;
+  height?: number | null;
+  has_audio?: boolean | null;
+  has_editor_project?: boolean;
 }
 
-export type LibrarySort = "mtime_desc" | "mtime_asc" | "size_desc" | "name_asc" | "favorited_desc";
+export type LibrarySort =
+  | "mtime_desc"
+  | "mtime_asc"
+  | "size_desc"
+  | "duration_desc"
+  | "duration_asc"
+  | "name_asc"
+  | "favorited_desc";
 export type BatchNotesMode = "append" | "replace" | "clear";
 
 export interface LibraryItem extends OutputFile {

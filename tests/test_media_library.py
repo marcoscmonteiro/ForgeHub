@@ -823,3 +823,87 @@ def test_export_reveal_and_exclude_favorites(tmp_path: Path, monkeypatch):
         )
         assert e_col.json()["copied"] == 1
         assert (export_dir / "draft.png").is_file()
+
+
+def test_media_tech_metadata_duration_sort_and_outputs_enrichment(tmp_path: Path, monkeypatch):
+    from PIL import Image
+    from forgehub_backend.files import project_path_for
+
+    monkeypatch.delenv("FORGEHUB_CLI_DATA_DIR", raising=False)
+    monkeypatch.delenv("FORGEHUB_DATA_DIR", raising=False)
+    monkeypatch.setenv("FORGEHUB_NO_WORKFLOW_SYNC", "1")
+    monkeypatch.setenv("FORGEHUB_WILDCARD_DIRS", "")
+    monkeypatch.setattr("forgehub_backend.main.start_wildcard_sync", lambda: None)
+    monkeypatch.setattr("forgehub_backend.main.start_workflow_sync", lambda: None)
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    monkeypatch.setattr(SETTINGS, "data_dir", tmp_path)
+
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+
+    # Real PNG image (320x240)
+    img_path = out / "frame.png"
+    Image.new("RGB", (320, 240), color=(40, 80, 120)).save(img_path)
+
+    # Two videos (>32 bytes) + .fhproj.json project sidecar for the longer clip
+    short_vid = out / "short.mp4"
+    long_vid = out / "long.mp4"
+    short_vid.write_bytes(b"short-video-payload" * 4)
+    long_vid.write_bytes(b"long-video-payload" * 4)
+    project_path_for(long_vid).write_text("{}", encoding="utf-8")
+
+    # Deterministic prober so duration_s, resolution, and audio flags are verified cleanly
+    def fake_probe(path: Path, media_type: str):
+        if media_type == "image":
+            return {"duration_s": None, "width": 320, "height": 240, "has_audio": None}
+        if path.name == "short.mp4":
+            return {"duration_s": 2.4, "width": 720, "height": 1280, "has_audio": False}
+        if path.name == "long.mp4":
+            return {"duration_s": 9.8, "width": 1280, "height": 720, "has_audio": True}
+        return {"duration_s": None, "width": None, "height": None, "has_audio": None}
+
+    monkeypatch.setattr("forgehub_backend.job_store.probe_media_tech_info", fake_probe)
+
+    with TestClient(app) as client:
+        client.post("/library/reindex?force=true")
+
+        desc_items = client.get("/library/items?sort=duration_desc").json()["items"]
+        assert [it["filename"] for it in desc_items] == ["long.mp4", "short.mp4", "frame.png"]
+
+        asc_items = client.get("/library/items?sort=duration_asc").json()["items"]
+        assert [it["filename"] for it in asc_items] == ["short.mp4", "long.mp4", "frame.png"]
+
+        by_name = {it["filename"]: it for it in desc_items}
+        assert by_name["long.mp4"]["duration_s"] == 9.8
+        assert by_name["long.mp4"]["width"] == 1280
+        assert by_name["long.mp4"]["height"] == 720
+        assert by_name["long.mp4"]["has_audio"] is True
+        assert by_name["long.mp4"]["has_editor_project"] is True
+
+        assert by_name["short.mp4"]["duration_s"] == 2.4
+        assert by_name["short.mp4"]["has_audio"] is False
+        assert by_name["short.mp4"]["has_editor_project"] is False
+
+        assert by_name["frame.png"]["duration_s"] is None
+        assert by_name["frame.png"]["width"] == 320
+        assert by_name["frame.png"]["height"] == 240
+
+        # /outputs endpoint also serves enriched duration/resolution/project fields
+        outs = {it["filename"]: it for it in client.get("/outputs").json()["outputs"]}
+        assert outs["long.mp4"]["duration_s"] == 9.8
+        assert outs["long.mp4"]["has_audio"] is True
+        assert outs["long.mp4"]["has_editor_project"] is True
+        assert outs["short.mp4"]["duration_s"] == 2.4
+        assert outs["frame.png"]["width"] == 320
+
+        # Clear probed_mtime on one item and verify backfill_media_probes updates it
+        store = app.state.backend.store
+        with store._lock:
+            conn = store._connect()
+            conn.execute("UPDATE media_items SET duration_s = NULL, probed_mtime = NULL WHERE filename = 'short.mp4'")
+            conn.commit()
+            conn.close()
+        updated = store.backfill_media_probes()
+        assert updated == 1
+        refreshed = {it["filename"]: it for it in client.get("/library/items").json()["items"]}
+        assert refreshed["short.mp4"]["duration_s"] == 2.4

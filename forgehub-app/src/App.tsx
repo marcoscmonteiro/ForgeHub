@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Settings, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Scissors, Settings, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BatchNotesMode,
@@ -538,22 +538,59 @@ export default function App() {
   const [editorMissingFilesNotice, setEditorMissingFilesNotice] = useState<string[]>([]);
   const [pendingRestoreProject, setPendingRestoreProject] =
     useState<EditorProjectLoadResponse | null>(null);
+  const [uiToast, setUiToast] = useState<{
+    message: string;
+    showOpenEditor?: boolean;
+  } | null>(null);
+  const uiToastTimerRef = useRef<number | null>(null);
 
-  const openVideosInEditor = useCallback(
-    (videos: OutputFile[]) => {
+  const showUiToast = useCallback((message: string, showOpenEditor = false) => {
+    if (uiToastTimerRef.current !== null) {
+      window.clearTimeout(uiToastTimerRef.current);
+    }
+    setUiToast({ message, showOpenEditor });
+    uiToastTimerRef.current = window.setTimeout(() => {
+      setUiToast(null);
+      uiToastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const editorSourceKeys = useMemo(
+    () => new Set(editorSources.map(clipKey)),
+    [editorSources]
+  );
+
+  const addVideosToEditor = useCallback(
+    (videos: OutputFile[], opts?: { switchToEditor?: boolean }) => {
       const onlyVideos = videos.filter((v) => isVideoFile(v.filename));
       if (onlyVideos.length === 0) return;
+      const existing = new Set(editorSources.map(clipKey));
+      const newCount = onlyVideos.filter((v) => !existing.has(clipKey(v))).length;
       setEditorSources((prev) => {
-        const existing = new Set(prev.map(clipKey));
-        const added = onlyVideos.filter((v) => !existing.has(clipKey(v)));
-        return [...prev, ...added];
+        const prevSet = new Set(prev.map(clipKey));
+        const added = onlyVideos.filter((v) => !prevSet.has(clipKey(v)));
+        return added.length > 0 ? [...prev, ...added] : prev;
       });
-      setEditorActiveKey(clipKey(onlyVideos[0]));
-      setGalleryOpen(false);
-      setLightboxState(null);
-      setAppMode("editor");
+      if (opts?.switchToEditor) {
+        setEditorActiveKey(clipKey(onlyVideos[0]));
+        setGalleryOpen(false);
+        setLightboxState(null);
+        setAppMode("editor");
+      } else {
+        setEditorActiveKey((prev) => prev ?? clipKey(onlyVideos[0]));
+        if (newCount > 0) {
+          showUiToast(format(t.editorAddedToast, newCount), true);
+        } else {
+          showUiToast(t.cardAlreadyInEditor, true);
+        }
+      }
     },
-    [setAppMode]
+    [editorSources, setAppMode, showUiToast, t.cardAlreadyInEditor, t.editorAddedToast]
+  );
+
+  const openVideosInEditor = useCallback(
+    (videos: OutputFile[]) => addVideosToEditor(videos, { switchToEditor: true }),
+    [addVideosToEditor]
   );
 
   const applyRestoredEditorProject = useCallback(
@@ -1992,8 +2029,11 @@ export default function App() {
               collectionId: libraryFilters.collectionId || undefined,
             })
           }
+          editorSourceKeys={editorSourceKeys}
+          onAddVideosToEditor={(videos) => addVideosToEditor(videos, { switchToEditor: false })}
           onEditVideos={openVideosInEditor}
           onRestoreEditorProject={restoreProjectFromOutput}
+          onNotify={(msg) => showUiToast(msg, false)}
           onChanged={() => {
             void refreshHeroOutputs();
             void refreshLibraryFacets();
@@ -2398,11 +2438,45 @@ export default function App() {
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
         onUseAsInput={useAsInput}
-        onPreviewOutput={(output, list) => openLightbox(output, list)}
+        onPreviewOutput={(output, list, job) => openLightbox(output, list, job)}
         onExpandToLibrary={() => {
           setGalleryOpen(false);
           setAppMode("outputs");
         }}
+        editorSourceKeys={editorSourceKeys}
+        canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
+        onAddVideosToEditor={(videos) => addVideosToEditor(videos, { switchToEditor: false })}
+        onEditVideos={openVideosInEditor}
+        onRestoreEditorProject={restoreProjectFromOutput}
+        onToggleFavorite={async (o) => {
+          await toggleOutputFavorite(o);
+        }}
+        onImportJob={async (job) => {
+          setGalleryOpen(false);
+          await importJobToForm(job);
+        }}
+        onUsePromptOnly={(text) => {
+          setValue("prompt", text);
+        }}
+        onRevealInFolder={(o) => void revealOutputFile(o)}
+        onDeleteJob={async (jobId) => {
+          await client.deleteJob(jobId, false);
+          setHistoryRefreshToken((n) => n + 1);
+        }}
+        onOpenInHistory={(jobId) => {
+          setGalleryOpen(false);
+          historyQuerySeqRef.current += 1;
+          setHistoryExternalQuery({ q: jobId ?? "", seq: historyQuerySeqRef.current });
+          setHistoryOpen(true);
+        }}
+        onOpenExport={(targetItems) =>
+          setExportModalState({
+            open: true,
+            scope: targetItems.length > 0 ? "items" : "favorites",
+            items: targetItems,
+          })
+        }
+        onNotify={(msg) => showUiToast(msg, false)}
         onDelete={(o) => client.deleteOutput(o)}
         onChanged={() => {
           void refreshHeroOutputs();
@@ -2540,6 +2614,38 @@ export default function App() {
         }}
         onCancel={() => setPendingRestoreProject(null)}
       />
+
+      {uiToast && (
+        <div
+          style={{ animation: "fh-fade-up .15s ease-out" }}
+          className="fixed bottom-5 right-5 z-[80] flex items-center gap-2.5 rounded-xl border border-accent/50 bg-panel/95 px-3.5 py-2 text-[12px] text-text shadow-[var(--shadow-pop)] backdrop-blur-md"
+        >
+          <Check size={14} className="shrink-0 text-emerald-400" />
+          <span>{uiToast.message}</span>
+          {uiToast.showOpenEditor && (
+            <button
+              type="button"
+              onClick={() => {
+                setUiToast(null);
+                setGalleryOpen(false);
+                setLightboxState(null);
+                setAppMode("editor");
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-accent/60 bg-accent/20 px-2 py-0.5 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/30"
+            >
+              <Scissors size={11} />
+              <span>{t.editorOpenNow}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setUiToast(null)}
+            className="rounded p-0.5 text-muted hover:text-text"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
     </div>
     </LangContext.Provider>
   );
