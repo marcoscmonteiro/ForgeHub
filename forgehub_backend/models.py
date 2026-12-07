@@ -415,12 +415,27 @@ class VideoProbeResponse(BaseModel):
     items: list[VideoProbeItem] = Field(default_factory=list)
 
 
+class VideoTransition(BaseModel):
+    type: Literal["none", "fade", "fadeblack", "wipeleft", "wiperight", "slideleft", "dissolve"] = "none"
+    duration_s: float = Field(default=0.5, ge=0.0, le=5.0)
+
+
+SegmentDirection = Literal["normal", "reverse", "boomerang"]
+TransitionType = Literal["none", "fade", "fadeblack", "wipeleft", "wiperight", "slideleft", "dissolve"]
+
+
 class VideoEditSegment(BaseModel):
     filename: str
     subfolder: str = ""
     start_s: float = 0.0
     end_s: float | None = None
     mute: bool = False
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    direction: SegmentDirection = "normal"
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    fade_in_s: float = Field(default=0.0, ge=0.0, le=10.0)
+    fade_out_s: float = Field(default=0.0, ge=0.0, le=10.0)
+    transition_out: VideoTransition | None = None
 
 
 class EditorTrimDraftPayload(BaseModel):

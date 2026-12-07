@@ -403,3 +403,315 @@ def test_video_editor_sqlite_drafts_autosave_and_import_missing(tmp_path: Path, 
         listed_after = client.get("/video-editor/projects").json()
         assert listed_after["autosave"] is None
         assert listed_after["drafts"] == []
+
+
+def test_video_editor_speed_and_atempo_chaining(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "spd_src.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.0, with_audio=True)
+
+    with TestClient(app) as client:
+        # 1.0s raw @ 2.0x -> ~0.5s; 1.0s raw @ 0.25x (2x chained atempo=0.5) -> ~4.0s => total ~4.5s
+        r = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {"filename": "spd_src.mp4", "subfolder": "", "start_s": 0.2, "end_s": 1.2, "speed": 2.0},
+                    {"filename": "spd_src.mp4", "subfolder": "", "start_s": 0.5, "end_s": 1.5, "speed": 0.25},
+                ],
+                "output_filename": "speed_out",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "include_audio": True,
+            },
+        )
+        assert r.status_code == 200
+        done = _wait_render(client, r.json()["render_id"])
+        assert done["status"] == "success", f"Speed render error: {done.get('error')}"
+        assert 4.2 <= done["total_duration_s"] <= 4.8
+        out_info = probe_video(outputs / "edited" / done["output_filename"])
+        assert out_info["error"] is None
+        assert out_info["has_audio"] is True
+        assert 4.1 <= out_info["duration_s"] <= 4.9
+
+
+def test_video_editor_reverse_boomerang_and_guard(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "rev_src.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.0, with_audio=True)
+
+    with TestClient(app) as client:
+        # Segment 1: reverse (1.0s -> 1.0s), Segment 2: boomerang (0.8s -> 1.6s) => total ~2.6s
+        r = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "rev_src.mp4",
+                        "subfolder": "",
+                        "start_s": 0.3,
+                        "end_s": 1.3,
+                        "direction": "reverse",
+                    },
+                    {
+                        "filename": "rev_src.mp4",
+                        "subfolder": "",
+                        "start_s": 0.2,
+                        "end_s": 1.0,
+                        "direction": "boomerang",
+                    },
+                ],
+                "output_filename": "rev_boom_out",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "include_audio": True,
+            },
+        )
+        assert r.status_code == 200
+        done = _wait_render(client, r.json()["render_id"])
+        assert done["status"] == "success", f"Reverse/boomerang render error: {done.get('error')}"
+        assert 2.4 <= done["total_duration_s"] <= 2.8
+        out_info = probe_video(outputs / "edited" / done["output_filename"])
+        assert out_info["error"] is None
+        assert out_info["has_audio"] is True
+        assert 2.2 <= out_info["duration_s"] <= 3.0
+
+        # Guard rejects reverse/boomerang over limit
+        monkeypatch.setattr("forgehub_backend.video_editor._MAX_REVERSE_RAW_DURATION_S", 1.2)
+        bad = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "rev_src.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.8,
+                        "direction": "boomerang",
+                    }
+                ],
+                "output_filename": "too_long_rev",
+                "save_to_outputs": False,
+            },
+        )
+        assert bad.status_code == 400
+
+
+def test_video_editor_volume_fades_and_copy_fallback(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "fade_src.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.0, with_audio=True)
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "fade_src.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.8,
+                        "volume": 1.5,
+                        "fade_in_s": 0.3,
+                        "fade_out_s": 0.4,
+                    }
+                ],
+                "output_filename": "fade_out",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "mode": "copy",
+                "include_audio": True,
+            },
+        )
+        assert r.status_code == 200
+        done = _wait_render(client, r.json()["render_id"])
+        assert done["status"] == "success", f"Fade render error: {done.get('error')}"
+        assert done["notice"] is not None  # forced normalized reencode
+        out_info = probe_video(outputs / "edited" / done["output_filename"])
+        assert out_info["error"] is None
+        assert out_info["has_audio"] is True
+        assert 1.55 <= out_info["duration_s"] <= 2.05
+
+
+def test_video_editor_transitions_mixed_with_hard_cut(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    c1 = outputs / "tr_1.mp4"
+    c2 = outputs / "tr_2.mp4"
+    c3 = outputs / "tr_3.mp4"
+    _make_sample_video(c1, width=320, height=240, fps=24, duration_s=1.8, with_audio=True)
+    _make_sample_video(c2, width=480, height=270, fps=30, duration_s=1.8, with_audio=False)
+    _make_sample_video(c3, width=320, height=240, fps=24, duration_s=1.8, with_audio=True)
+
+    with TestClient(app) as client:
+        # Case 1: fade (0.4s) + hard cut ("none")
+        # 1.5 + 1.5 + 1.5 - 0.4 = 4.1s
+        r1 = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "tr_1.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                        "transition_out": {"type": "fade", "duration_s": 0.4},
+                    },
+                    {
+                        "filename": "tr_2.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                        "transition_out": {"type": "none", "duration_s": 0.5},
+                    },
+                    {
+                        "filename": "tr_3.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                    },
+                ],
+                "output_filename": "tr_mixed",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "include_audio": True,
+            },
+        )
+        assert r1.status_code == 200
+        d1 = _wait_render(client, r1.json()["render_id"])
+        assert d1["status"] == "success", f"Mixed transition error: {d1.get('error')}"
+        assert 4.0 <= d1["total_duration_s"] <= 4.2
+        info1 = probe_video(outputs / "edited" / d1["output_filename"])
+        assert info1["error"] is None
+        assert info1["has_audio"] is True
+        assert 3.85 <= info1["duration_s"] <= 4.35
+
+        # Case 2: fade (0.4s) + wipeleft (0.4s) -> 1.5 * 3 - 0.8 = 3.7s
+        r2 = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "tr_1.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                        "transition_out": {"type": "fade", "duration_s": 0.4},
+                    },
+                    {
+                        "filename": "tr_2.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                        "transition_out": {"type": "wipeleft", "duration_s": 0.4},
+                    },
+                    {
+                        "filename": "tr_3.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.5,
+                    },
+                ],
+                "output_filename": "tr_double",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+                "include_audio": True,
+            },
+        )
+        assert r2.status_code == 200
+        d2 = _wait_render(client, r2.json()["render_id"])
+        assert d2["status"] == "success", f"Double transition error: {d2.get('error')}"
+        assert 3.6 <= d2["total_duration_s"] <= 3.8
+        info2 = probe_video(outputs / "edited" / d2["output_filename"])
+        assert info2["error"] is None
+        assert info2["has_audio"] is True
+        assert 3.45 <= info2["duration_s"] <= 3.95
+
+
+def test_video_editor_phase2a_project_roundtrip_and_phase1_compat(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "rt_clip.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.0, with_audio=True)
+
+    with TestClient(app) as client:
+        # Phase 2A render -> sidecar .fhproj.json roundtrip
+        r = client.post(
+            "/video-editor/render",
+            json={
+                "segments": [
+                    {
+                        "filename": "rt_clip.mp4",
+                        "subfolder": "",
+                        "start_s": 0.2,
+                        "end_s": 1.4,
+                        "speed": 1.5,
+                        "direction": "boomerang",
+                        "volume": 1.25,
+                        "fade_in_s": 0.2,
+                        "fade_out_s": 0.3,
+                        "transition_out": {"type": "fadeblack", "duration_s": 0.5},
+                    },
+                    {
+                        "filename": "rt_clip.mp4",
+                        "subfolder": "",
+                        "start_s": 0.0,
+                        "end_s": 1.0,
+                        "speed": 0.75,
+                        "direction": "reverse",
+                        "volume": 0.5,
+                    },
+                ],
+                "output_filename": "phase2a_proj",
+                "save_to_outputs": True,
+                "subfolder": "edited",
+            },
+        )
+        assert r.status_code == 200
+        done = _wait_render(client, r.json()["render_id"])
+        assert done["status"] == "success", f"Roundtrip render error: {done.get('error')}"
+
+        loaded = client.get(
+            f"/video-editor/projects/from-output?filename={done['output_filename']}&subfolder=edited"
+        )
+        assert loaded.status_code == 200
+        segs = loaded.json()["project"]["segments"]
+        assert len(segs) == 2
+        assert segs[0]["speed"] == 1.5
+        assert segs[0]["direction"] == "boomerang"
+        assert segs[0]["volume"] == 1.25
+        assert segs[0]["fade_in_s"] == 0.2
+        assert segs[0]["fade_out_s"] == 0.3
+        assert segs[0]["transition_out"]["type"] == "fadeblack"
+        assert segs[0]["transition_out"]["duration_s"] == 0.5
+        assert segs[1]["speed"] == 0.75
+        assert segs[1]["direction"] == "reverse"
+
+        # Legacy Phase 1 JSON without Phase 2A keys still imports cleanly with neutral defaults
+        legacy_proj = {
+            "app": "forgehub",
+            "type": "video_editor_project",
+            "schema_version": 1,
+            "project_name": "Legacy Phase 1",
+            "sources": [{"filename": "rt_clip.mp4", "subfolder": ""}],
+            "trim_drafts": {"/rt_clip.mp4": {"in_s": 0.0, "out_s": 1.0, "mute": False}},
+            "segments": [{"filename": "rt_clip.mp4", "subfolder": "", "start_s": 0.0, "end_s": 1.0, "mute": False}],
+        }
+        imp = client.post("/video-editor/projects/import", json={"project": legacy_proj})
+        assert imp.status_code == 200
+        imp_seg = imp.json()["project"]["segments"][0]
+        assert imp_seg["speed"] == 1.0
+        assert imp_seg["direction"] == "normal"
+        assert imp_seg["volume"] == 1.0
+        assert imp_seg["fade_in_s"] == 0.0
+        assert imp_seg["fade_out_s"] == 0.0
+        assert imp_seg["transition_out"] is None

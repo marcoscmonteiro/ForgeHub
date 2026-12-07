@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  Redo2,
   Repeat,
   RotateCcw,
   Save,
@@ -23,6 +24,7 @@ import {
   SkipForward,
   StepBack,
   StepForward,
+  Undo2,
   Volume2,
   VolumeX,
   X,
@@ -48,6 +50,7 @@ import { format, useT } from "../../i18n";
 import ModeSwitcher, { type AppMode } from "../ModeSwitcher";
 import OutputThumb from "../OutputThumb";
 import OpenProjectModal from "./OpenProjectModal";
+import SegmentEffectsPanel from "./SegmentEffectsPanel";
 import SequencePreviewPlayer from "./SequencePreviewPlayer";
 import TimelineTrack from "./TimelineTrack";
 import TrimRangeBar from "./TrimRangeBar";
@@ -55,12 +58,15 @@ import {
   buildEditorProjectPayload,
   clamp,
   clipKey,
+  computeSequenceTimeline,
+  createDefaultSegmentEffects,
   type EditorExportSettings,
   type EditorProbeMap,
   formatTimecode,
   makeSegmentId,
   MIN_TRIM_GAP_S,
   parseTimecode,
+  type SegmentTransition,
   type TimelineSegment,
   type TrimDraft,
 } from "./types";
@@ -149,6 +155,14 @@ export default function VideoEditorView({
   const [probes, setProbes] = useState<EditorProbeMap>({});
   const [probingKeys, setProbingKeys] = useState<Set<string>>(new Set());
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
+  const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
+
+  const segmentsRef = useRef<TimelineSegment[]>(segments);
+  segmentsRef.current = segments;
+  const undoStackRef = useRef<TimelineSegment[][]>([]);
+  const redoStackRef = useRef<TimelineSegment[][]>([]);
+  const pendingBatchBaseRef = useRef<TimelineSegment[] | null>(null);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -185,6 +199,66 @@ export default function VideoEditorView({
     },
     [setExportSettings]
   );
+
+  const mutateSegments = useCallback(
+    (
+      updater: TimelineSegment[] | ((prev: TimelineSegment[]) => TimelineSegment[]),
+      recordUndo = true
+    ) => {
+      const prev = segmentsRef.current;
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      if (next === prev) return;
+      if (recordUndo) {
+        pendingBatchBaseRef.current = null;
+        undoStackRef.current = [...undoStackRef.current.slice(-29), prev];
+        redoStackRef.current = [];
+        setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+      } else if (pendingBatchBaseRef.current !== null) {
+        undoStackRef.current = [
+          ...undoStackRef.current.slice(-29),
+          pendingBatchBaseRef.current,
+        ];
+        redoStackRef.current = [];
+        pendingBatchBaseRef.current = null;
+        setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+      }
+      segmentsRef.current = next;
+      setSegments(next);
+    },
+    [setSegments]
+  );
+
+  const beginUndoBatch = useCallback(() => {
+    pendingBatchBaseRef.current = segmentsRef.current;
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (undoStackRef.current.length === 0) return;
+    pendingBatchBaseRef.current = null;
+    const prevSnapshot = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current.slice(-29), segmentsRef.current];
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    segmentsRef.current = prevSnapshot;
+    setSegments(prevSnapshot);
+  }, [setSegments]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStackRef.current.length === 0) return;
+    pendingBatchBaseRef.current = null;
+    const nextSnapshot = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current.slice(-29), segmentsRef.current];
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    segmentsRef.current = nextSnapshot;
+    setSegments(nextSnapshot);
+  }, [setSegments]);
 
   const activeSource = useMemo(() => {
     if (sources.length === 0) return null;
@@ -418,6 +492,25 @@ export default function VideoEditorView({
     }
   }, [segments.length, previewMode]);
 
+  // Undo/Redo keyboard shortcuts anywhere inside Editor mode
+  useEffect(() => {
+    if (mode !== "editor") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode, handleUndo, handleRedo]);
+
   // Keyboard shortcuts while in Clip Trim mode
   useEffect(() => {
     if (mode !== "editor" || previewMode !== "clip" || !activeSource) return;
@@ -481,7 +574,7 @@ export default function VideoEditorView({
       : clamp(activeDraft.outS, Math.min(activeDuration, startS + MIN_TRIM_GAP_S), activeDuration);
 
     if (editingSegmentId && !fullClip) {
-      setSegments((prev) =>
+      mutateSegments((prev) =>
         prev.map((seg) =>
           seg.id === editingSegmentId
             ? {
@@ -499,17 +592,17 @@ export default function VideoEditorView({
       return;
     }
 
-    setSegments((prev) => [
-      ...prev,
-      {
-        id: makeSegmentId(),
-        sourceKey: resolvedActiveKey,
-        source: activeSource,
-        startS,
-        endS,
-        mute: fullClip ? false : activeDraft.mute,
-      },
-    ]);
+    const newSeg: TimelineSegment = {
+      id: makeSegmentId(),
+      sourceKey: resolvedActiveKey,
+      source: activeSource,
+      startS,
+      endS,
+      mute: fullClip ? false : activeDraft.mute,
+      ...createDefaultSegmentEffects(),
+    };
+    mutateSegments((prev) => [...prev, newSeg]);
+    setSelectedSegmentId(newSeg.id);
   }
 
   function addAllSourcesToTimeline() {
@@ -525,10 +618,12 @@ export default function VideoEditorView({
         startS: 0,
         endS: p.duration_s,
         mute: false,
+        ...createDefaultSegmentEffects(),
       });
     }
     if (ready.length > 0) {
-      setSegments((prev) => [...prev, ...ready]);
+      mutateSegments((prev) => [...prev, ...ready]);
+      setSelectedSegmentId(ready[0].id);
     }
   }
 
@@ -576,7 +671,7 @@ export default function VideoEditorView({
   function moveSegment(idx: number, delta: -1 | 1) {
     const target = idx + delta;
     if (target < 0 || target >= segments.length) return;
-    setSegments((prev) => {
+    mutateSegments((prev) => {
       const copy = [...prev];
       const [moved] = copy.splice(idx, 1);
       copy.splice(target, 0, moved);
@@ -587,21 +682,28 @@ export default function VideoEditorView({
   function duplicateSegment(idx: number) {
     const seg = segments[idx];
     if (!seg) return;
-    setSegments((prev) => {
+    const dup: TimelineSegment = {
+      ...seg,
+      id: makeSegmentId(),
+      transitionOut: { ...seg.transitionOut },
+    };
+    mutateSegments((prev) => {
       const copy = [...prev];
-      copy.splice(idx + 1, 0, { ...seg, id: makeSegmentId() });
+      copy.splice(idx + 1, 0, dup);
       return copy;
     });
+    setSelectedSegmentId(dup.id);
   }
 
   function removeSegment(segId: string) {
-    setSegments((prev) => prev.filter((s) => s.id !== segId));
+    mutateSegments((prev) => prev.filter((s) => s.id !== segId));
     if (editingSegmentId === segId) setEditingSegmentId(null);
+    if (selectedSegmentId === segId) setSelectedSegmentId(null);
   }
 
   const reorderSegments = useCallback(
     (fromIdx: number, insertBeforeIdx: number) => {
-      setSegments((prev) => {
+      mutateSegments((prev) => {
         if (fromIdx < 0 || fromIdx >= prev.length) return prev;
         const copy = [...prev];
         const [moved] = copy.splice(fromIdx, 1);
@@ -610,11 +712,54 @@ export default function VideoEditorView({
         return copy;
       });
     },
-    [setSegments]
+    [mutateSegments]
   );
 
+  const updateSegmentEffects = useCallback(
+    (
+      segId: string,
+      patch: Partial<
+        Pick<TimelineSegment, "speed" | "direction" | "volume" | "mute" | "fadeInS" | "fadeOutS">
+      >,
+      opts?: { recordUndo?: boolean }
+    ) => {
+      mutateSegments(
+        (prev) => prev.map((it) => (it.id === segId ? { ...it, ...patch } : it)),
+        opts?.recordUndo ?? true
+      );
+    },
+    [mutateSegments]
+  );
+
+  const updateSegmentTransition = useCallback(
+    (segId: string, next: SegmentTransition, opts?: { recordUndo?: boolean }) => {
+      mutateSegments(
+        (prev) => prev.map((it) => (it.id === segId ? { ...it, transitionOut: next } : it)),
+        opts?.recordUndo ?? true
+      );
+    },
+    [mutateSegments]
+  );
+
+  const applyTransitionToAll = useCallback(
+    (next: SegmentTransition) => {
+      mutateSegments((prev) =>
+        prev.map((it, idx) =>
+          idx < prev.length - 1 ? { ...it, transitionOut: { ...next } } : it
+        )
+      );
+    },
+    [mutateSegments]
+  );
+
+  const selectedSegmentIndex = useMemo(
+    () => (selectedSegmentId ? segments.findIndex((s) => s.id === selectedSegmentId) : -1),
+    [segments, selectedSegmentId]
+  );
+  const selectedSegment = selectedSegmentIndex >= 0 ? segments[selectedSegmentIndex] : null;
+
   const totalTimelineDuration = useMemo(
-    () => segments.reduce((acc, s) => acc + Math.max(0, s.endS - s.startS), 0),
+    () => computeSequenceTimeline(segments).totalDuration,
     [segments]
   );
 
@@ -649,6 +794,15 @@ export default function VideoEditorView({
           start_s: s.startS,
           end_s: s.endS,
           mute: s.mute,
+          speed: s.speed,
+          direction: s.direction,
+          volume: s.volume,
+          fade_in_s: s.fadeInS,
+          fade_out_s: s.fadeOutS,
+          transition_out: {
+            type: s.transitionOut.type,
+            duration_s: s.transitionOut.durationS,
+          },
         })),
         output_filename: exportSettings.output_filename.trim(),
         save_to_outputs: exportSettings.save_to_outputs,
@@ -933,6 +1087,26 @@ export default function VideoEditorView({
                 {projectNotice}
               </span>
             )}
+            <div className="mr-1 inline-flex items-center gap-0.5 rounded-lg border border-border bg-panel p-0.5">
+              <button
+                type="button"
+                disabled={historyCounts.undo === 0}
+                onClick={handleUndo}
+                title={t.editorUndo}
+                className="rounded-md p-1.5 text-muted transition-colors hover:bg-panel-hover hover:text-text disabled:opacity-35"
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                type="button"
+                disabled={historyCounts.redo === 0}
+                onClick={handleRedo}
+                title={t.editorRedo}
+                className="rounded-md p-1.5 text-muted transition-colors hover:bg-panel-hover hover:text-text disabled:opacity-35"
+              >
+                <Redo2 size={13} />
+              </button>
+            </div>
             <input
               ref={importInputRef}
               type="file"
@@ -1437,15 +1611,27 @@ export default function VideoEditorView({
                   </div>
                 ) : null}
 
+                {selectedSegment && (
+                  <SegmentEffectsPanel
+                    segment={selectedSegment}
+                    segmentIndex={selectedSegmentIndex}
+                    onBeginBatch={beginUndoBatch}
+                    onUpdate={updateSegmentEffects}
+                    onClose={() => setSelectedSegmentId(null)}
+                  />
+                )}
+
                 {/* Bottom Timeline Sequence */}
                 <TimelineTrack
                   segments={segments}
                   totalDuration={totalTimelineDuration}
                   editingSegmentId={editingSegmentId}
+                  selectedSegmentId={selectedSegmentId}
                   playingSegmentIndex={previewMode === "sequence" ? sequencePlayingIdx : null}
                   previewMode={previewMode}
                   onPreviewSequence={() => enterSequencePreview(0)}
                   onSelectSegment={(seg, idx) => {
+                    setSelectedSegmentId(seg.id);
                     if (previewMode === "sequence") {
                       enterSequencePreview(idx);
                     } else {
@@ -1453,18 +1639,25 @@ export default function VideoEditorView({
                     }
                   }}
                   onEditSegmentCut={loadSegmentForEdit}
+                  onInspectSegmentEffects={(seg) =>
+                    setSelectedSegmentId((cur) => (cur === seg.id ? null : seg.id))
+                  }
                   onReorderSegments={reorderSegments}
                   onMoveSegment={moveSegment}
                   onToggleMute={(segId) =>
-                    setSegments((prev) =>
+                    mutateSegments((prev) =>
                       prev.map((it) => (it.id === segId ? { ...it, mute: !it.mute } : it))
                     )
                   }
+                  onUpdateTransition={updateSegmentTransition}
+                  onApplyTransitionToAll={applyTransitionToAll}
+                  onBeginUndoBatch={beginUndoBatch}
                   onDuplicateSegment={duplicateSegment}
                   onRemoveSegment={removeSegment}
                   onClearTimeline={() => {
-                    setSegments([]);
+                    mutateSegments([]);
                     setEditingSegmentId(null);
+                    setSelectedSegmentId(null);
                   }}
                 />
               </div>

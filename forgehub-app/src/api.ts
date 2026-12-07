@@ -464,12 +464,33 @@ export interface VideoProbeResponse {
   items: VideoProbeItem[];
 }
 
+export type SegmentDirection = "normal" | "reverse" | "boomerang";
+export type TransitionType =
+  | "none"
+  | "fade"
+  | "fadeblack"
+  | "wipeleft"
+  | "wiperight"
+  | "slideleft"
+  | "dissolve";
+
+export interface VideoTransitionPayload {
+  type: TransitionType;
+  duration_s: number;
+}
+
 export interface VideoEditSegmentPayload {
   filename: string;
   subfolder: string;
   start_s: number;
   end_s?: number | null;
   mute?: boolean;
+  speed?: number;
+  direction?: SegmentDirection;
+  volume?: number;
+  fade_in_s?: number;
+  fade_out_s?: number;
+  transition_out?: VideoTransitionPayload | null;
 }
 
 export interface EditorVideoRef {

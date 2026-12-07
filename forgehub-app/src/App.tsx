@@ -34,8 +34,10 @@ import RestoreProjectConfirmModal from "./components/editor/RestoreProjectConfir
 import VideoEditorView from "./components/editor/VideoEditorView";
 import {
   buildEditorProjectPayload,
+  clamp,
   clipKey,
   createDefaultExportSettings,
+  createDefaultSegmentEffects,
   type EditorExportSettings,
   makeSegmentId,
   type TimelineSegment,
@@ -562,6 +564,7 @@ export default function App() {
       }
 
       const nextSegs: TimelineSegment[] = [];
+      const defaults = createDefaultSegmentEffects();
       for (const s of loaded.project.segments) {
         const k = clipKey({ filename: s.filename, subfolder: s.subfolder || "" });
         const src = resolvedMap.get(k);
@@ -569,6 +572,9 @@ export default function App() {
         const startS = Math.max(0, Number(s.start_s || 0));
         const endS =
           typeof s.end_s === "number" && s.end_s > startS ? Number(s.end_s) : startS + 0.05;
+        const dir =
+          s.direction === "reverse" || s.direction === "boomerang" ? s.direction : "normal";
+        const tr = s.transition_out;
         nextSegs.push({
           id: makeSegmentId(),
           sourceKey: k,
@@ -576,6 +582,33 @@ export default function App() {
           startS,
           endS,
           mute: Boolean(s.mute),
+          speed:
+            typeof s.speed === "number" && Number.isFinite(s.speed)
+              ? clamp(s.speed, 0.25, 4)
+              : defaults.speed,
+          direction: dir,
+          volume:
+            typeof s.volume === "number" && Number.isFinite(s.volume)
+              ? clamp(s.volume, 0, 2)
+              : defaults.volume,
+          fadeInS:
+            typeof s.fade_in_s === "number" && Number.isFinite(s.fade_in_s)
+              ? Math.max(0, s.fade_in_s)
+              : defaults.fadeInS,
+          fadeOutS:
+            typeof s.fade_out_s === "number" && Number.isFinite(s.fade_out_s)
+              ? Math.max(0, s.fade_out_s)
+              : defaults.fadeOutS,
+          transitionOut:
+            tr && tr.type
+              ? {
+                  type: tr.type,
+                  durationS:
+                    typeof tr.duration_s === "number" && Number.isFinite(tr.duration_s)
+                      ? clamp(tr.duration_s, 0, 5)
+                      : 0.5,
+                }
+              : { ...defaults.transitionOut },
         });
       }
 

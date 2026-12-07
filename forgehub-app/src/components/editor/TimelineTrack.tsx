@@ -2,32 +2,49 @@ import clsx from "clsx";
 import {
   ArrowLeft,
   ArrowRight,
+  Blend,
   Copy,
   GripVertical,
   Play,
   Scissors,
+  SlidersHorizontal,
   Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { TransitionType } from "../../api";
 import { format, useT } from "../../i18n";
 import OutputThumb from "../OutputThumb";
-import { formatTimecode, type TimelineSegment } from "./types";
+import {
+  clamp,
+  formatTimecode,
+  getClampedTransitionOut,
+  getSegmentEffectiveDuration,
+  segmentHasEffects,
+  type SegmentTransition,
+  type TimelineSegment,
+  TRANSITION_TYPES,
+} from "./types";
 
 interface Props {
   segments: TimelineSegment[];
   totalDuration: number;
   editingSegmentId: string | null;
+  selectedSegmentId: string | null;
   playingSegmentIndex: number | null;
   previewMode: "clip" | "sequence";
   onPreviewSequence: () => void;
   onSelectSegment: (seg: TimelineSegment, idx: number) => void;
   onEditSegmentCut: (seg: TimelineSegment) => void;
+  onInspectSegmentEffects: (seg: TimelineSegment) => void;
   onReorderSegments: (fromIdx: number, insertBeforeIdx: number) => void;
   onMoveSegment: (idx: number, delta: -1 | 1) => void;
   onToggleMute: (segId: string) => void;
+  onUpdateTransition: (segId: string, next: SegmentTransition, opts?: { recordUndo?: boolean }) => void;
+  onApplyTransitionToAll: (next: SegmentTransition) => void;
+  onBeginUndoBatch: () => void;
   onDuplicateSegment: (idx: number) => void;
   onRemoveSegment: (segId: string) => void;
   onClearTimeline: () => void;
@@ -41,33 +58,85 @@ interface ActiveDragState {
   insertBeforeIdx: number;
 }
 
+interface TransitionPopoverState {
+  segId: string;
+  anchorRect: DOMRect;
+}
+
+const TRANSITION_DURATIONS = [0.3, 0.5, 0.8, 1.0, 1.5] as const;
+
 export default function TimelineTrack({
   segments,
   totalDuration,
   editingSegmentId,
+  selectedSegmentId,
   playingSegmentIndex,
   previewMode,
   onPreviewSequence,
   onSelectSegment,
   onEditSegmentCut,
+  onInspectSegmentEffects,
   onReorderSegments,
   onMoveSegment,
   onToggleMute,
+  onUpdateTransition,
+  onApplyTransitionToAll,
+  onBeginUndoBatch,
   onDuplicateSegment,
   onRemoveSegment,
   onClearTimeline,
 }: Props) {
   const t = useT();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const suppressClickRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const [transPopover, setTransPopover] = useState<TransitionPopoverState | null>(null);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (!transPopover) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (popoverRef.current?.contains(target)) return;
+      if (target?.closest("[data-transition-btn]")) return;
+      setTransPopover(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTransPopover(null);
+    };
+    window.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [transPopover]);
+
+  const transitionLabel = (type: TransitionType): string => {
+    switch (type) {
+      case "fade":
+        return t.editorTransFade;
+      case "fadeblack":
+        return t.editorTransFadeBlack;
+      case "wipeleft":
+        return t.editorTransWipeLeft;
+      case "wiperight":
+        return t.editorTransWipeRight;
+      case "slideleft":
+        return t.editorTransSlideLeft;
+      case "dissolve":
+        return t.editorTransDissolve;
+      default:
+        return t.editorTransNone;
+    }
+  };
 
   const computeInsertIndex = useCallback(
     (clientX: number): number => {
@@ -230,31 +299,37 @@ export default function TimelineTrack({
       ) : (
         <div
           ref={scrollRef}
-          className="flex gap-3 overflow-x-auto px-1 pb-2 pt-0.5 select-none"
+          className="flex gap-1.5 overflow-x-auto px-1 pb-2 pt-0.5 select-none"
         >
           {segments.map((seg, idx) => {
-            const segDur = Math.max(0, seg.endS - seg.startS);
+            const effDur = getSegmentEffectiveDuration(seg);
             const isEditing = previewMode === "clip" && editingSegmentId === seg.id;
+            const isSelected = selectedSegmentId === seg.id;
+            const hasFx = segmentHasEffects(seg);
             const isPlayingSeq = previewMode === "sequence" && playingSegmentIndex === idx;
             const isDraggingThis = dragState?.fromIdx === idx;
             const isLast = idx === segments.length - 1;
+            const nextSeg = segments[idx + 1];
+            const clampedTr = getClampedTransitionOut(seg, nextSeg);
 
             return (
-              <div key={seg.id} className="relative flex shrink-0 items-stretch">
+              <div key={seg.id} className="relative flex shrink-0 items-stretch gap-1.5">
                 {showInsertBarAt(idx) && (
-                  <div className="pointer-events-none absolute -left-2 bottom-1 top-1 z-20 w-1 rounded-full bg-accent shadow-[0_0_12px_rgb(124_92_255/0.95)]" />
+                  <div className="pointer-events-none absolute -left-1.5 bottom-1 top-1 z-20 w-1 rounded-full bg-accent shadow-[0_0_12px_rgb(124_92_255/0.95)]" />
                 )}
 
                 <div
                   data-segment-card={seg.id}
                   onPointerDown={(e) => handleCardPointerDown(seg, idx, e)}
                   className={clsx(
-                    "flex w-[216px] shrink-0 flex-col overflow-hidden rounded-xl border bg-panel transition-all",
+                    "flex w-[222px] shrink-0 flex-col overflow-hidden rounded-xl border bg-panel transition-all",
                     segments.length >= 2 && "cursor-grab active:cursor-grabbing",
                     isDraggingThis
                       ? "border-dashed border-accent/60 opacity-35"
                       : isPlayingSeq
                       ? "border-accent ring-2 ring-accent/60 shadow-[0_0_16px_rgb(124_92_255/0.35)]"
+                      : isSelected
+                      ? "border-accent/80 ring-1 ring-accent/45"
                       : isEditing
                       ? "border-emerald-400/70 ring-1 ring-emerald-400/50"
                       : "border-border hover:border-border-strong"
@@ -290,8 +365,33 @@ export default function TimelineTrack({
                       <div className="mt-1 font-mono text-[10px] tabular-nums text-accent-hover">
                         {formatTimecode(seg.startS)} → {formatTimecode(seg.endS)}
                       </div>
-                      <div className="font-mono text-[9.5px] tabular-nums text-faint">
-                        {segDur.toFixed(2)}s
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[9.5px] tabular-nums text-faint">
+                        <span>{effDur.toFixed(2)}s</span>
+                        {Math.abs(seg.speed - 1) > 0.01 && (
+                          <span className="rounded bg-accent/20 px-1 text-[9px] text-accent-hover">
+                            {Number(seg.speed.toFixed(2))}x
+                          </span>
+                        )}
+                        {seg.direction === "reverse" && (
+                          <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300">
+                            ↺
+                          </span>
+                        )}
+                        {seg.direction === "boomerang" && (
+                          <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300">
+                            ⇄
+                          </span>
+                        )}
+                        {Math.abs(seg.volume - 1) > 0.01 && !seg.mute && (
+                          <span className="rounded bg-sky-500/20 px-1 text-[9px] text-sky-300">
+                            {Math.round(seg.volume * 100)}%
+                          </span>
+                        )}
+                        {(seg.fadeInS > 0.01 || seg.fadeOutS > 0.01) && (
+                          <span className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
+                            {t.editorBadgeFade}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -329,6 +429,19 @@ export default function TimelineTrack({
                       </button>
                       <button
                         type="button"
+                        onClick={() => onInspectSegmentEffects(seg)}
+                        title={t.editorEffectsBtn}
+                        className={clsx(
+                          "rounded p-1 transition-colors",
+                          isSelected || hasFx
+                            ? "text-accent-hover"
+                            : "text-muted hover:text-text"
+                        )}
+                      >
+                        <SlidersHorizontal size={11} />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => onToggleMute(seg.id)}
                         title={t.editorMuteSegment}
                         className={clsx(
@@ -358,14 +471,176 @@ export default function TimelineTrack({
                   </div>
                 </div>
 
+                {!isLast && (
+                  <div data-no-drag="true" className="flex items-center justify-center">
+                    <button
+                      type="button"
+                      data-transition-btn={seg.id}
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setTransPopover((cur) =>
+                          cur?.segId === seg.id ? null : { segId: seg.id, anchorRect: rect }
+                        );
+                      }}
+                      title={
+                        clampedTr.type !== "none"
+                          ? `${transitionLabel(clampedTr.type)} (${clampedTr.durationS.toFixed(1)}s)`
+                          : t.editorTransitionLabel
+                      }
+                      className={clsx(
+                        "flex h-14 min-w-[30px] flex-col items-center justify-center gap-0.5 rounded-lg border px-1 text-[9px] font-medium transition-colors",
+                        clampedTr.type !== "none"
+                          ? "border-accent/60 bg-accent/20 text-accent-hover shadow-[0_0_10px_rgb(124_92_255/0.22)] hover:bg-accent/30"
+                          : "border-dashed border-border bg-panel/45 text-faint hover:border-accent/50 hover:text-text"
+                      )}
+                    >
+                      <Blend size={11} />
+                      {clampedTr.type !== "none" && (
+                        <span className="font-mono text-[8.5px] tabular-nums">
+                          {clampedTr.durationS.toFixed(1)}s
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
+
                 {isLast && showInsertBarAt(segments.length) && (
-                  <div className="pointer-events-none absolute -right-2 bottom-1 top-1 z-20 w-1 rounded-full bg-accent shadow-[0_0_12px_rgb(124_92_255/0.95)]" />
+                  <div className="pointer-events-none absolute -right-1.5 bottom-1 top-1 z-20 w-1 rounded-full bg-accent shadow-[0_0_12px_rgb(124_92_255/0.95)]" />
                 )}
               </div>
             );
           })}
         </div>
       )}
+
+      {transPopover &&
+        (() => {
+          const segIdx = segments.findIndex((s) => s.id === transPopover.segId);
+          const seg = segIdx >= 0 ? segments[segIdx] : null;
+          const rightSeg = segIdx >= 0 ? segments[segIdx + 1] : undefined;
+          if (!seg || !rightSeg) return null;
+
+          const clamped = getClampedTransitionOut(seg, rightSeg);
+          const popWidth = 264;
+          const popHeight = 276;
+          const left = clamp(
+            transPopover.anchorRect.left + transPopover.anchorRect.width / 2 - popWidth / 2,
+            12,
+            Math.max(12, window.innerWidth - popWidth - 12)
+          );
+          const top = Math.max(12, transPopover.anchorRect.top - popHeight - 8);
+          const curType = seg.transitionOut?.type || "none";
+          const curDur = seg.transitionOut?.durationS ?? 0.5;
+
+          return createPortal(
+            <div
+              ref={popoverRef}
+              style={{ left, top, width: popWidth }}
+              className="fixed z-50 rounded-xl border border-border-strong bg-panel/95 p-3 shadow-[var(--shadow-pop)] backdrop-blur-md"
+            >
+              <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-text">
+                <span className="inline-flex items-center gap-1.5">
+                  <Blend size={12} className="text-accent" />
+                  {t.editorTransitionLabel} #{segIdx + 1} → #{segIdx + 2}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                {TRANSITION_TYPES.map((tt) => (
+                  <button
+                    key={tt}
+                    type="button"
+                    onClick={() =>
+                      onUpdateTransition(
+                        seg.id,
+                        { type: tt, durationS: curDur > 0 ? curDur : 0.5 },
+                        { recordUndo: true }
+                      )
+                    }
+                    className={clsx(
+                      "rounded-md border px-2 py-1 text-left text-[10.5px] font-medium transition-colors",
+                      curType === tt
+                        ? "border-accent bg-accent/25 text-accent-hover"
+                        : "border-border bg-bg-elev text-muted hover:text-text"
+                    )}
+                  >
+                    {transitionLabel(tt)}
+                  </button>
+                ))}
+              </div>
+
+              {curType !== "none" && (
+                <div className="mt-2.5 border-t border-border/70 pt-2">
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-muted">
+                    <span>{t.editorTransitionDuration}</span>
+                    <span className="font-mono text-accent-hover">{curDur.toFixed(1)}s</span>
+                  </div>
+                  <div className="mb-1.5 flex flex-wrap gap-1">
+                    {TRANSITION_DURATIONS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTransition(
+                            seg.id,
+                            { type: curType, durationS: d },
+                            { recordUndo: true }
+                          )
+                        }
+                        className={clsx(
+                          "rounded border px-1.5 py-0.5 font-mono text-[9.5px]",
+                          Math.abs(curDur - d) < 0.05
+                            ? "border-accent bg-accent/25 text-accent-hover"
+                            : "border-border bg-bg-elev text-muted hover:text-text"
+                        )}
+                      >
+                        {d}s
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={2}
+                    step={0.1}
+                    value={clamp(curDur, 0.1, 2)}
+                    onPointerDown={onBeginUndoBatch}
+                    onChange={(e) =>
+                      onUpdateTransition(
+                        seg.id,
+                        { type: curType, durationS: Number(e.target.value) },
+                        { recordUndo: false }
+                      )
+                    }
+                    className="h-1.5 w-full cursor-pointer accent-[var(--color-accent)]"
+                  />
+                  {clamped.type !== "none" && clamped.durationS + 0.02 < curDur && (
+                    <div className="mt-1 text-[9.5px] text-amber-300">
+                      {format(t.editorTransitionClamped, clamped.durationS.toFixed(2))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {segments.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onApplyTransitionToAll({
+                      type: curType,
+                      durationS: curType === "none" ? 0.5 : curDur,
+                    });
+                    setTransPopover(null);
+                  }}
+                  className="mt-2.5 w-full rounded-lg border border-border bg-bg-elev py-1.5 text-[10.5px] font-semibold text-muted transition-colors hover:border-accent/50 hover:text-text"
+                >
+                  {t.editorApplyTransitionAll}
+                </button>
+              )}
+            </div>,
+            document.body
+          );
+        })()}
 
       {dragState &&
         createPortal(

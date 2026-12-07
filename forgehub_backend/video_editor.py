@@ -45,6 +45,51 @@ _RENDER_TTL_SECONDS = 2 * 3600
 _QUALITY_CRF_MP4 = {"high": "18", "balanced": "21", "compact": "26"}
 _QUALITY_CRF_WEBM = {"high": "24", "balanced": "30", "compact": "35"}
 _MIN_SEGMENT_DURATION_S = 0.05
+_MIN_TRANSITION_DURATION_S = 0.05
+_MAX_REVERSE_RAW_DURATION_S = 30.0
+_VALID_TRANSITIONS = {
+    "none",
+    "fade",
+    "fadeblack",
+    "wipeleft",
+    "wiperight",
+    "slideleft",
+    "dissolve",
+}
+
+
+def _segment_effective_duration(raw_dur_s: float, speed: float = 1.0, direction: str = "normal") -> float:
+    spd = max(0.25, min(4.0, float(speed or 1.0)))
+    mult = 2.0 if direction == "boomerang" else 1.0
+    return max(_MIN_SEGMENT_DURATION_S, (max(0.0, float(raw_dur_s)) * mult) / spd)
+
+
+def _clamp_transition_duration(
+    requested_s: float,
+    t_type: str,
+    left_eff_dur: float,
+    right_eff_dur: float,
+) -> tuple[str, float]:
+    if t_type == "none" or t_type not in _VALID_TRANSITIONS or requested_s < _MIN_TRANSITION_DURATION_S:
+        return "none", 0.0
+    d = min(float(requested_s), left_eff_dur * 0.45, right_eff_dur * 0.45)
+    if d < _MIN_TRANSITION_DURATION_S:
+        return "none", 0.0
+    return t_type, round(d, 4)
+
+
+def _atempo_filters(speed: float) -> list[str]:
+    filters: list[str] = []
+    rem = max(0.25, min(4.0, float(speed or 1.0)))
+    while rem > 2.0 + 1e-6:
+        filters.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5 - 1e-6:
+        filters.append("atempo=0.5")
+        rem /= 0.5
+    if abs(rem - 1.0) > 1e-4:
+        filters.append(f"atempo={rem:.6f}")
+    return filters
 
 
 def _has_real_executable(cmd: str) -> bool:
@@ -324,6 +369,26 @@ def _check_stream_copy_compatible(
     resolved: list[tuple[VideoEditSegment, Path, dict[str, Any]]],
     req: VideoRenderRequest,
 ) -> tuple[bool, str | None]:
+    for idx, (seg, _, _) in enumerate(resolved):
+        has_trans = (
+            idx < len(resolved) - 1
+            and seg.transition_out is not None
+            and seg.transition_out.type != "none"
+            and seg.transition_out.duration_s >= _MIN_TRANSITION_DURATION_S
+        )
+        if (
+            abs(float(seg.speed or 1.0) - 1.0) > 1e-3
+            or (seg.direction or "normal") != "normal"
+            or abs(float(seg.volume if seg.volume is not None else 1.0) - 1.0) > 1e-3
+            or float(seg.fade_in_s or 0.0) > 1e-3
+            or float(seg.fade_out_s or 0.0) > 1e-3
+            or has_trans
+        ):
+            return (
+                False,
+                "Speed, reverse/boomerang, volume, fade, or transition effects require normalized re-encode.",
+            )
+
     expected_ext = f".{req.format}"
     if any(path.suffix.lower() != expected_ext for _, path, _ in resolved):
         return False, "Source clips do not all match target container format; using normalized re-encode."
@@ -372,10 +437,32 @@ def _parse_out_time_us(line: str) -> int | None:
 def extract_project_stats(project: EditorProjectPayload) -> tuple[int, float, str, str]:
     """Return (segment_count, total_duration_s, thumb_filename, thumb_subfolder)."""
     seg_count = len(project.segments)
-    total_dur = 0.0
+    eff_durs: list[float] = []
     for seg in project.segments:
         if seg.end_s is not None and seg.end_s > seg.start_s:
-            total_dur += float(seg.end_s - seg.start_s)
+            raw_dur = float(seg.end_s - seg.start_s)
+            eff_durs.append(
+                _segment_effective_duration(
+                    raw_dur,
+                    float(seg.speed or 1.0),
+                    seg.direction or "normal",
+                )
+            )
+        else:
+            eff_durs.append(0.0)
+
+    total_dur = sum(eff_durs)
+    for i in range(seg_count - 1):
+        tr = project.segments[i].transition_out
+        if tr is not None and eff_durs[i] > 0 and eff_durs[i + 1] > 0:
+            _, td = _clamp_transition_duration(
+                float(tr.duration_s or 0.0),
+                tr.type,
+                eff_durs[i],
+                eff_durs[i + 1],
+            )
+            total_dur = max(0.0, total_dur - td)
+
     thumb_fn = ""
     thumb_sub = ""
     if project.segments:
@@ -430,16 +517,35 @@ def build_project_snapshot(
     elif sources:
         active_source = dict(sources[0])
 
-    segments_list = [
-        {
-            "filename": sp["filename"],
-            "subfolder": sp["subfolder"],
-            "start_s": round(float(sp["start_s"]), 3),
-            "end_s": round(float(sp["end_s"]), 3),
-            "mute": bool(sp["mute"]),
-        }
-        for sp in segment_specs
-    ]
+    segments_list: list[dict[str, Any]] = []
+    for sp in segment_specs:
+        tr = sp.get("transition_out")
+        tr_payload: dict[str, Any] | None = None
+        if isinstance(tr, dict) and tr.get("type"):
+            tr_payload = {
+                "type": str(tr["type"]),
+                "duration_s": round(float(tr.get("duration_s", 0.5)), 3),
+            }
+        elif hasattr(tr, "type"):
+            tr_payload = {
+                "type": str(tr.type),
+                "duration_s": round(float(tr.duration_s), 3),
+            }
+        segments_list.append(
+            {
+                "filename": sp["filename"],
+                "subfolder": sp["subfolder"],
+                "start_s": round(float(sp["start_s"]), 3),
+                "end_s": round(float(sp["end_s"]), 3),
+                "mute": bool(sp["mute"]),
+                "speed": round(float(sp.get("speed", 1.0)), 3),
+                "direction": str(sp.get("direction", "normal")),
+                "volume": round(float(sp.get("volume", 1.0)), 3),
+                "fade_in_s": round(float(sp.get("fade_in_s", 0.0)), 3),
+                "fade_out_s": round(float(sp.get("fade_out_s", 0.0)), 3),
+                "transition_out": tr_payload,
+            }
+        )
 
     stem = Path(output_filename).stem
     proj_name = (req.project.project_name if req.project and req.project.project_name else "") or stem
@@ -542,6 +648,12 @@ def resolve_editor_project(
                     start_s=max(0.0, float(seg.start_s)),
                     end_s=float(seg.end_s) if seg.end_s is not None else None,
                     mute=bool(seg.mute),
+                    speed=float(seg.speed or 1.0),
+                    direction=seg.direction or "normal",
+                    volume=float(seg.volume if seg.volume is not None else 1.0),
+                    fade_in_s=float(seg.fade_in_s or 0.0),
+                    fade_out_s=float(seg.fade_out_s or 0.0),
+                    transition_out=seg.transition_out,
                 )
             )
 
@@ -739,7 +851,6 @@ class VideoRenderManager:
 
         resolved: list[tuple[VideoEditSegment, Path, dict[str, Any]]] = []
         segment_specs: list[dict[str, Any]] = []
-        total_duration_s = 0.0
 
         for seg in req.segments:
             sub = (seg.subfolder or "").replace("\\", "/").strip("/")
@@ -752,13 +863,23 @@ class VideoRenderManager:
             dur_total = float(info["duration_s"])
             start_s = max(0.0, float(seg.start_s or 0.0))
             end_s = dur_total if seg.end_s is None else min(dur_total, float(seg.end_s))
-            if end_s - start_s < _MIN_SEGMENT_DURATION_S:
+            raw_dur = end_s - start_s
+            if raw_dur < _MIN_SEGMENT_DURATION_S:
                 raise ValueError(
-                    f"Segment for '{seg.filename}' is too short ({end_s - start_s:.2f}s); minimum is {_MIN_SEGMENT_DURATION_S:.2f}s"
+                    f"Segment for '{seg.filename}' is too short ({raw_dur:.2f}s); minimum is {_MIN_SEGMENT_DURATION_S:.2f}s"
                 )
+            direction = seg.direction or "normal"
+            if direction in ("reverse", "boomerang") and raw_dur > _MAX_REVERSE_RAW_DURATION_S:
+                raise ValueError(
+                    f"Reverse/Boomerang is limited to segments up to {int(_MAX_REVERSE_RAW_DURATION_S)}s ('{seg.filename}' is {raw_dur:.1f}s)"
+                )
+            speed = max(0.25, min(4.0, float(seg.speed or 1.0)))
+            volume = max(0.0, min(2.0, float(seg.volume if seg.volume is not None else 1.0)))
+            fade_in_s = max(0.0, float(seg.fade_in_s or 0.0))
+            fade_out_s = max(0.0, float(seg.fade_out_s or 0.0))
+            eff_dur = _segment_effective_duration(raw_dur, speed, direction)
+
             resolved.append((seg, src, info))
-            seg_dur = end_s - start_s
-            total_duration_s += seg_dur
             segment_specs.append({
                 "filename": seg.filename,
                 "subfolder": sub,
@@ -766,9 +887,35 @@ class VideoRenderManager:
                 "probe": info,
                 "start_s": start_s,
                 "end_s": end_s,
-                "duration_s": seg_dur,
+                "duration_s": raw_dur,
+                "eff_duration_s": eff_dur,
                 "mute": bool(seg.mute),
+                "speed": speed,
+                "direction": direction,
+                "volume": volume,
+                "fade_in_s": fade_in_s,
+                "fade_out_s": fade_out_s,
+                "transition_out": seg.transition_out,
             })
+
+        eff_transitions: list[tuple[str, float]] = []
+        for idx in range(len(segment_specs) - 1):
+            tr = segment_specs[idx].get("transition_out")
+            t_type = tr.type if tr is not None else "none"
+            t_req_s = float(tr.duration_s or 0.0) if tr is not None else 0.0
+            eff_transitions.append(
+                _clamp_transition_duration(
+                    t_req_s,
+                    t_type,
+                    segment_specs[idx]["eff_duration_s"],
+                    segment_specs[idx + 1]["eff_duration_s"],
+                )
+            )
+        any_transition = any(d >= _MIN_TRANSITION_DURATION_S and tt != "none" for tt, d in eff_transitions)
+        total_duration_s = max(
+            _MIN_SEGMENT_DURATION_S,
+            sum(sp["eff_duration_s"] for sp in segment_specs) - sum(d for _, d in eff_transitions),
+        )
 
         effective_mode = req.mode
         notice: str | None = None
@@ -790,7 +937,11 @@ class VideoRenderManager:
         ff = _ffmpeg_bin()
         cmd: list[str]
         any_audio = bool(
-            req.include_audio and any(sp["probe"]["has_audio"] and not sp["mute"] for sp in segment_specs)
+            req.include_audio
+            and any(
+                sp["probe"]["has_audio"] and not sp["mute"] and sp["volume"] > 0.0
+                for sp in segment_specs
+            )
         )
 
         if effective_mode == "copy":
@@ -869,42 +1020,123 @@ class VideoRenderManager:
             filter_parts: list[str] = []
             concat_inputs: list[str] = []
             for idx, sp in enumerate(segment_specs):
+                eff_dur = float(sp["eff_duration_s"])
+                speed = float(sp["speed"])
+                direction = str(sp["direction"])
+                volume = float(sp["volume"])
+                fi = min(float(sp["fade_in_s"]), eff_dur * 0.5) if sp["fade_in_s"] > 0.01 else 0.0
+                fo = min(float(sp["fade_out_s"]), eff_dur * 0.5) if sp["fade_out_s"] > 0.01 else 0.0
+
                 if req.fit_mode == "cover":
-                    v_chain = (
-                        f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-                        f"crop={target_w}:{target_h},fps={target_fps:.3f},setsar=1,format=yuv420p[v{idx}]"
+                    geom = (
+                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                        f"crop={target_w}:{target_h},setsar=1,format=yuv420p"
                     )
                 else:
-                    v_chain = (
-                        f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
-                        f"fps={target_fps:.3f},setsar=1,format=yuv420p[v{idx}]"
+                    geom = (
+                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
                     )
-                filter_parts.append(v_chain)
+
+                v_post: list[str] = []
+                if abs(speed - 1.0) > 1e-3:
+                    v_post.append(f"setpts=(PTS-STARTPTS)/{speed:.6f}")
+                else:
+                    v_post.append("setpts=PTS-STARTPTS")
+                v_post.append(f"fps={target_fps:.3f}")
+                if fi > 0.0:
+                    v_post.append(f"fade=t=in:st=0:d={fi:.4f}")
+                if fo > 0.0:
+                    v_post.append(f"fade=t=out:st={max(0.0, eff_dur - fo):.4f}:d={fo:.4f}")
+                v_post.extend(["format=yuv420p", "settb=AVTB"])
+                v_post_str = ",".join(v_post)
+
+                if direction == "boomerang":
+                    filter_parts.append(f"[{idx}:v]{geom},setpts=PTS-STARTPTS[vn{idx}]")
+                    filter_parts.append(f"[vn{idx}]split=2[vf{idx}][vr{idx}]")
+                    filter_parts.append(f"[vr{idx}]reverse,setpts=PTS-STARTPTS[vrev{idx}]")
+                    filter_parts.append(f"[vf{idx}][vrev{idx}]concat=n=2:v=1:a=0[vdir{idx}]")
+                    filter_parts.append(f"[vdir{idx}]{v_post_str}[v{idx}]")
+                elif direction == "reverse":
+                    filter_parts.append(f"[{idx}:v]{geom},reverse,{v_post_str}[v{idx}]")
+                else:
+                    filter_parts.append(f"[{idx}:v]{geom},{v_post_str}[v{idx}]")
+
                 concat_inputs.append(f"[v{idx}]")
 
                 if any_audio:
-                    if sp["probe"]["has_audio"] and not sp["mute"]:
-                        a_chain = (
-                            f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
-                        )
+                    if sp["probe"]["has_audio"] and not sp["mute"] and volume > 0.0:
+                        a_norm = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS"
+                        a_post: list[str] = []
+                        if abs(speed - 1.0) > 1e-3:
+                            a_post.extend(_atempo_filters(speed))
+                        if abs(volume - 1.0) > 1e-3:
+                            a_post.append(f"volume={volume:.4f}")
+                        if fi > 0.0:
+                            a_post.append(f"afade=t=in:st=0:d={fi:.4f}")
+                        if fo > 0.0:
+                            a_post.append(f"afade=t=out:st={max(0.0, eff_dur - fo):.4f}:d={fo:.4f}")
+                        a_post.extend(["apad", f"atrim=0:{eff_dur:.6f}", "asetpts=PTS-STARTPTS"])
+                        a_post_str = ",".join(a_post)
+
+                        if direction == "boomerang":
+                            filter_parts.append(f"[{idx}:a]{a_norm}[an{idx}]")
+                            filter_parts.append(f"[an{idx}]asplit=2[af{idx}][ar{idx}]")
+                            filter_parts.append(f"[ar{idx}]areverse,asetpts=PTS-STARTPTS[arev{idx}]")
+                            filter_parts.append(f"[af{idx}][arev{idx}]concat=n=2:v=0:a=1[adir{idx}]")
+                            filter_parts.append(f"[adir{idx}]{a_post_str}[a{idx}]")
+                        elif direction == "reverse":
+                            filter_parts.append(f"[{idx}:a]{a_norm},areverse,{a_post_str}[a{idx}]")
+                        else:
+                            filter_parts.append(f"[{idx}:a]{a_norm},{a_post_str}[a{idx}]")
                     else:
-                        a_chain = (
+                        filter_parts.append(
                             f"anullsrc=channel_layout=stereo:sample_rate=48000,"
-                            f"atrim=duration={sp['duration_s']:.6f}[a{idx}]"
+                            f"atrim=0:{eff_dur:.6f},asetpts=PTS-STARTPTS[a{idx}]"
                         )
-                    filter_parts.append(a_chain)
                     concat_inputs.append(f"[a{idx}]")
 
             n_seg = len(segment_specs)
             if n_seg == 1:
                 v_map = "[v0]"
                 a_map = "[a0]" if any_audio else None
-            else:
+            elif not any_transition:
                 a_out_tag = "[aout]" if any_audio else ""
                 filter_parts.append(
                     f"{''.join(concat_inputs)}concat=n={n_seg}:v=1:a={1 if any_audio else 0}[vout]{a_out_tag}"
                 )
+                v_map = "[vout]"
+                a_map = "[aout]" if any_audio else None
+            else:
+                cur_v = "[v0]"
+                cur_a = "[a0]"
+                cur_len = float(segment_specs[0]["eff_duration_s"])
+                for i in range(n_seg - 1):
+                    out_v = "[vout]" if i == n_seg - 2 else f"[vx{i + 1}]"
+                    out_a = "[aout]" if i == n_seg - 2 else f"[ax{i + 1}]"
+                    t_type, t_dur = eff_transitions[i]
+                    next_dur = float(segment_specs[i + 1]["eff_duration_s"])
+                    if t_dur >= _MIN_TRANSITION_DURATION_S and t_type != "none":
+                        offset = max(0.0, cur_len - t_dur)
+                        filter_parts.append(
+                            f"{cur_v}[v{i + 1}]xfade=transition={t_type}:duration={t_dur:.4f}:offset={offset:.4f},fps={target_fps:.3f},settb=AVTB{out_v}"
+                        )
+                        if any_audio:
+                            filter_parts.append(
+                                f"{cur_a}[a{i + 1}]acrossfade=d={t_dur:.4f}:c1=tri:c2=tri{out_a}"
+                            )
+                        cur_len = cur_len + next_dur - t_dur
+                    else:
+                        filter_parts.append(
+                            f"{cur_v}[v{i + 1}]concat=n=2:v=1:a=0,fps={target_fps:.3f},settb=AVTB{out_v}"
+                        )
+                        if any_audio:
+                            filter_parts.append(
+                                f"{cur_a}[a{i + 1}]concat=n=2:v=0:a=1{out_a}"
+                            )
+                        cur_len = cur_len + next_dur
+                    cur_v = out_v
+                    cur_a = out_a
                 v_map = "[vout]"
                 a_map = "[aout]" if any_audio else None
 
@@ -951,6 +1183,7 @@ class VideoRenderManager:
                 "fit_mode": req.fit_mode,
                 "include_audio": req.include_audio,
                 "segment_count": len(segment_specs),
+                "has_transitions": any_transition,
                 "total_duration_s": round(total_duration_s, 3),
             },
         }

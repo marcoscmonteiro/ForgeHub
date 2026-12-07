@@ -2,8 +2,15 @@ import type {
   EditorExportSettingsPayload,
   EditorProjectPayload,
   OutputFile,
+  SegmentDirection,
+  TransitionType,
   VideoProbeItem,
 } from "../../api";
+
+export interface SegmentTransition {
+  type: TransitionType;
+  durationS: number;
+}
 
 export interface TimelineSegment {
   id: string;
@@ -12,6 +19,12 @@ export interface TimelineSegment {
   startS: number;
   endS: number;
   mute: boolean;
+  speed: number;
+  direction: SegmentDirection;
+  volume: number;
+  fadeInS: number;
+  fadeOutS: number;
+  transitionOut: SegmentTransition;
 }
 
 export interface TrimDraft {
@@ -25,6 +38,108 @@ export type EditorProbeMap = Record<string, VideoProbeItem>;
 export type EditorExportSettings = EditorExportSettingsPayload;
 
 export const MIN_TRIM_GAP_S = 0.05;
+export const MIN_TRANSITION_S = 0.05;
+export const MAX_REVERSE_RAW_DURATION_S = 30;
+export const SPEED_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4] as const;
+export const TRANSITION_TYPES: TransitionType[] = [
+  "none",
+  "fade",
+  "fadeblack",
+  "wipeleft",
+  "wiperight",
+  "slideleft",
+  "dissolve",
+];
+
+export function createDefaultSegmentEffects(): Pick<
+  TimelineSegment,
+  "speed" | "direction" | "volume" | "fadeInS" | "fadeOutS" | "transitionOut"
+> {
+  return {
+    speed: 1,
+    direction: "normal",
+    volume: 1,
+    fadeInS: 0,
+    fadeOutS: 0,
+    transitionOut: { type: "none", durationS: 0.5 },
+  };
+}
+
+export function segmentHasEffects(seg: TimelineSegment): boolean {
+  return (
+    Math.abs(seg.speed - 1) > 0.001 ||
+    seg.direction !== "normal" ||
+    Math.abs(seg.volume - 1) > 0.001 ||
+    seg.fadeInS > 0.01 ||
+    seg.fadeOutS > 0.01
+  );
+}
+
+export function getSegmentEffectiveDuration(
+  seg: Pick<TimelineSegment, "startS" | "endS" | "speed" | "direction">
+): number {
+  const raw = Math.max(MIN_TRIM_GAP_S, seg.endS - seg.startS);
+  const spd = clamp(seg.speed || 1, 0.25, 4);
+  const mult = seg.direction === "boomerang" ? 2 : 1;
+  return Math.max(MIN_TRIM_GAP_S, (raw * mult) / spd);
+}
+
+export function getClampedTransitionOut(
+  left: TimelineSegment,
+  right: TimelineSegment | undefined
+): SegmentTransition {
+  if (!right || !left.transitionOut || left.transitionOut.type === "none") {
+    return { type: "none", durationS: 0 };
+  }
+  const req = left.transitionOut.durationS;
+  if (!Number.isFinite(req) || req < MIN_TRANSITION_S) {
+    return { type: "none", durationS: 0 };
+  }
+  const leftEff = getSegmentEffectiveDuration(left);
+  const rightEff = getSegmentEffectiveDuration(right);
+  const clamped = Math.min(req, leftEff * 0.45, rightEff * 0.45);
+  if (clamped < MIN_TRANSITION_S) {
+    return { type: "none", durationS: 0 };
+  }
+  return { type: left.transitionOut.type, durationS: Number(clamped.toFixed(4)) };
+}
+
+export interface SequenceTimelineOffset {
+  rawDur: number;
+  effDur: number;
+  startGlobal: number;
+  endGlobal: number;
+  transOutType: TransitionType;
+  transOutDur: number;
+}
+
+export function computeSequenceTimeline(segments: TimelineSegment[]): {
+  offsets: SequenceTimelineOffset[];
+  totalDuration: number;
+} {
+  let cursor = 0;
+  const offsets: SequenceTimelineOffset[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const next = segments[i + 1];
+    const rawDur = Math.max(MIN_TRIM_GAP_S, seg.endS - seg.startS);
+    const effDur = getSegmentEffectiveDuration(seg);
+    const tr = getClampedTransitionOut(seg, next);
+    const startGlobal = cursor;
+    const endGlobal = startGlobal + effDur;
+    offsets.push({
+      rawDur,
+      effDur,
+      startGlobal,
+      endGlobal,
+      transOutType: tr.type,
+      transOutDur: tr.durationS,
+    });
+    cursor = endGlobal - tr.durationS;
+  }
+  const totalDuration = offsets.length > 0 ? Math.max(MIN_TRIM_GAP_S, offsets[offsets.length - 1].endGlobal) : 0;
+  return { offsets, totalDuration };
+}
 
 export function makeSegmentId(): string {
   return `seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -85,6 +200,17 @@ export function buildEditorProjectPayload(opts: {
       start_s: Number(seg.startS.toFixed(3)),
       end_s: Number(seg.endS.toFixed(3)),
       mute: Boolean(seg.mute),
+      speed: Number((seg.speed || 1).toFixed(3)),
+      direction: seg.direction || "normal",
+      volume: Number((seg.volume ?? 1).toFixed(3)),
+      fade_in_s: Number((seg.fadeInS || 0).toFixed(3)),
+      fade_out_s: Number((seg.fadeOutS || 0).toFixed(3)),
+      transition_out: seg.transitionOut
+        ? {
+            type: seg.transitionOut.type,
+            duration_s: Number(seg.transitionOut.durationS.toFixed(3)),
+          }
+        : { type: "none", duration_s: 0.5 },
     })),
     export_settings: { ...opts.exportSettings },
   };

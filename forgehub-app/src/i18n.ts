@@ -563,6 +563,34 @@ export interface Translations {
   editorConfirmAppend: string;
   editorProjectDeleteConfirm: string;
   editorImportInvalidFile: string;
+  editorUndo: string;
+  editorRedo: string;
+  editorSegmentEffectsTitle: string;
+  editorEffectsBtn: string;
+  editorResetEffects: string;
+  editorSpeedLabel: string;
+  editorDirectionLabel: string;
+  editorDirNormal: string;
+  editorDirReverse: string;
+  editorDirBoomerang: string;
+  editorReverseLimitHint: string;
+  editorVolumeLabel: string;
+  editorFadeInLabel: string;
+  editorFadeOutLabel: string;
+  editorTransitionLabel: string;
+  editorTransNone: string;
+  editorTransFade: string;
+  editorTransFadeBlack: string;
+  editorTransWipeLeft: string;
+  editorTransWipeRight: string;
+  editorTransSlideLeft: string;
+  editorTransDissolve: string;
+  editorTransitionDuration: string;
+  editorTransitionClamped: string;
+  editorApplyTransitionAll: string;
+  editorPreviewReverseNotice: string;
+  editorPreviewVolBoostNotice: string;
+  editorBadgeFade: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -1088,6 +1116,34 @@ export const translations: Record<Language, Translations> = {
     editorConfirmAppend: "Append to sequence",
     editorProjectDeleteConfirm: "Delete saved project '{0}'?",
     editorImportInvalidFile: "Could not import project file: invalid or unsupported .fhproj.json.",
+    editorUndo: "Undo (Ctrl+Z)",
+    editorRedo: "Redo (Ctrl+Y)",
+    editorSegmentEffectsTitle: "Segment #{0} Effects",
+    editorEffectsBtn: "Speed, Direction & Audio Effects",
+    editorResetEffects: "Reset effects",
+    editorSpeedLabel: "Speed",
+    editorDirectionLabel: "Direction",
+    editorDirNormal: "Normal",
+    editorDirReverse: "Reverse",
+    editorDirBoomerang: "Boomerang",
+    editorReverseLimitHint: "Max {0}s for Reverse / Boomerang",
+    editorVolumeLabel: "Volume",
+    editorFadeInLabel: "Fade In",
+    editorFadeOutLabel: "Fade Out",
+    editorTransitionLabel: "Transition",
+    editorTransNone: "Cut (None)",
+    editorTransFade: "Crossfade",
+    editorTransFadeBlack: "Fade Black",
+    editorTransWipeLeft: "Wipe Left",
+    editorTransWipeRight: "Wipe Right",
+    editorTransSlideLeft: "Slide Left",
+    editorTransDissolve: "Dissolve",
+    editorTransitionDuration: "Duration",
+    editorTransitionClamped: "Effective duration clamped to {0}s",
+    editorApplyTransitionAll: "Apply to all cuts",
+    editorPreviewReverseNotice: "Reverse / Boomerang plays forward in preview — applied on render",
+    editorPreviewVolBoostNotice: "Volume >100% boost applied on render",
+    editorBadgeFade: "Fade",
   },
 
   it: {
@@ -1612,6 +1668,34 @@ export const translations: Record<Language, Translations> = {
     editorConfirmAppend: "Accoda alla sequenza",
     editorProjectDeleteConfirm: "Eliminare il progetto salvato '{0}'?",
     editorImportInvalidFile: "Impossibile importare il file: .fhproj.json non valido.",
+    editorUndo: "Annulla (Ctrl+Z)",
+    editorRedo: "Ripeti (Ctrl+Y)",
+    editorSegmentEffectsTitle: "Effetti Segmento #{0}",
+    editorEffectsBtn: "Velocità, Direzione & Audio",
+    editorResetEffects: "Ripristina effetti",
+    editorSpeedLabel: "Velocità",
+    editorDirectionLabel: "Direzione",
+    editorDirNormal: "Normale",
+    editorDirReverse: "Invertito",
+    editorDirBoomerang: "Boomerang",
+    editorReverseLimitHint: "Max {0}s per Invertito / Boomerang",
+    editorVolumeLabel: "Volume",
+    editorFadeInLabel: "Fade In",
+    editorFadeOutLabel: "Fade Out",
+    editorTransitionLabel: "Transizione",
+    editorTransNone: "Taglio (Nessuna)",
+    editorTransFade: "Crossfade",
+    editorTransFadeBlack: "Dissolvenza Nero",
+    editorTransWipeLeft: "Tendina Sinistra",
+    editorTransWipeRight: "Tendina Destra",
+    editorTransSlideLeft: "Scorri Sinistra",
+    editorTransDissolve: "Dissolvi",
+    editorTransitionDuration: "Durata",
+    editorTransitionClamped: "Durata effettiva limitata a {0}s",
+    editorApplyTransitionAll: "Applica a tutti i tagli",
+    editorPreviewReverseNotice: "Invertito / Boomerang riprodotto in avanti nell'anteprima — applicato al render",
+    editorPreviewVolBoostNotice: "Amplificazione volume >100% applicata al render",
+    editorBadgeFade: "Fade",
   },
 
   es: {
@@ -2136,6 +2220,34 @@ export const translations: Record<Language, Translations> = {
     editorConfirmAppend: "Añadir a la secuencia",
     editorProjectDeleteConfirm: "¿Eliminar el proyecto guardado '{0}'?",
     editorImportInvalidFile: "No se pudo importar el proyecto: archivo .fhproj.json no válido.",
+    editorUndo: "Deshacer (Ctrl+Z)",
+    editorRedo: "Rehacer (Ctrl+Y)",
+    editorSegmentEffectsTitle: "Efectos del Segmento #{0}",
+    editorEffectsBtn: "Velocidad, Dirección y Audio",
+    editorResetEffects: "Restablecer efectos",
+    editorSpeedLabel: "Velocidad",
+    editorDirectionLabel: "Dirección",
+    editorDirNormal: "Normal",
+    editorDirReverse: "Reversa",
+    editorDirBoomerang: "Boomerang",
+    editorReverseLimitHint: "Máx. {0}s para Reversa / Boomerang",
+    editorVolumeLabel: "Volumen",
+    editorFadeInLabel: "Fade In",
+    editorFadeOutLabel: "Fade Out",
+    editorTransitionLabel: "Transición",
+    editorTransNone: "Corte (Ninguna)",
+    editorTransFade: "Crossfade",
+    editorTransFadeBlack: "Fundido a Negro",
+    editorTransWipeLeft: "Barrido Izquierda",
+    editorTransWipeRight: "Barrido Derecha",
+    editorTransSlideLeft: "Deslizar Izquierda",
+    editorTransDissolve: "Disolver",
+    editorTransitionDuration: "Duración",
+    editorTransitionClamped: "Duración efectiva ajustada a {0}s",
+    editorApplyTransitionAll: "Aplicar a todos los cortes",
+    editorPreviewReverseNotice: "Reversa / Boomerang se reproduce hacia adelante en la vista previa — se aplica al renderizar",
+    editorPreviewVolBoostNotice: "Aumento de volumen >100% aplicado al renderizar",
+    editorBadgeFade: "Fade",
   },
 
   pt: {
@@ -2660,6 +2772,34 @@ export const translations: Record<Language, Translations> = {
     editorConfirmAppend: "Anexar à sequência",
     editorProjectDeleteConfirm: "Excluir o projeto salvo '{0}'?",
     editorImportInvalidFile: "Não foi possível importar o projeto: arquivo .fhproj.json inválido.",
+    editorUndo: "Desfazer (Ctrl+Z)",
+    editorRedo: "Refazer (Ctrl+Y)",
+    editorSegmentEffectsTitle: "Efeitos do Trecho #{0}",
+    editorEffectsBtn: "Velocidade, Direção e Áudio",
+    editorResetEffects: "Resetar efeitos",
+    editorSpeedLabel: "Velocidade",
+    editorDirectionLabel: "Direção",
+    editorDirNormal: "Normal",
+    editorDirReverse: "Reverso",
+    editorDirBoomerang: "Boomerang",
+    editorReverseLimitHint: "Máx. {0}s para Reverso / Boomerang",
+    editorVolumeLabel: "Volume",
+    editorFadeInLabel: "Fade In",
+    editorFadeOutLabel: "Fade Out",
+    editorTransitionLabel: "Transição",
+    editorTransNone: "Corte seco (Nenhuma)",
+    editorTransFade: "Crossfade",
+    editorTransFadeBlack: "Fade para Preto",
+    editorTransWipeLeft: "Wipe Esquerda",
+    editorTransWipeRight: "Wipe Direita",
+    editorTransSlideLeft: "Deslizar Esquerda",
+    editorTransDissolve: "Dissolver",
+    editorTransitionDuration: "Duração",
+    editorTransitionClamped: "Duração efetiva ajustada para {0}s",
+    editorApplyTransitionAll: "Aplicar a todos os cortes",
+    editorPreviewReverseNotice: "Reverso / Boomerang toca para frente no preview — aplicado no render",
+    editorPreviewVolBoostNotice: "Ganho de volume >100% aplicado no render",
+    editorBadgeFade: "Fade",
   },
 };
 
