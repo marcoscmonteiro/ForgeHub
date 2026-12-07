@@ -591,6 +591,21 @@ export interface Translations {
   editorPreviewReverseNotice: string;
   editorPreviewVolBoostNotice: string;
   editorBadgeFade: string;
+  editorJumpLastFrame: string;
+  editorCaptureFrame: string;
+  editorCaptureSaveFrames: string;
+  editorCaptureUseWorkflow: string;
+  editorCaptureCopy: string;
+  editorCaptureDownload: string;
+  editorFrameSavedToast: string;
+  editorFrameCopiedToast: string;
+  editorFrameCopyFailed: string;
+  editorSplitAtPlayhead: string;
+  editorSplitHint: string;
+  editorSplitToast: string;
+  editorUseVideoInWorkflow: string;
+  editorNoWorkflowInputSlot: string;
+  editorWorkflowNoImageSlot: string;
 
   // Media cards, duration, editor queue & context menu
   librarySortLongest: string;
@@ -1172,6 +1187,21 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reverse / Boomerang plays forward in preview — applied on render",
     editorPreviewVolBoostNotice: "Volume >100% boost applied on render",
     editorBadgeFade: "Fade",
+    editorJumpLastFrame: "Jump to last frame (End)",
+    editorCaptureFrame: "Capture Frame",
+    editorCaptureSaveFrames: "Save PNG to Outputs (frames/)",
+    editorCaptureUseWorkflow: "Use as Workflow Input",
+    editorCaptureCopy: "Copy Frame to Clipboard",
+    editorCaptureDownload: "Download PNG",
+    editorFrameSavedToast: "Frame saved to Outputs: {0}",
+    editorFrameCopiedToast: "Frame copied to clipboard",
+    editorFrameCopyFailed: "Could not copy frame to clipboard",
+    editorSplitAtPlayhead: "Split",
+    editorSplitHint: "Split segment at current playhead",
+    editorSplitToast: "Split at {0}",
+    editorUseVideoInWorkflow: "Use in Workflow",
+    editorNoWorkflowInputSlot: "The active workflow has no compatible input slot for this media.",
+    editorWorkflowNoImageSlot: "Active workflow has no image input slot",
 
     librarySortLongest: "Longest duration",
     librarySortShortest: "Shortest duration",
@@ -1751,6 +1781,21 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Invertito / Boomerang riprodotto in avanti nell'anteprima — applicato al render",
     editorPreviewVolBoostNotice: "Amplificazione volume >100% applicata al render",
     editorBadgeFade: "Fade",
+    editorJumpLastFrame: "Vai all'ultimo fotogramma (Fine)",
+    editorCaptureFrame: "Cattura Frame",
+    editorCaptureSaveFrames: "Salva PNG in Output (frames/)",
+    editorCaptureUseWorkflow: "Usa come Input nel Workflow",
+    editorCaptureCopy: "Copia Frame negli Appunti",
+    editorCaptureDownload: "Scarica PNG",
+    editorFrameSavedToast: "Frame salvato in Output: {0}",
+    editorFrameCopiedToast: "Frame copiato negli appunti",
+    editorFrameCopyFailed: "Impossibile copiare il frame negli appunti",
+    editorSplitAtPlayhead: "Dividi",
+    editorSplitHint: "Dividi segmento al cursore attuale",
+    editorSplitToast: "Diviso a {0}",
+    editorUseVideoInWorkflow: "Usa nel Workflow",
+    editorNoWorkflowInputSlot: "Il workflow attivo non ha uno slot di input compatibile per questo file.",
+    editorWorkflowNoImageSlot: "Il workflow attivo non ha uno slot immagine",
 
     librarySortLongest: "Più lunghi",
     librarySortShortest: "Più corti",
@@ -2330,6 +2375,21 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reversa / Boomerang se reproduce hacia adelante en la vista previa — se aplica al renderizar",
     editorPreviewVolBoostNotice: "Aumento de volumen >100% aplicado al renderizar",
     editorBadgeFade: "Fade",
+    editorJumpLastFrame: "Ir al último fotograma (Fin)",
+    editorCaptureFrame: "Capturar Frame",
+    editorCaptureSaveFrames: "Guardar PNG en Salidas (frames/)",
+    editorCaptureUseWorkflow: "Usar como Entrada del Workflow",
+    editorCaptureCopy: "Copiar Frame al Portapapeles",
+    editorCaptureDownload: "Descargar PNG",
+    editorFrameSavedToast: "Frame guardado en Salidas: {0}",
+    editorFrameCopiedToast: "Frame copiado al portapapeles",
+    editorFrameCopyFailed: "No se pudo copiar el frame al portapapeles",
+    editorSplitAtPlayhead: "Dividir",
+    editorSplitHint: "Dividir segmento en el cabezal actual",
+    editorSplitToast: "Dividido en {0}",
+    editorUseVideoInWorkflow: "Usar en Workflow",
+    editorNoWorkflowInputSlot: "El workflow activo no tiene una entrada compatible para este archivo.",
+    editorWorkflowNoImageSlot: "El workflow activo no tiene entrada de imagen",
 
     librarySortLongest: "Mayor duración",
     librarySortShortest: "Menor duración",
@@ -2909,6 +2969,21 @@ export const translations: Record<Language, Translations> = {
     editorPreviewReverseNotice: "Reverso / Boomerang toca para frente no preview — aplicado no render",
     editorPreviewVolBoostNotice: "Ganho de volume >100% aplicado no render",
     editorBadgeFade: "Fade",
+    editorJumpLastFrame: "Ir para último frame (End)",
+    editorCaptureFrame: "Capturar Frame",
+    editorCaptureSaveFrames: "Salvar PNG em Saídas (frames/)",
+    editorCaptureUseWorkflow: "Usar como Input no Workflow",
+    editorCaptureCopy: "Copiar Frame",
+    editorCaptureDownload: "Baixar PNG",
+    editorFrameSavedToast: "Frame salvo em Saídas: {0}",
+    editorFrameCopiedToast: "Frame copiado para a área de transferência",
+    editorFrameCopyFailed: "Não foi possível copiar o frame",
+    editorSplitAtPlayhead: "Dividir",
+    editorSplitHint: "Dividir trecho no ponto atual do playhead",
+    editorSplitToast: "Dividido em {0}",
+    editorUseVideoInWorkflow: "Usar no Workflow",
+    editorNoWorkflowInputSlot: "O workflow ativo não possui campo de entrada compatível para esta mídia.",
+    editorWorkflowNoImageSlot: "O workflow ativo não tem slot de imagem",
 
     librarySortLongest: "Maior duração",
     librarySortShortest: "Menor duração",

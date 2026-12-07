@@ -715,3 +715,127 @@ def test_video_editor_phase2a_project_roundtrip_and_phase1_compat(tmp_path: Path
         assert imp_seg["fade_in_s"] == 0.0
         assert imp_seg["fade_out_s"] == 0.0
         assert imp_seg["transition_out"] is None
+
+
+def test_video_editor_filmstrip_generation_cache_and_traversal(tmp_path: Path, monkeypatch):
+    import io
+    from PIL import Image
+
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "strip_clip.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=2.0, with_audio=False)
+
+    with TestClient(app) as client:
+        r1 = client.get("/video-editor/filmstrip?filename=strip_clip.mp4&frames=6")
+        assert r1.status_code == 200
+        assert r1.headers["content-type"].startswith("image/jpeg")
+        with Image.open(io.BytesIO(r1.content)) as im:
+            assert im.size == (6 * 160, 90)
+
+        cache_files = list((tmp_path / "thumbs" / "filmstrips").glob("fs_*.jpg"))
+        assert len(cache_files) == 1
+        first_mtime_ns = cache_files[0].stat().st_mtime_ns
+
+        # Second call hits cached sprite without regenerating
+        r2 = client.get("/video-editor/filmstrip?filename=strip_clip.mp4&frames=6")
+        assert r2.status_code == 200
+        assert cache_files[0].stat().st_mtime_ns == first_mtime_ns
+
+        # Path traversal blocked
+        bad = client.get("/video-editor/filmstrip?filename=../secret.mp4&frames=6")
+        assert bad.status_code in (400, 404)
+
+
+def test_video_editor_extract_frame_save_to_frames_and_curation_library(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "cap_clip.mp4"
+    _make_sample_video(src, width=480, height=270, fps=24, duration_s=2.0, with_audio=False)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/video-editor/extract-frame",
+            json={
+                "filename": "cap_clip.mp4",
+                "subfolder": "",
+                "time_s": 1.15,
+                "save_to_outputs": True,
+                "output_subfolder": "frames",
+            },
+        )
+        assert resp.status_code == 200, f"Extract frame error: {resp.text}"
+        data = resp.json()
+        assert data["save_to_outputs"] is True
+        assert data["subfolder"] == "frames"
+        assert data["filename"].endswith(".png")
+        assert data["width"] == 480
+        assert data["height"] == 270
+        assert data["output"] is not None
+        assert data["output"]["media_type"] == "image"
+
+        saved_png = outputs / "frames" / data["filename"]
+        assert saved_png.is_file()
+        assert saved_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+        # Verify embedded forgehub metadata
+        from forgehub_backend.files import read_output_meta
+
+        meta = read_output_meta(saved_png)
+        assert meta is not None
+        assert meta["workflow"] == "video-editor-frame"
+        assert meta["parameters"]["source_filename"] == "cap_clip.mp4"
+
+        # Immediately available in Media Curation library + subfolders facet
+        lib_resp = client.get("/library/items?kind=image&subfolder=frames")
+        assert lib_resp.status_code == 200
+        items = lib_resp.json()["items"]
+        match = next((it for it in items if it["filename"] == data["filename"]), None)
+        assert match is not None
+        assert match["subfolder"] == "frames"
+        assert match["width"] == 480
+        assert match["height"] == 270
+        assert match["workflow_name"] == "Video Editor Frame"
+
+        facets_resp = client.get("/library/facets")
+        assert facets_resp.status_code == 200
+        assert any(sf["subfolder"] == "frames" for sf in facets_resp.json()["subfolders"])
+
+
+def test_video_editor_extract_frame_last_frame_eof_and_temp_download(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(SETTINGS, "storage_dir", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    src = outputs / "eof_clip.mp4"
+    _make_sample_video(src, width=320, height=240, fps=24, duration_s=1.5, with_audio=False)
+
+    with TestClient(app) as client:
+        # Exact EOF time_s should trigger EOF seek fallback and still extract a valid PNG
+        resp = client.post(
+            "/video-editor/extract-frame",
+            json={
+                "filename": "eof_clip.mp4",
+                "subfolder": "",
+                "time_s": 1.5,
+                "save_to_outputs": False,
+            },
+        )
+        assert resp.status_code == 200, f"Temp frame error: {resp.text}"
+        data = resp.json()
+        assert data["save_to_outputs"] is False
+        assert data["output"] is None
+        assert data["width"] == 320
+        assert data["height"] == 240
+        assert not (outputs / "frames" / data["filename"]).exists()
+
+        img_resp = client.get(data["url"])
+        assert img_resp.status_code == 200
+        assert img_resp.headers["content-type"].startswith("image/png")
+        assert img_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        dl_resp = client.get(data["download_url"])
+        assert dl_resp.status_code == 200
+        assert "attachment" in dl_resp.headers.get("content-disposition", "")
+        assert dl_resp.content == img_resp.content

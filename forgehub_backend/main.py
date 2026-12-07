@@ -89,6 +89,8 @@ from forgehub_backend.models import (
     RevealOutputRequest,
     RevealOutputResponse,
     UpdateEndpointWorkersRequest,
+    VideoExtractFrameRequest,
+    VideoExtractFrameResponse,
     VideoProbeItem,
     VideoProbeRequest,
     VideoProbeResponse,
@@ -101,6 +103,8 @@ from forgehub_backend.prompt_enhancer import enhance_prompt
 from forgehub_backend.video_editor import (
     VIDEO_RENDER_MANAGER,
     extract_project_stats,
+    extract_video_frame,
+    generate_filmstrip_sprite,
     list_output_file_projects,
     load_project_from_output,
     probe_video,
@@ -1861,6 +1865,66 @@ async def video_editor_job_project_download(render_id: str):
         media_type="application/json",
         filename=fname,
         content_disposition_type="attachment",
+    )
+
+
+@app.get("/video-editor/filmstrip")
+async def video_editor_filmstrip(
+    filename: str,
+    subfolder: str = "",
+    frames: int = Query(10, ge=4, le=20),
+):
+    try:
+        sprite = await asyncio.to_thread(
+            generate_filmstrip_sprite,
+            filename,
+            subfolder,
+            frames,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Output not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return FileResponse(
+        path=sprite,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.post("/video-editor/extract-frame")
+async def video_editor_extract_frame(body: VideoExtractFrameRequest) -> VideoExtractFrameResponse:
+    store = _get_store()
+    wf_names = _workflow_names_map(getattr(app.state, "catalog", None))
+    try:
+        return await asyncio.to_thread(
+            extract_video_frame,
+            body,
+            store=store,
+            workflow_names=wf_names,
+            manager=VIDEO_RENDER_MANAGER,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/video-editor/frames/{frame_id}")
+async def video_editor_get_temp_frame(frame_id: str, download: bool = False):
+    res = VIDEO_RENDER_MANAGER.get_temp_frame(frame_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Frame not available")
+    path, fname = res
+    return FileResponse(
+        path=path,
+        media_type="image/png",
+        filename=fname,
+        content_disposition_type="attachment" if download else "inline",
     )
 
 

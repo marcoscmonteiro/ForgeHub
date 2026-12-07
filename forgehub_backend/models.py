@@ -544,3 +544,24 @@ class VideoRenderStatus(BaseModel):
     project_download_url: str | None = None
     notice: str | None = None
     error: str | None = None
+
+
+class VideoExtractFrameRequest(BaseModel):
+    filename: str
+    subfolder: str = ""
+    time_s: float = Field(default=0.0, ge=0.0)
+    save_to_outputs: bool = True
+    output_subfolder: str = "frames"
+    output_filename: str = ""
+
+
+class VideoExtractFrameResponse(BaseModel):
+    filename: str
+    subfolder: str = ""
+    width: int = 0
+    height: int = 0
+    time_s: float = 0.0
+    save_to_outputs: bool = True
+    url: str
+    download_url: str
+    output: LibraryItem | None = None

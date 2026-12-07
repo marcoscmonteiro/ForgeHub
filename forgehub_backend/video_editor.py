@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import re
 import shutil
@@ -13,6 +14,8 @@ import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Literal
+
+from PIL import Image
 
 from forgehub_backend.config import SETTINGS
 from forgehub_backend.files import (
@@ -36,6 +39,8 @@ from forgehub_backend.models import (
     LibraryItem,
     OutputFile,
     VideoEditSegment,
+    VideoExtractFrameRequest,
+    VideoExtractFrameResponse,
     VideoRef,
     VideoRenderRequest,
     VideoRenderStatus,
@@ -813,6 +818,25 @@ class VideoRenderManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._procs: dict[str, subprocess.Popen[str]] = {}
         self._threads: dict[str, threading.Thread] = {}
+        self._frames: dict[str, tuple[Path, str]] = {}
+
+    def register_temp_frame(self, path: Path, filename: str) -> str:
+        frame_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._frames[frame_id] = (path, filename)
+        return frame_id
+
+    def get_temp_frame(self, frame_id: str) -> tuple[Path, str] | None:
+        with self._lock:
+            entry = self._frames.get(frame_id)
+        if not entry:
+            return None
+        path, fname = entry
+        if not path.is_file():
+            with self._lock:
+                self._frames.pop(frame_id, None)
+            return None
+        return path, fname
 
     def _tmp_renders_dir(self) -> Path:
         d = (SETTINGS.storage_dir / "tmp_renders").resolve()
@@ -1495,3 +1519,270 @@ class VideoRenderManager:
 
 
 VIDEO_RENDER_MANAGER = VideoRenderManager()
+
+
+def generate_filmstrip_sprite(
+    filename: str,
+    subfolder: str = "",
+    frames: int = 10,
+) -> Path:
+    """Generate and cache a horizontal JPEG sprite strip (160x90 tiles) for TrimRangeBar."""
+    sub = (subfolder or "").replace("\\", "/").strip("/")
+    src = output_path(filename, sub, "output")
+    if not src.is_file():
+        raise FileNotFoundError(f"Output not found: {filename}")
+
+    n_frames = max(4, min(20, int(frames)))
+    st = src.stat()
+    cache_dir = (SETTINGS.storage_dir / "thumbs" / "filmstrips").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key_raw = f"{src.resolve()}|{st.st_mtime_ns}|{st.st_size}|{n_frames}"
+    key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:20]
+    dest = cache_dir / f"fs_{key}.jpg"
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+
+    info = probe_video(src, filename=filename, subfolder=sub)
+    if info.get("error"):
+        raise ValueError(str(info["error"]))
+
+    dur = max(0.05, float(info["duration_s"]))
+    sample_fps = n_frames / max(0.05, dur - 0.02)
+    ff = _ffmpeg_bin()
+    tmp = cache_dir / f".tmp_{uuid.uuid4().hex[:8]}_{key}.jpg"
+
+    try:
+        proc = subprocess.run(
+            [
+                ff,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-vf",
+                f"fps={sample_fps:.6f},scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile={n_frames}x1",
+                "-frames:v",
+                "1",
+                "-q:v",
+                "4",
+                str(tmp),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            subprocess.run(
+                [
+                    ff,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    "0",
+                    "-i",
+                    str(src),
+                    "-vf",
+                    "scale=160:90:force_original_aspect_ratio=increase,crop=160:90",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "4",
+                    str(tmp),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise RuntimeError(f"Failed to generate filmstrip for '{filename}'")
+        tmp.replace(dest)
+        return dest
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _sanitize_frame_name(raw: str, source_filename: str, time_s: float) -> str:
+    cleaned = (raw or "").strip()
+    if "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise ValueError("Frame filename cannot contain path separators")
+    if not cleaned:
+        safe_s = max(0.0, float(time_s))
+        mins = int(safe_s // 60)
+        rem = safe_s - mins * 60
+        secs = int(rem)
+        ms = int(round((rem - secs) * 1000))
+        if ms >= 1000:
+            secs += 1
+            ms -= 1000
+        src_stem = _safe_filename(Path(source_filename).stem).strip(".") or "video"
+        return f"{src_stem}_frame_{mins:02d}m{secs:02d}s{ms:03d}.png"
+    for known in (".png", ".jpg", ".jpeg", ".webp"):
+        if cleaned.lower().endswith(known):
+            cleaned = cleaned[: -len(known)]
+            break
+    stem = _safe_filename(cleaned).strip(".")
+    if not stem:
+        raise ValueError("Invalid frame filename")
+    return f"{stem}.png"
+
+
+def extract_video_frame(
+    req: VideoExtractFrameRequest,
+    *,
+    store=None,
+    workflow_names: dict[str, str] | None = None,
+    manager: VideoRenderManager | None = None,
+) -> VideoExtractFrameResponse:
+    """Extract a lossless PNG frame at req.time_s with EOF seek safety."""
+    sub = (req.subfolder or "").replace("\\", "/").strip("/")
+    src = output_path(req.filename, sub, "output")
+    if not src.is_file():
+        raise FileNotFoundError(f"Output not found: {req.filename}")
+
+    info = probe_video(src, filename=req.filename, subfolder=sub)
+    if info.get("error"):
+        raise ValueError(str(info["error"]))
+
+    dur = max(0.05, float(info["duration_s"]))
+    target_t = max(0.0, min(float(req.time_s or 0.0), max(0.0, dur - 0.001)))
+    safe_name = _sanitize_frame_name(req.output_filename, req.filename, target_t)
+
+    mgr = manager or VIDEO_RENDER_MANAGER
+    clean_sub = _sanitize_subfolder(req.output_subfolder or "frames") if req.save_to_outputs else ""
+    if req.save_to_outputs:
+        _, tmp_png = prepare_temp_output(safe_name, clean_sub)
+    else:
+        tmp_png = mgr._tmp_renders_dir() / f".tmp_frame_{uuid.uuid4().hex[:10]}_{safe_name}"
+
+    candidates: list[float] = [target_t]
+    if target_t > max(0.0, dur - 0.25):
+        for offset in (0.12, 0.30):
+            cand = max(0.0, dur - offset)
+            if all(abs(cand - c) > 0.01 for c in candidates):
+                candidates.append(cand)
+    if all(c > 0.01 for c in candidates):
+        candidates.append(0.0)
+
+    ff = _ffmpeg_bin()
+    extracted = False
+    last_err = ""
+    try:
+        for cand_t in candidates:
+            tmp_png.unlink(missing_ok=True)
+            proc = subprocess.run(
+                [
+                    ff,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{cand_t:.3f}",
+                    "-i",
+                    str(src),
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "png",
+                    str(tmp_png),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and tmp_png.is_file() and tmp_png.stat().st_size > 0:
+                extracted = True
+                target_t = cand_t
+                break
+            last_err = (proc.stderr or "").strip()
+
+        if not extracted:
+            raise RuntimeError(last_err or f"Unable to extract frame from '{req.filename}'")
+
+        with Image.open(tmp_png) as img:
+            w, h = img.size
+
+        meta = {
+            "app": "forgehub",
+            "workflow": "video-editor-frame",
+            "workflow_name": "Video Editor Frame",
+            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "parameters": {
+                "source_filename": req.filename,
+                "source_subfolder": sub,
+                "time_s": round(target_t, 3),
+            },
+        }
+
+        if req.save_to_outputs:
+            final_path = finalize_output_file(tmp_png, safe_name, clean_sub, meta=meta)
+            out_item: LibraryItem | None = None
+            if store is not None:
+                try:
+                    upserted = store.upsert_media_file(
+                        final_path.name,
+                        clean_sub,
+                        workflow_names=workflow_names or {},
+                    )
+                    if upserted is not None:
+                        out_item = LibraryItem(**upserted)
+                except Exception:
+                    out_item = None
+
+            qs = f"?subfolder={urllib.parse.quote(clean_sub)}" if clean_sub else ""
+            dl_qs = f"{qs}&download=true" if qs else "?download=true"
+            if out_item is None:
+                st = final_path.stat()
+                out_item = LibraryItem(
+                    filename=final_path.name,
+                    subfolder=clean_sub,
+                    type="output",
+                    url=f"/outputs/{urllib.parse.quote(final_path.name)}{qs}",
+                    thumb=thumb_url(final_path.name, clean_sub),
+                    size=int(st.st_size),
+                    mtime=float(st.st_mtime),
+                    media_type="image",
+                    width=int(w),
+                    height=int(h),
+                    is_favorite=False,
+                    workflow_id="video-editor-frame",
+                    workflow_name="Video Editor Frame",
+                    prompt_snippet="",
+                    meta_source="embedded",
+                )
+
+            return VideoExtractFrameResponse(
+                filename=final_path.name,
+                subfolder=clean_sub,
+                width=int(w),
+                height=int(h),
+                time_s=round(target_t, 3),
+                save_to_outputs=True,
+                url=f"/outputs/{urllib.parse.quote(final_path.name)}{qs}",
+                download_url=f"/outputs/{urllib.parse.quote(final_path.name)}{dl_qs}",
+                output=out_item,
+            )
+
+        final_tmp = mgr._tmp_renders_dir() / f"frame_{uuid.uuid4().hex[:10]}_{safe_name}"
+        tmp_png.replace(final_tmp)
+        frame_id = mgr.register_temp_frame(final_tmp, safe_name)
+        return VideoExtractFrameResponse(
+            filename=safe_name,
+            subfolder="",
+            width=int(w),
+            height=int(h),
+            time_s=round(target_t, 3),
+            save_to_outputs=False,
+            url=f"/video-editor/frames/{frame_id}",
+            download_url=f"/video-editor/frames/{frame_id}?download=true",
+            output=None,
+        )
+    except Exception:
+        tmp_png.unlink(missing_ok=True)
+        raise

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { clamp, formatTimecode, MIN_TRIM_GAP_S } from "./types";
 
 interface Props {
@@ -6,6 +6,7 @@ interface Props {
   inTime: number;
   outTime: number;
   currentTime: number;
+  filmstripUrl?: string | null;
   disabled?: boolean;
   onChangeIn: (nextIn: number) => void;
   onChangeOut: (nextOut: number) => void;
@@ -19,6 +20,7 @@ export default function TrimRangeBar({
   inTime,
   outTime,
   currentTime,
+  filmstripUrl = null,
   disabled = false,
   onChangeIn,
   onChangeOut,
@@ -26,6 +28,11 @@ export default function TrimRangeBar({
 }: Props) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState<DragTarget>(null);
+  const [stripError, setStripError] = useState(false);
+
+  useEffect(() => {
+    setStripError(false);
+  }, [filmstripUrl]);
 
   const safeDur = duration > 0 ? duration : 1;
   const safeIn = clamp(inTime, 0, Math.max(0, safeDur - MIN_TRIM_GAP_S));
@@ -92,23 +99,36 @@ export default function TrimRangeBar({
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className="relative h-9 cursor-pointer touch-none rounded-lg border border-border bg-bg-elev/90 px-0"
+        className="relative h-14 cursor-pointer touch-none rounded-lg border border-border bg-bg-elev/90 px-0"
       >
-        {/* Dimmed outside regions */}
-        <div
-          style={{ width: `${inPct}%` }}
-          className="pointer-events-none absolute inset-y-0 left-0 rounded-l-lg bg-black/55"
-        />
-        <div
-          style={{ left: `${outPct}%`, width: `${Math.max(0, 100 - outPct)}%` }}
-          className="pointer-events-none absolute inset-y-0 right-0 rounded-r-lg bg-black/55"
-        />
+        {/* Inner clipped background layer: filmstrip + curtains + active trim band */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg">
+          {filmstripUrl && !stripError && (
+            <img
+              src={filmstripUrl}
+              alt=""
+              draggable={false}
+              onError={() => setStripError(true)}
+              className="h-full w-full select-none object-fill opacity-85"
+            />
+          )}
 
-        {/* Active trim window */}
-        <div
-          style={{ left: `${inPct}%`, width: `${Math.max(0, outPct - inPct)}%` }}
-          className="pointer-events-none absolute inset-y-0 border-y-2 border-accent bg-accent/18"
-        />
+          {/* Dimmed outside regions */}
+          <div
+            style={{ width: `${inPct}%` }}
+            className="absolute inset-y-0 left-0 bg-black/68"
+          />
+          <div
+            style={{ left: `${outPct}%`, width: `${Math.max(0, 100 - outPct)}%` }}
+            className="absolute inset-y-0 right-0 bg-black/68"
+          />
+
+          {/* Active trim window */}
+          <div
+            style={{ left: `${inPct}%`, width: `${Math.max(0, outPct - inPct)}%` }}
+            className="absolute inset-y-0 border-y-2 border-accent bg-accent/12"
+          />
+        </div>
 
         {/* Playhead */}
         <div

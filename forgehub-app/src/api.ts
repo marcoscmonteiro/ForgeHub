@@ -603,6 +603,27 @@ export interface VideoRenderStatus {
   error?: string | null;
 }
 
+export interface VideoExtractFrameRequest {
+  filename: string;
+  subfolder?: string;
+  time_s: number;
+  save_to_outputs?: boolean;
+  output_subfolder?: string;
+  output_filename?: string;
+}
+
+export interface VideoExtractFrameResponse {
+  filename: string;
+  subfolder: string;
+  width: number;
+  height: number;
+  time_s: number;
+  save_to_outputs: boolean;
+  url: string;
+  download_url: string;
+  output?: LibraryItem | null;
+}
+
 export class ForgeHubClient {
   // Empty baseUrl = same-origin relative URLs (GUI served by the backend itself).
   private baseUrl: string;
@@ -1405,5 +1426,28 @@ export class ForgeHubClient {
     const sp = new URLSearchParams({ filename: o.filename });
     if (o.subfolder) sp.set("subfolder", o.subfolder);
     return this.abs(`/video-editor/projects/from-output/download?${sp.toString()}`);
+  }
+
+  getVideoFilmstripUrl(o: Pick<OutputFile, "filename" | "subfolder">, frames = 10): string {
+    const sp = new URLSearchParams({
+      filename: o.filename,
+      frames: String(frames),
+    });
+    if (o.subfolder) sp.set("subfolder", o.subfolder);
+    if (this.dataDirGeneration > 1) sp.set("g", String(this.dataDirGeneration));
+    return this.abs(`/video-editor/filmstrip?${sp.toString()}`);
+  }
+
+  async extractVideoFrame(req: VideoExtractFrameRequest): Promise<VideoExtractFrameResponse> {
+    const res = await this.request<VideoExtractFrameResponse>("/video-editor/extract-frame", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+    return {
+      ...res,
+      url: this.abs(res.url),
+      download_url: this.abs(res.download_url),
+      output: res.output ? this.absOutputItem(res.output) : null,
+    };
   }
 }

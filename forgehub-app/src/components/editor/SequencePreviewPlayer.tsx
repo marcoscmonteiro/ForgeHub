@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   Repeat,
+  ScissorsLineDashed,
   SkipBack,
   StepBack,
   StepForward,
@@ -12,7 +13,9 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { OutputFile } from "../../api";
 import { format, useT } from "../../i18n";
+import FrameCaptureMenu, { type FrameCaptureAction } from "./FrameCaptureMenu";
 import {
   clamp,
   computeSequenceTimeline,
@@ -28,6 +31,10 @@ interface Props {
   autoPlayOnMount?: boolean;
   jumpRequest?: { index: number; seq: number } | null;
   onActiveSegmentChange?: (index: number) => void;
+  onSplitSegment?: (segId: string, splitLocalTimeS: number) => void;
+  onCaptureFrame?: (target: { source: OutputFile; timeS: number }, action: FrameCaptureAction) => void;
+  capturingFrame?: boolean;
+  canUseImageInWorkflow?: boolean;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -67,6 +74,10 @@ export default function SequencePreviewPlayer({
   autoPlayOnMount = false,
   jumpRequest = null,
   onActiveSegmentChange,
+  onSplitSegment,
+  onCaptureFrame,
+  capturingFrame = false,
+  canUseImageInWorkflow = false,
 }: Props) {
   const t = useT();
   const deck0Ref = useRef<HTMLVideoElement | null>(null);
@@ -81,6 +92,7 @@ export default function SequencePreviewPlayer({
   const [loopSequence, setLoopSequence] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [globalTime, setGlobalTime] = useState(0);
+  const [localTime, setLocalTime] = useState(() => segments[0]?.startS ?? 0);
   const [scrubbing, setScrubbing] = useState(false);
 
   const pendingSeekRef = useRef<[number | null, number | null]>([null, null]);
@@ -222,6 +234,7 @@ export default function SequencePreviewPlayer({
       const sameSource = curSeg && targetSeg.source.url === curSeg.source.url;
       wantPlayingRef.current = shouldPlay;
       setGlobalTime(targetGlobal);
+      setLocalTime(clampedLocal);
 
       if (sameSource && activeEl && activeEl.readyState >= 1) {
         pendingSeekRef.current[aDeck] = null;
@@ -309,6 +322,7 @@ export default function SequencePreviewPlayer({
       }
 
       const tLocal = v.currentTime;
+      setLocalTime(tLocal);
 
       // Boomerang half-way loop simulation
       if (
@@ -797,6 +811,56 @@ export default function SequencePreviewPlayer({
           >
             {previewMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
+
+          {onSplitSegment && (
+            <button
+              type="button"
+              disabled={!(localTime > curSeg.startS + 0.1 && localTime < curSeg.endS - 0.1)}
+              onClick={() => {
+                const v = getDeckEl(activeDeckRef.current);
+                if (v && !v.paused) {
+                  wantPlayingRef.current = false;
+                  v.pause();
+                }
+                const live = clamp(
+                  v?.currentTime ?? localTime,
+                  curSeg.startS,
+                  curSeg.endS
+                );
+                if (live > curSeg.startS + 0.1 && live < curSeg.endS - 0.1) {
+                  onSplitSegment(curSeg.id, Number(live.toFixed(3)));
+                }
+              }}
+              title={t.editorSplitHint}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-elev px-2.5 py-1.5 text-[11px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-35"
+            >
+              <ScissorsLineDashed size={12} />
+              <span className="hidden sm:inline">{t.editorSplitAtPlayhead}</span>
+            </button>
+          )}
+
+          {onCaptureFrame && (
+            <FrameCaptureMenu
+              busy={capturingFrame}
+              canUseInWorkflow={canUseImageInWorkflow}
+              onCapture={(action) => {
+                const v = getDeckEl(activeDeckRef.current);
+                if (v && !v.paused) {
+                  wantPlayingRef.current = false;
+                  v.pause();
+                }
+                const live = clamp(
+                  v?.currentTime ?? localTime,
+                  curSeg.startS,
+                  curSeg.endS
+                );
+                onCaptureFrame(
+                  { source: curSeg.source, timeS: Number(live.toFixed(3)) },
+                  action
+                );
+              }}
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-2 font-mono text-[10.5px] text-muted">

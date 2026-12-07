@@ -1617,7 +1617,10 @@ export default function App() {
     const kind = file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : "image";
     try {
       const target = kind === "audio" ? audioParam : kind === "video" ? videoParam : imageParam;
-      if (!target) return;
+      if (!target) {
+        showUiToast(t.editorNoWorkflowInputSlot, false);
+        return;
+      }
       if (remoteUrl && (kind !== "image" || workflow?.public_endpoint)) {
         if (kind === "image") {
           setImageSlotsAndPersist((prev) => ({
@@ -1627,7 +1630,7 @@ export default function App() {
         } else {
           setValue(target.key, remoteUrl);
         }
-        if (appModeRef.current === "outputs") {
+        if (appModeRef.current === "outputs" || appModeRef.current === "editor") {
           setLightboxState(null);
           setAppMode("workflows");
         }
@@ -1642,7 +1645,7 @@ export default function App() {
       } else {
         setValue(target.key, res.filename);
       }
-      if (appModeRef.current === "outputs") {
+      if (appModeRef.current === "outputs" || appModeRef.current === "editor") {
         setLightboxState(null);
         setAppMode("workflows");
       }
@@ -1961,6 +1964,10 @@ export default function App() {
             });
             setAppMode("outputs");
           }}
+          canUseImageInWorkflow={!!imageParam}
+          canUseVideoInWorkflow={!!videoParam}
+          onUseFileAsInput={(file) => useAsInput(file)}
+          onNotify={(msg) => showUiToast(msg, false)}
         />
       ) : appMode === "outputs" ? (
         <OutputsLibraryView

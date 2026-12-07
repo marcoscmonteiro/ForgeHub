@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import {
   AlertTriangle,
+  ArrowRightToLine,
   Check,
   CheckCircle2,
   Download,
@@ -19,9 +20,11 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  ScissorsLineDashed,
   Settings,
   SkipBack,
   SkipForward,
+  Sparkles,
   StepBack,
   StepForward,
   Undo2,
@@ -47,8 +50,10 @@ import type {
   VideoRenderStatus,
 } from "../../api";
 import { format, useT } from "../../i18n";
+import { copyImageToClipboard } from "../../utils/mediaFormat";
 import ModeSwitcher, { type AppMode } from "../ModeSwitcher";
 import OutputThumb from "../OutputThumb";
+import FrameCaptureMenu, { type FrameCaptureAction } from "./FrameCaptureMenu";
 import OpenProjectModal from "./OpenProjectModal";
 import SegmentEffectsPanel from "./SegmentEffectsPanel";
 import SequencePreviewPlayer from "./SequencePreviewPlayer";
@@ -105,6 +110,10 @@ interface Props {
   onOpenExport?: (items: OutputFile[]) => void;
   onRevealInFolder?: (o: OutputFile) => void;
   onViewInOutputs?: (subfolder: string) => void;
+  canUseImageInWorkflow?: boolean;
+  canUseVideoInWorkflow?: boolean;
+  onUseFileAsInput?: (file: File) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -147,6 +156,10 @@ export default function VideoEditorView({
   onOpenExport,
   onRevealInFolder,
   onViewInOutputs,
+  canUseImageInWorkflow = false,
+  canUseVideoInWorkflow = false,
+  onUseFileAsInput,
+  onNotify,
 }: Props) {
   const t = useT();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -190,6 +203,8 @@ export default function VideoEditorView({
   const [projectNotice, setProjectNotice] = useState("");
   const [projectError, setProjectError] = useState("");
   const [loadingAutosave, setLoadingAutosave] = useState(false);
+  const [capturingFrame, setCapturingFrame] = useState(false);
+  const [sendingRenderedToWorkflow, setSendingRenderedToWorkflow] = useState(false);
 
   const pendingAutoDownloadRef = useRef(false);
 
@@ -484,6 +499,14 @@ export default function VideoEditorView({
     seekTo(0);
   }, [activeDuration, updateActiveDraft, seekTo]);
 
+  const jumpToLastFrame = useCallback(() => {
+    if (activeDuration <= 0) return;
+    const v = videoRef.current;
+    if (v && !v.paused) v.pause();
+    const fps = clamp(activeProbe && activeProbe.fps > 0 ? activeProbe.fps : 24, 10, 60);
+    seekTo(Math.max(0, activeDuration - 1 / fps));
+  }, [activeDuration, activeProbe, seekTo]);
+
   // Fall back to clip trim mode if sequence becomes empty
   useEffect(() => {
     if (segments.length === 0 && previewMode === "sequence") {
@@ -532,11 +555,14 @@ export default function VideoEditorView({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         stepFrame(1);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        jumpToLastFrame();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, previewMode, activeSource, togglePlay, setInToCurrent, setOutToCurrent, stepFrame]);
+  }, [mode, previewMode, activeSource, togglePlay, setInToCurrent, setOutToCurrent, stepFrame, jumpToLastFrame]);
 
   function commitInInput() {
     if (activeDuration <= 0) return;
@@ -915,6 +941,185 @@ export default function VideoEditorView({
     }
   }
 
+  const handleCaptureFrame = useCallback(
+    async (target: { source: OutputFile; timeS: number }, action: FrameCaptureAction) => {
+      if (capturingFrame) return;
+      setCapturingFrame(true);
+      setProjectError("");
+      try {
+        const res = await client.extractVideoFrame({
+          filename: target.source.filename,
+          subfolder: target.source.subfolder || "",
+          time_s: Math.max(0, target.timeS),
+          save_to_outputs: action === "save",
+          output_subfolder: "frames",
+        });
+
+        if (action === "save") {
+          onOutputsChanged();
+          const savedPath = res.subfolder ? `${res.subfolder}/${res.filename}` : res.filename;
+          const msg = format(t.editorFrameSavedToast, savedPath);
+          if (onNotify) {
+            onNotify(msg);
+          } else {
+            setProjectNotice(msg);
+            window.setTimeout(() => setProjectNotice(""), 2600);
+          }
+        } else if (action === "download") {
+          const a = document.createElement("a");
+          a.href = res.download_url;
+          a.download = res.filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } else if (action === "copy") {
+          const ok = await copyImageToClipboard(res.url);
+          const msg = ok ? t.editorFrameCopiedToast : t.editorFrameCopyFailed;
+          if (onNotify) {
+            onNotify(msg);
+          } else if (ok) {
+            setProjectNotice(msg);
+            window.setTimeout(() => setProjectNotice(""), 2400);
+          } else {
+            setProjectError(msg);
+          }
+        } else if (action === "workflow") {
+          if (!canUseImageInWorkflow || !onUseFileAsInput) {
+            const msg = t.editorWorkflowNoImageSlot;
+            if (onNotify) onNotify(msg);
+            else setProjectError(msg);
+            return;
+          }
+          const resp = await fetch(res.url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const file = new File([blob], res.filename, { type: "image/png" });
+          await onUseFileAsInput(file);
+        }
+      } catch (err) {
+        setProjectError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCapturingFrame(false);
+      }
+    },
+    [capturingFrame, client, onOutputsChanged, onNotify, canUseImageInWorkflow, onUseFileAsInput, t]
+  );
+
+  const splitSegmentAt = useCallback(
+    (segId: string, splitLocalTimeS: number) => {
+      const target = segmentsRef.current.find((s) => s.id === segId);
+      if (!target) return;
+      if (!(splitLocalTimeS > target.startS + 0.1 && splitLocalTimeS < target.endS - 0.1)) {
+        return;
+      }
+      const left: TimelineSegment = {
+        ...target,
+        endS: Number(splitLocalTimeS.toFixed(3)),
+        fadeOutS: 0,
+        transitionOut: { type: "none", durationS: 0.5 },
+      };
+      const right: TimelineSegment = {
+        ...target,
+        id: makeSegmentId(),
+        startS: Number(splitLocalTimeS.toFixed(3)),
+        fadeInS: 0,
+        transitionOut: { ...target.transitionOut },
+      };
+      mutateSegments((prev) => {
+        const idx = prev.findIndex((s) => s.id === segId);
+        if (idx < 0) return prev;
+        const copy = [...prev];
+        copy.splice(idx, 1, left, right);
+        return copy;
+      });
+      if (editingSegmentId === segId) setEditingSegmentId(null);
+      setSelectedSegmentId(right.id);
+      onNotify?.(format(t.editorSplitToast, formatTimecode(splitLocalTimeS)));
+    },
+    [mutateSegments, editingSegmentId, onNotify, t.editorSplitToast]
+  );
+
+  const splitCurrentTrimAtPlayhead = useCallback(() => {
+    if (!activeSource || !resolvedActiveKey || activeDuration <= 0) return;
+    const tSplit = Number((videoRef.current?.currentTime ?? currentTime).toFixed(3));
+    if (editingSegmentId) {
+      splitSegmentAt(editingSegmentId, tSplit);
+      return;
+    }
+    if (!(tSplit > activeDraft.inS + 0.1 && tSplit < activeDraft.outS - 0.1)) return;
+    const baseEffects = createDefaultSegmentEffects();
+    const left: TimelineSegment = {
+      id: makeSegmentId(),
+      sourceKey: resolvedActiveKey,
+      source: activeSource,
+      startS: Number(activeDraft.inS.toFixed(3)),
+      endS: tSplit,
+      mute: activeDraft.mute,
+      ...baseEffects,
+    };
+    const right: TimelineSegment = {
+      id: makeSegmentId(),
+      sourceKey: resolvedActiveKey,
+      source: activeSource,
+      startS: tSplit,
+      endS: Number(activeDraft.outS.toFixed(3)),
+      mute: activeDraft.mute,
+      ...createDefaultSegmentEffects(),
+    };
+    mutateSegments((prev) => [...prev, left, right]);
+    setSelectedSegmentId(right.id);
+    onNotify?.(format(t.editorSplitToast, formatTimecode(tSplit)));
+  }, [
+    activeSource,
+    resolvedActiveKey,
+    activeDuration,
+    currentTime,
+    editingSegmentId,
+    splitSegmentAt,
+    activeDraft,
+    mutateSegments,
+    onNotify,
+    t.editorSplitToast,
+  ]);
+
+  const sendRenderedVideoToWorkflow = useCallback(async () => {
+    if (!renderStatus?.download_url || !onUseFileAsInput || sendingRenderedToWorkflow) return;
+    setSendingRenderedToWorkflow(true);
+    setProjectError("");
+    try {
+      const resp = await fetch(renderStatus.download_url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const mime = renderStatus.output_filename.toLowerCase().endsWith(".webm")
+        ? "video/webm"
+        : "video/mp4";
+      const file = new File([blob], renderStatus.output_filename, { type: mime });
+      await onUseFileAsInput(file);
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingRenderedToWorkflow(false);
+    }
+  }, [renderStatus, onUseFileAsInput, sendingRenderedToWorkflow]);
+
+  const activeFilmstripUrl = useMemo(
+    () => (activeSource ? client.getVideoFilmstripUrl(activeSource, 10) : null),
+    [client, activeSource]
+  );
+
+  const editingSegment = useMemo(
+    () => (editingSegmentId ? segments.find((s) => s.id === editingSegmentId) ?? null : null),
+    [editingSegmentId, segments]
+  );
+
+  const canSplitClip = useMemo(() => {
+    if (!activeSource || activeDuration <= 0) return false;
+    if (editingSegment) {
+      return currentTime > editingSegment.startS + 0.1 && currentTime < editingSegment.endS - 0.1;
+    }
+    return currentTime > activeDraft.inS + 0.1 && currentTime < activeDraft.outS - 0.1;
+  }, [activeSource, activeDuration, editingSegment, currentTime, activeDraft]);
+
   const selectionDuration = Math.max(0, activeDraft.outS - activeDraft.inS);
 
   return (
@@ -982,6 +1187,11 @@ export default function VideoEditorView({
                         {s.filename}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-muted">
+                        {isProbing && !p && s.duration_s && s.duration_s > 0 && (
+                          <span className="rounded bg-bg-elev px-1 py-0.5 font-mono tabular-nums">
+                            {formatTimecode(s.duration_s)}
+                          </span>
+                        )}
                         {isProbing && (
                           <span className="inline-flex items-center gap-1 text-accent-hover">
                             <Loader2 size={10} className="animate-spin" />
@@ -1360,6 +1570,10 @@ export default function VideoEditorView({
                     autoPlayOnMount={sequenceAutoPlay}
                     jumpRequest={sequenceJumpReq}
                     onActiveSegmentChange={setSequencePlayingIdx}
+                    onSplitSegment={splitSegmentAt}
+                    onCaptureFrame={(target, action) => void handleCaptureFrame(target, action)}
+                    capturingFrame={capturingFrame}
+                    canUseImageInWorkflow={canUseImageInWorkflow}
                   />
                 ) : activeSource ? (
                   /* Preview & Trim Section */
@@ -1413,6 +1627,7 @@ export default function VideoEditorView({
                     inTime={activeDraft.inS}
                     outTime={activeDraft.outS}
                     currentTime={currentTime}
+                    filmstripUrl={activeFilmstripUrl}
                     disabled={activeDuration <= 0}
                     onChangeIn={(nextIn) => updateActiveDraft({ inS: Number(nextIn.toFixed(3)) })}
                     onChangeOut={(nextOut) => updateActiveDraft({ outS: Number(nextOut.toFixed(3)) })}
@@ -1461,6 +1676,39 @@ export default function VideoEditorView({
                         className="rounded-lg border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text"
                       >
                         <SkipForward size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeDuration <= 0}
+                        onClick={jumpToLastFrame}
+                        title={t.editorJumpLastFrame}
+                        className="rounded-lg border border-border bg-bg-elev p-1.5 text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-40"
+                      >
+                        <ArrowRightToLine size={14} />
+                      </button>
+
+                      <FrameCaptureMenu
+                        disabled={activeDuration <= 0}
+                        busy={capturingFrame}
+                        canUseInWorkflow={canUseImageInWorkflow}
+                        onCapture={(action) => {
+                          if (!activeSource) return;
+                          const v = videoRef.current;
+                          if (v && !v.paused) v.pause();
+                          const tNow = v ? v.currentTime : currentTime;
+                          void handleCaptureFrame({ source: activeSource, timeS: tNow }, action);
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={!canSplitClip}
+                        onClick={splitCurrentTrimAtPlayhead}
+                        title={t.editorSplitHint}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg-elev px-2 py-1.5 text-[11px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-35"
+                      >
+                        <ScissorsLineDashed size={12} />
+                        <span className="hidden sm:inline">{t.editorSplitAtPlayhead}</span>
                       </button>
 
                       <button
@@ -1963,6 +2211,21 @@ export default function VideoEditorView({
                       >
                         <FolderOpen size={11} />
                         {t.editorRevealFile}
+                      </button>
+                    )}
+                    {canUseVideoInWorkflow && onUseFileAsInput && renderStatus.download_url && (
+                      <button
+                        type="button"
+                        disabled={sendingRenderedToWorkflow}
+                        onClick={() => void sendRenderedVideoToWorkflow()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-accent/60 bg-accent/20 px-2.5 py-1 text-[10.5px] font-semibold text-accent-hover transition-colors hover:bg-accent/30 disabled:opacity-50"
+                      >
+                        {sendingRenderedToWorkflow ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Sparkles size={11} />
+                        )}
+                        {t.editorUseVideoInWorkflow}
                       </button>
                     )}
                   </div>
