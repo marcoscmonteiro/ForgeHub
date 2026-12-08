@@ -1,10 +1,10 @@
 {
-  "id": "mmh3-director-native",
-  "name": "MiniMax H3 Director Native",
+  "id": "mmh3-director-legacy",
+  "name": "MiniMax H3 Director Legacy",
   "category": "MiniMax H3",
   "description": "Charsheet + one idea per line (segments) → multi-scene video with audio (Director timeline, server-side QwenVL autoprompting)",
   "handler": "mmh3",
-  "remote_file": "MiniMaxH3-Director-Native.json",
+  "remote_file": "MiniMaxH3-Director-Legacy.json",
   "endpoint_id": "",
   "outputs": [
     "video",
@@ -91,9 +91,10 @@
       "label": "Model preset",
       "type": "select",
       "target": "job",
-      "default": "prism_r2va_turbo",
+      "default": "[PRISM DMAD FL2VA R2VA] - prism_dmad_fl2va_r2va",
       "options": [
-        "prism_r2va_turbo"
+        "[PRISM DMAD FL2VA R2VA] - prism_dmad_fl2va_r2va",
+        "[TriPRISM DMAD FL2VA R2VA] - triprism_dmad_fl2va_r2va"
       ]
     },
     {
@@ -104,7 +105,6 @@
       "default": "none",
       "options": [
         "none",
-        "realism",
         "char_swap",
         "cinematic"
       ]
