@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     workflow_id TEXT NOT NULL,
     workflow_name TEXT NOT NULL DEFAULT '',
     endpoint_id TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT 'runpod',
     status TEXT NOT NULL,
     remote_status TEXT,
     created_at REAL NOT NULL,
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS batches (
     workflow_id TEXT NOT NULL,
     workflow_name TEXT NOT NULL DEFAULT '',
     endpoint_id TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT 'runpod',
     status TEXT NOT NULL,
     total_count INTEGER NOT NULL,
     submitted_count INTEGER NOT NULL DEFAULT 0,
@@ -240,6 +242,7 @@ _BATCH_SCALAR_FIELDS = {
     "workflow_id",
     "workflow_name",
     "endpoint_id",
+    "provider",
     "status",
     "total_count",
     "submitted_count",
@@ -265,6 +268,7 @@ _SCALAR_FIELDS = {
     "workflow_id",
     "workflow_name",
     "endpoint_id",
+    "provider",
     "status",
     "remote_status",
     "created_at",
@@ -708,6 +712,7 @@ def _row_to_record(row: sqlite3.Row, check_files: bool = True) -> JobRecord:
         workflow_id=row["workflow_id"],
         workflow_name=row["workflow_name"] or row["workflow_id"],
         endpoint_id=row["endpoint_id"] or "",
+        provider=(row["provider"] if "provider" in row.keys() else None) or "runpod",
         status=row["status"],
         remote_status=row["remote_status"],
         created_at=float(row["created_at"]),
@@ -741,6 +746,7 @@ def _row_to_batch(row: sqlite3.Row, include_request: bool = False) -> BatchRecor
         workflow_id=row["workflow_id"],
         workflow_name=row["workflow_name"] or row["workflow_id"],
         endpoint_id=row["endpoint_id"] or "",
+        provider=(row["provider"] if "provider" in row.keys() else None) or "runpod",
         status=row["status"],
         total_count=int(row["total_count"]),
         submitted_count=int(row["submitted_count"] or 0),
@@ -786,9 +792,13 @@ class JobStore:
                 ("batch_id", "TEXT"),
                 ("batch_index", "INTEGER"),
                 ("batch_total", "INTEGER"),
+                ("provider", "TEXT NOT NULL DEFAULT 'runpod'"),
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}")
+            batch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)").fetchall()}
+            if "provider" not in batch_cols:
+                conn.execute("ALTER TABLE batches ADD COLUMN provider TEXT NOT NULL DEFAULT 'runpod'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id)")
             indexed = conn.execute(
                 "SELECT value FROM store_meta WHERE key = 'job_outputs_indexed'"
@@ -897,7 +907,7 @@ class JobStore:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO jobs (
-                        job_id, workflow_id, workflow_name, endpoint_id,
+                        job_id, workflow_id, workflow_name, endpoint_id, provider,
                         status, remote_status, created_at, started_at, finished_at,
                         elapsed_ms, delay_ms, execution_ms, download_ms, cost_usd, error,
                         parameters_json, parameters_expanded_json, inputs_json, texts_json,
@@ -905,7 +915,7 @@ class JobStore:
                         files_done, files_total, outputs_json,
                         batch_id, batch_index, batch_total
                     ) VALUES (
-                        ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
@@ -919,6 +929,7 @@ class JobStore:
                         record.workflow_id,
                         record.workflow_name or record.workflow_id,
                         record.endpoint_id,
+                        record.provider or "runpod",
                         record.status,
                         record.remote_status,
                         record.created_at,
@@ -1241,17 +1252,18 @@ class JobStore:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO batches (
-                        batch_id, workflow_id, workflow_name, endpoint_id,
+                        batch_id, workflow_id, workflow_name, endpoint_id, provider,
                         status, total_count, submitted_count, completed_count,
                         failed_count, cancelled_count, active_count, max_in_flight,
                         created_at, finished_at, error, request_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         batch.batch_id,
                         batch.workflow_id,
                         batch.workflow_name or batch.workflow_id,
                         batch.endpoint_id,
+                        batch.provider or "runpod",
                         batch.status,
                         batch.total_count,
                         batch.submitted_count,

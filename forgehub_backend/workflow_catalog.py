@@ -1,7 +1,9 @@
 """Workflow catalog: load and inspect ComfyUI API-format workflows."""
 
 import json
+import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -126,13 +128,33 @@ def load_workflow(path: Path) -> dict[str, Any]:
     raise ValueError(f"Workflow file {path} does not contain a JSON object")
 
 
-def load_meta(path: Path, workflow: dict[str, Any] | None = None, base_dir: Path | None = None) -> WorkflowMeta:
+def _write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def load_meta(
+    path: Path,
+    workflow: dict[str, Any] | None = None,
+    base_dir: Path | None = None,
+    *,
+    is_custom: bool = False,
+) -> WorkflowMeta:
     meta_path = path.with_suffix(".meta.json")
     if meta_path.exists():
         with open(meta_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         meta = WorkflowMeta(**raw)
-        meta.requires_endpoint = "endpoint_id" in raw or "endpoint_name" in raw
+        meta.is_custom = is_custom or bool(raw.get("is_custom", False))
+        if "requires_endpoint" in raw:
+            meta.requires_endpoint = bool(raw["requires_endpoint"]) and (meta.provider != "comfy_cloud")
+        else:
+            meta.requires_endpoint = (meta.provider != "comfy_cloud") and ("endpoint_id" in raw or "endpoint_name" in raw)
         if workflow is not None and not _is_api_format(workflow) and not raw.get("public_endpoint"):
             meta.format = "ui"
         return meta
@@ -163,47 +185,182 @@ def load_meta(path: Path, workflow: dict[str, Any] | None = None, base_dir: Path
         parameters=parameters,
         outputs=outputs,
         format="api" if is_api else "ui",
+        is_custom=is_custom,
     )
 
 
 class WorkflowCatalog:
-    def __init__(self, directory: Path | None = None):
+    def __init__(self, directory: Path | None = None, custom_directory: Path | None = None):
         self.directory = directory
+        self.custom_directory = custom_directory
 
     def _dir(self) -> Path:
         # Resolved per call: the startup workflow sync repoints
         # SETTINGS.workflow_dir when the synced copy lands.
         return self.directory or SETTINGS.workflow_dir
 
+    def _custom_dir(self) -> Path | None:
+        if self.custom_directory is not None:
+            return self.custom_directory
+        if self.directory is not None:
+            return None
+        return SETTINGS.custom_workflows_dir
+
+    def _scan_roots(self) -> list[tuple[Path, bool]]:
+        roots: list[tuple[Path, bool]] = [(self._dir(), False)]
+        custom_dir = self._custom_dir()
+        if custom_dir is not None:
+            roots.append((custom_dir, True))
+        return roots
+
     def list_workflows(self) -> list[WorkflowMeta]:
-        results = []
-        directory = self._dir()
-        if not directory.exists():
-            return results
-        for path in sorted(directory.rglob("*.json")):
-            if path.name.endswith(".meta.json"):
+        results: list[WorkflowMeta] = []
+        seen_ids: set[str] = set()
+        for directory, is_custom in self._scan_roots():
+            if not directory.exists():
                 continue
-            try:
-                workflow = load_workflow(path)
-                meta = load_meta(path, workflow, directory)
-                if meta.requires_endpoint and not meta.endpoint_id and not meta.endpoint_name:
-                    continue  # dedicated endpoint not configured yet
-                results.append(meta)
-            except Exception as exc:
-                print(f"[ForgeHub] Failed to load workflow {path}: {exc}")
+            for path in sorted(directory.rglob("*.json")):
+                if path.name.endswith(".meta.json"):
+                    continue
+                try:
+                    workflow = load_workflow(path)
+                    meta = load_meta(path, workflow, directory, is_custom=is_custom)
+                    if (
+                        meta.provider != "comfy_cloud"
+                        and meta.requires_endpoint
+                        and not meta.endpoint_id
+                        and not meta.endpoint_name
+                    ):
+                        continue  # dedicated endpoint not configured yet
+                    if meta.id in seen_ids:
+                        continue
+                    seen_ids.add(meta.id)
+                    results.append(meta)
+                except Exception as exc:
+                    print(f"[ForgeHub] Failed to load workflow {path}: {exc}")
         results.sort(key=lambda m: (m.order if m.order is not None else 9999, m.name.lower()))
         return results
 
-    def get_workflow(self, workflow_id: str) -> tuple[dict[str, Any], WorkflowMeta] | None:
-        directory = self._dir()
-        for path in directory.rglob("*.json"):
-            if path.name.endswith(".meta.json"):
+    def find_workflow_path(self, workflow_id: str) -> tuple[Path, dict[str, Any], WorkflowMeta, bool] | None:
+        # Search custom workflows first, then official synced workflows.
+        roots: list[tuple[Path, bool]] = []
+        custom_dir = self._custom_dir()
+        if custom_dir is not None:
+            roots.append((custom_dir, True))
+        roots.append((self._dir(), False))
+        for directory, is_custom in roots:
+            if not directory.exists():
                 continue
-            try:
-                workflow = load_workflow(path)
-                meta = load_meta(path, workflow, directory)
-                if meta.id == workflow_id or _slugify(path.stem) == workflow_id:
-                    return workflow, meta
-            except Exception:
-                continue
+            for path in sorted(directory.rglob("*.json")):
+                if path.name.endswith(".meta.json"):
+                    continue
+                try:
+                    workflow = load_workflow(path)
+                    meta = load_meta(path, workflow, directory, is_custom=is_custom)
+                    if meta.id == workflow_id or _slugify(path.stem) == workflow_id:
+                        return path, workflow, meta, is_custom
+                except Exception:
+                    continue
         return None
+
+    def get_workflow(self, workflow_id: str) -> tuple[dict[str, Any], WorkflowMeta] | None:
+        found = self.find_workflow_path(workflow_id)
+        if found is None:
+            return None
+        return found[1], found[2]
+
+    def save_custom_workflow(
+        self,
+        workflow: dict[str, Any],
+        meta: WorkflowMeta,
+        *,
+        overwrite: bool = False,
+    ) -> tuple[Path, WorkflowMeta]:
+        custom_root = self._custom_dir() or SETTINGS.custom_workflows_dir
+        subdir = "comfy-cloud" if meta.provider == "comfy_cloud" else "runpod"
+        slug = _slugify(meta.id or meta.name)
+        if not slug:
+            raise ValueError("Workflow id or name must contain alphanumeric characters")
+        if not overwrite and self.find_workflow_path(slug) is not None:
+            raise ValueError(f"Workflow '{slug}' already exists")
+        saved_meta = meta.model_copy(update={
+            "id": slug,
+            "is_custom": True,
+            "format": "api" if _is_api_format(workflow) else "ui",
+            "requires_endpoint": False if meta.provider == "comfy_cloud" else meta.requires_endpoint,
+        })
+        dest_dir = custom_root / subdir
+        wf_path = dest_dir / f"{slug}.json"
+        meta_path = dest_dir / f"{slug}.meta.json"
+        _write_json_atomic(wf_path, workflow)
+        _write_json_atomic(meta_path, saved_meta.model_dump(exclude_none=True))
+        return wf_path, saved_meta
+
+    def update_custom_workflow(
+        self,
+        workflow_id: str,
+        meta: WorkflowMeta,
+        workflow: dict[str, Any] | None = None,
+    ) -> tuple[Path, WorkflowMeta]:
+        found = self.find_workflow_path(workflow_id)
+        if found is None:
+            raise FileNotFoundError(f"Workflow '{workflow_id}' not found")
+        path, existing_wf, _, is_custom = found
+        if not is_custom:
+            raise PermissionError("Official RunPod workflows are read-only; clone to custom first.")
+        target_wf = workflow if workflow is not None else existing_wf
+        updated_meta = meta.model_copy(update={
+            "id": workflow_id,
+            "is_custom": True,
+            "format": "api" if _is_api_format(target_wf) else "ui",
+            "requires_endpoint": False if meta.provider == "comfy_cloud" else meta.requires_endpoint,
+        })
+        if workflow is not None:
+            _write_json_atomic(path, workflow)
+        _write_json_atomic(path.with_suffix(".meta.json"), updated_meta.model_dump(exclude_none=True))
+        return path, updated_meta
+
+    def delete_custom_workflow(self, workflow_id: str) -> WorkflowMeta:
+        found = self.find_workflow_path(workflow_id)
+        if found is None:
+            raise FileNotFoundError(f"Workflow '{workflow_id}' not found")
+        path, _, meta, is_custom = found
+        if not is_custom:
+            raise PermissionError("Official RunPod workflows cannot be deleted.")
+        path.unlink(missing_ok=True)
+        path.with_suffix(".meta.json").unlink(missing_ok=True)
+        return meta
+
+    def clone_workflow(
+        self,
+        source_id: str,
+        *,
+        new_name: str = "",
+        new_id: str = "",
+    ) -> tuple[dict[str, Any], WorkflowMeta]:
+        found = self.get_workflow(source_id)
+        if found is None:
+            raise FileNotFoundError(f"Workflow '{source_id}' not found")
+        workflow, src_meta = found
+        if new_id.strip():
+            slug = _slugify(new_id)
+            if not slug:
+                raise ValueError("Invalid workflow id")
+            if self.find_workflow_path(slug) is not None:
+                raise ValueError(f"Workflow '{slug}' already exists")
+        else:
+            base_slug = f"{src_meta.id}-custom"
+            slug = base_slug
+            idx = 2
+            while self.find_workflow_path(slug) is not None:
+                slug = f"{base_slug}-{idx}"
+                idx += 1
+        cloned_meta = src_meta.model_copy(update={
+            "id": slug,
+            "name": new_name.strip() or f"{src_meta.name} (Custom)",
+            "is_custom": True,
+            "base_workflow_id": src_meta.id,
+            "remote_source_path": "",
+        })
+        _, saved_meta = self.save_custom_workflow(workflow, cloned_meta, overwrite=True)
+        return workflow, saved_meta

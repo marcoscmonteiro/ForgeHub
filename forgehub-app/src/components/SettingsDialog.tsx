@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Cloud,
   FolderOpen,
   HardDrive,
   MessageSquare,
@@ -28,7 +29,7 @@ import RunpodConcurrencyCard from "./settings/RunpodConcurrencyCard";
 import StorageCleanupModal from "./settings/StorageCleanupModal";
 import { Badge, Button, Label, Select, TextInput, Toggle } from "./ui";
 
-export type SettingsSection = "local" | "storage" | "runpod" | "llm";
+export type SettingsSection = "local" | "storage" | "runpod" | "comfy_cloud" | "llm";
 
 const LLM_SERVICES = [
   { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
@@ -50,6 +51,7 @@ const KEY_URLS: Record<string, string> = {
 
 interface SavedSnapshot {
   endpointId: string;
+  comfyCloudBaseUrl: string;
   llmUrl: string;
   llmModel: string;
   enhancerDefaultEngine: EnhancerEngine;
@@ -120,6 +122,11 @@ export default function SettingsDialog({
   const [endpointId, setEndpointId] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [keySet, setKeySet] = useState(false);
+  const [comfyCloudKey, setComfyCloudKey] = useState("");
+  const [comfyCloudKeySet, setComfyCloudKeySet] = useState(false);
+  const [comfyCloudBaseUrl, setComfyCloudBaseUrl] = useState("https://cloud.comfy.org");
+  const [comfyCloudTesting, setComfyCloudTesting] = useState(false);
+  const [comfyCloudMsg, setComfyCloudMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [service, setService] = useState("openrouter");
   const [llmUrl, setLlmUrl] = useState("");
   const [llmModel, setLlmModel] = useState("");
@@ -159,6 +166,7 @@ export default function SettingsDialog({
 
   const [savedSnapshot, setSavedSnapshot] = useState<SavedSnapshot>({
     endpointId: "",
+    comfyCloudBaseUrl: "https://cloud.comfy.org",
     llmUrl: "",
     llmModel: "",
     enhancerDefaultEngine: "qwenvl",
@@ -337,6 +345,11 @@ export default function SettingsDialog({
     setEndpointId(s.runpod_endpoint_id);
     setKeySet(s.runpod_api_key_set);
     setApiKey("");
+    const loadedComfyUrl = (s.comfy_cloud_base_url || "https://cloud.comfy.org").trim();
+    setComfyCloudKeySet(Boolean(s.comfy_cloud_api_key_set));
+    setComfyCloudKey("");
+    setComfyCloudBaseUrl(loadedComfyUrl);
+    setComfyCloudMsg(null);
     const svc = LLM_SERVICES.find((x) => x.url === s.chat_llm_url);
     const defSvc = LLM_SERVICES.find((x) => x.id === "runpod-glm")!;
     const resolvedLlmUrl = s.chat_llm_url || defSvc.url;
@@ -366,6 +379,7 @@ export default function SettingsDialog({
     setWorkersErr("");
     setSavedSnapshot({
       endpointId: s.runpod_endpoint_id,
+      comfyCloudBaseUrl: loadedComfyUrl,
       llmUrl: resolvedLlmUrl,
       llmModel: s.chat_llm_model,
       enhancerDefaultEngine: loadedDefaultEngine,
@@ -638,6 +652,10 @@ export default function SettingsDialog({
     batchConcurrency !== savedSnapshot.batchConcurrency ||
     Boolean(apiKey || s3AccessId || s3AccessSecret);
 
+  const comfyCloudDirty =
+    comfyCloudBaseUrl.trim() !== savedSnapshot.comfyCloudBaseUrl ||
+    Boolean(comfyCloudKey);
+
   const llmDirty =
     llmUrl !== savedSnapshot.llmUrl ||
     llmModel !== savedSnapshot.llmModel ||
@@ -645,7 +663,7 @@ export default function SettingsDialog({
     enhancerSendImages !== savedSnapshot.enhancerSendImages ||
     Boolean(llmKey);
 
-  const hasPendingBackendChanges = runpodDirty || llmDirty;
+  const hasPendingBackendChanges = runpodDirty || comfyCloudDirty || llmDirty;
 
   const navGroups: Array<{
     title: string;
@@ -688,6 +706,16 @@ export default function SettingsDialog({
                 : null,
         },
         {
+          id: "comfy_cloud",
+          label: t.settingsTabComfyCloud,
+          icon: <Cloud size={14} />,
+          dotTone: comfyCloudDirty
+            ? "accent"
+            : comfyCloudKeySet
+              ? "success"
+              : null,
+        },
+        {
           id: "llm",
           label: t.settingsTabLlm,
           icon: <MessageSquare size={14} />,
@@ -714,6 +742,8 @@ export default function SettingsDialog({
       const s = await client.saveSettings({
         runpod_endpoint_id: endpointId || undefined,
         runpod_api_key: apiKey || undefined,
+        comfy_cloud_api_key: comfyCloudKey || undefined,
+        comfy_cloud_base_url: comfyCloudBaseUrl.trim() || undefined,
         chat_llm_url: llmUrl,
         chat_llm_model: llmModel,
         chat_llm_key: llmKey || undefined,
@@ -726,15 +756,20 @@ export default function SettingsDialog({
         batch_concurrency: safeConc,
       });
       setKeySet(s.runpod_api_key_set);
+      setComfyCloudKeySet(Boolean(s.comfy_cloud_api_key_set));
       setLlmKeySet(s.chat_llm_key_set);
       setS3IdSet(s.runpod_s3_access_id_set);
       setS3SecretSet(s.runpod_s3_access_secret_set);
       setApiKey("");
+      setComfyCloudKey("");
       setLlmKey("");
       setS3AccessId("");
       setS3AccessSecret("");
+      const savedComfyUrl = (s.comfy_cloud_base_url || "https://cloud.comfy.org").trim();
+      setComfyCloudBaseUrl(savedComfyUrl);
       setSavedSnapshot({
         endpointId: s.runpod_endpoint_id,
+        comfyCloudBaseUrl: savedComfyUrl,
         llmUrl,
         llmModel,
         enhancerDefaultEngine,
@@ -1361,6 +1396,110 @@ export default function SettingsDialog({
                     </div>
                   </div>
                   {s3DetectMsg && <div className="text-[10px] text-muted">{s3DetectMsg}</div>}
+                </div>
+              </div>
+            )}
+
+            {activeSection === "comfy_cloud" && (
+              <div className="space-y-4">
+                <div className="space-y-3 rounded-xl border border-border bg-bg-elev/40 p-4">
+                  <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+                    <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-md border border-accent/40 bg-accent/15 text-accent">
+                        <Cloud size={11} />
+                      </span>
+                      {t.comfyCloudTitle}
+                    </div>
+                    <Badge tone={comfyCloudKeySet || comfyCloudKey ? "success" : "warning"}>
+                      {comfyCloudKeySet || comfyCloudKey ? t.settingsStatusConfigured : t.settingsStatusKeyMissing}
+                    </Badge>
+                  </div>
+
+                  <div>
+                    <Label>
+                      {t.apiKey}{" "}
+                      {comfyCloudKeySet && <span className="normal-case text-accent">{t.apiKeySet}</span>}
+                    </Label>
+                    <TextInput
+                      type="password"
+                      value={comfyCloudKey}
+                      onChange={(e) => {
+                        setComfyCloudKey(e.target.value.trim());
+                        setComfyCloudMsg(null);
+                      }}
+                      placeholder="comfyui_…"
+                      className="mb-1 font-mono"
+                    />
+                    <div className="text-[11px]">
+                      <a
+                        href="https://platform.comfy.org/profile/api-keys"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-accent hover:underline"
+                      >
+                        {t.comfyCloudGetKey}
+                      </a>
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label>{t.comfyCloudBaseUrl}</Label>
+                    <TextInput
+                      value={comfyCloudBaseUrl}
+                      onChange={(e) => {
+                        setComfyCloudBaseUrl(e.target.value);
+                        setComfyCloudMsg(null);
+                      }}
+                      placeholder="https://cloud.comfy.org"
+                      className="font-mono"
+                    />
+                    <div className="mt-1 text-[10.5px] text-faint">{t.comfyCloudBaseUrlHint}</div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <Button
+                      variant="ghost"
+                      disabled={comfyCloudTesting || (!comfyCloudKey && !comfyCloudKeySet)}
+                      onClick={async () => {
+                        setComfyCloudTesting(true);
+                        setComfyCloudMsg(null);
+                        try {
+                          const res = await client.testComfyCloud({
+                            api_key: comfyCloudKey || undefined,
+                            base_url: comfyCloudBaseUrl.trim() || undefined,
+                          });
+                          const emailOrId =
+                            (res.user?.email as string) ||
+                            (res.user?.name as string) ||
+                            (res.user?.id as string) ||
+                            res.base_url;
+                          setComfyCloudMsg({
+                            ok: true,
+                            text: `${t.comfyCloudConnected}: ${emailOrId}`,
+                          });
+                        } catch (err) {
+                          setComfyCloudMsg({
+                            ok: false,
+                            text: extractApiError(err),
+                          });
+                        } finally {
+                          setComfyCloudTesting(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={12} className={comfyCloudTesting ? "animate-spin" : ""} />
+                      {comfyCloudTesting ? t.comfyCloudTesting : t.comfyCloudTestConn}
+                    </Button>
+                    {comfyCloudMsg && (
+                      <span
+                        className={`text-[11px] ${
+                          comfyCloudMsg.ok ? "text-success" : "text-danger"
+                        }`}
+                      >
+                        {comfyCloudMsg.text}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

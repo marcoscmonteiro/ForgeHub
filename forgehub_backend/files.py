@@ -252,6 +252,7 @@ def save_output_url(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[int, int | None], None] | None = None,
     meta: dict | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Path:
     """Stream an output URL (S3 offload or HTTP) to a hidden temp file, then commit atomically."""
     host = urllib.parse.urlparse(url).netloc
@@ -260,7 +261,8 @@ def save_output_url(
         region = SETTINGS.runpod_s3_region or SETTINGS.runpod_s3_datacenter.lower() or "us-east-1"
         req = _sigv4_request(url, SETTINGS.runpod_s3_access_id, SETTINGS.runpod_s3_access_secret, region)
     else:
-        req = urllib.request.Request(url, headers={"User-Agent": "forgehub"})
+        req_headers = {"User-Agent": "forgehub", **(headers or {})}
+        req = urllib.request.Request(url, headers=req_headers)
 
     target_dir = _output_dir(subfolder)
     tmp_path = _new_temp_output(target_dir, filename)
@@ -647,6 +649,15 @@ def read_uploaded_b64(filename: str) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"Upload not found: {filename}")
     return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def read_uploaded_bytes(filename: str) -> tuple[bytes, str]:
+    """Return raw bytes and safe filename for a stored upload."""
+    safe = _safe_filename(filename)
+    path = (SETTINGS.storage_dir / "uploads" / safe).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Upload not found: {filename}")
+    return path.read_bytes(), safe
 
 
 def output_path(filename: str, subfolder: str = "", type_: str = "output") -> Path:

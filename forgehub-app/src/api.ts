@@ -3,10 +3,15 @@ export interface WorkflowParam {
   label?: string;
   type?: string; // text | int | float | select | images | video
   target?: string; // "job" | "node:<id>:<widget>"
+  widget?: string; // aspect_ratio | searchable_select | chips | toggle | textarea | wildcard_textarea | input | select
+  section?: string; // Prompt | Generation | Post-processing | Parameters
   options?: string[];
   max?: number;
   default?: unknown;
   wildcard_prefix?: string;
+  prepend?: boolean;
+  splits?: string[];
+  cast?: "int" | "float" | string;
   parent?: string;
 }
 
@@ -21,6 +26,89 @@ export interface Workflow {
   handler?: string;
   public_endpoint?: boolean;
   price_hint?: string;
+  order?: number | null;
+  endpoint_id?: string;
+  endpoint_name?: string;
+  bypass_groups?: Record<string, string[]>;
+  provider?: "runpod" | "comfy_cloud";
+  comfy_cloud_url?: string;
+  remote_source_path?: string;
+  base_workflow_id?: string;
+  is_custom?: boolean;
+}
+
+export interface ComfyCloudRemoteWorkflow {
+  path: string;
+  name: string;
+  size?: number;
+  modified?: number;
+  imported: boolean;
+  local_workflow_id?: string | null;
+}
+
+export interface InspectedWidget {
+  node_id: string;
+  widget: string;
+  key: string;
+  target: string;
+  label: string;
+  type: string;
+  display_widget?: string;
+  section?: string;
+  default: unknown;
+  options?: string[];
+  max?: number;
+  recommended: boolean;
+  is_media: boolean;
+}
+
+export interface InspectedNode {
+  node_id: string;
+  class_type: string;
+  title: string;
+  widgets: InspectedWidget[];
+}
+
+export interface InspectWorkflowResult {
+  format: string;
+  was_converted: boolean;
+  warnings: string[];
+  api_graph: Record<string, unknown>;
+  nodes: InspectedNode[];
+  draft_meta: Workflow;
+  existing_meta?: Workflow;
+}
+
+export interface SyncWorkflowResult {
+  merged_meta: Workflow;
+  api_graph: Record<string, unknown>;
+  nodes: InspectedNode[];
+  orphaned_parameters: WorkflowParam[];
+  new_recommended_parameters: WorkflowParam[];
+  warnings: string[];
+  saved: boolean;
+}
+
+export interface WorkflowValidationIssue {
+  severity: "error" | "warning" | "info";
+  code: string;
+  message: string;
+  param_index?: number | null;
+  param_key?: string | null;
+  fixable?: boolean;
+  fix?: Record<string, unknown> | null;
+}
+
+export interface WorkflowValidationResult {
+  valid: boolean;
+  has_errors: boolean;
+  has_warnings: boolean;
+  summary: {
+    errors: number;
+    warnings: number;
+    infos: number;
+  };
+  issues: WorkflowValidationIssue[];
 }
 
 export interface UpdateInfo {
@@ -314,6 +402,8 @@ export type DataDirSource = "default" | "config" | "cli" | "env" | "fallback";
 export interface ForgeHubSettings {
   runpod_endpoint_id: string;
   runpod_api_key_set: boolean;
+  comfy_cloud_api_key_set?: boolean;
+  comfy_cloud_base_url?: string;
   chat_base_url?: string;
   chat_llm_url: string;
   chat_llm_model: string;
@@ -858,6 +948,8 @@ export class ForgeHubClient {
   async saveSettings(
     body: Partial<ForgeHubSettings> & {
       runpod_api_key?: string;
+      comfy_cloud_api_key?: string;
+      comfy_cloud_base_url?: string;
       chat_llm_key?: string;
       runpod_s3_access_id?: string;
       runpod_s3_access_secret?: string;
@@ -872,6 +964,131 @@ export class ForgeHubClient {
       this.dataDirGeneration = s.data_dir_generation;
     }
     return s;
+  }
+
+  async testComfyCloud(body?: {
+    api_key?: string;
+    base_url?: string;
+  }): Promise<{ ok: boolean; base_url: string; user?: Record<string, unknown> }> {
+    return this.request<{ ok: boolean; base_url: string; user?: Record<string, unknown> }>(
+      "/comfy-cloud/test",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      },
+    );
+  }
+
+  async listComfyCloudWorkflows(directory = "workflows/"): Promise<{ workflows: ComfyCloudRemoteWorkflow[] }> {
+    const qs = new URLSearchParams({ directory });
+    return this.request<{ workflows: ComfyCloudRemoteWorkflow[] }>(`/comfy-cloud/workflows?${qs}`);
+  }
+
+  async downloadComfyCloudWorkflow(path: string, fetchObjectInfo = true): Promise<InspectWorkflowResult> {
+    return this.request<InspectWorkflowResult>("/comfy-cloud/workflows/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, fetch_object_info: fetchObjectInfo }),
+    });
+  }
+
+  async syncComfyCloudWorkflow(workflowId: string, apply = false): Promise<SyncWorkflowResult> {
+    return this.request<SyncWorkflowResult>(
+      `/comfy-cloud/workflows/${encodeURIComponent(workflowId)}/sync`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply }),
+      },
+    );
+  }
+
+  async deleteComfyCloudRemoteWorkflow(path: string): Promise<{ deleted: boolean; path: string }> {
+    return this.request<{ deleted: boolean; path: string }>("/comfy-cloud/workflows/remote", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  async inspectWorkflow(body: {
+    workflow: Record<string, unknown>;
+    provider: "runpod" | "comfy_cloud";
+    name?: string;
+    remote_source_path?: string;
+    use_comfy_object_info?: boolean;
+  }): Promise<InspectWorkflowResult> {
+    return this.request<InspectWorkflowResult>("/workflows/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async validateWorkflow(body: {
+    workflow: Record<string, unknown>;
+    meta: Record<string, unknown>;
+  }): Promise<WorkflowValidationResult> {
+    return this.request<WorkflowValidationResult>("/workflows/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async inspectExistingWorkflow(workflowId: string): Promise<InspectWorkflowResult> {
+    return this.request<InspectWorkflowResult>(
+      `/workflows/${encodeURIComponent(workflowId)}/inspect`,
+    );
+  }
+
+  async cloneWorkflow(
+    workflowId: string,
+    body?: { name?: string; id?: string },
+  ): Promise<{ workflow: Record<string, unknown>; meta: Workflow }> {
+    return this.request<{ workflow: Record<string, unknown>; meta: Workflow }>(
+      `/workflows/${encodeURIComponent(workflowId)}/clone`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      },
+    );
+  }
+
+  async createCustomWorkflow(body: {
+    workflow: Record<string, unknown>;
+    meta: Record<string, unknown>;
+    overwrite?: boolean;
+  }): Promise<Workflow> {
+    return this.request<Workflow>("/workflows/custom", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async updateCustomWorkflow(
+    workflowId: string,
+    body: { meta: Record<string, unknown>; workflow?: Record<string, unknown> },
+  ): Promise<Workflow> {
+    return this.request<Workflow>(`/workflows/custom/${encodeURIComponent(workflowId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async deleteCustomWorkflow(
+    workflowId: string,
+    deleteRemote = false,
+  ): Promise<{ deleted: boolean; workflow_id: string; remote_deleted: boolean }> {
+    const qs = new URLSearchParams({ delete_remote: deleteRemote ? "true" : "false" });
+    return this.request<{ deleted: boolean; workflow_id: string; remote_deleted: boolean }>(
+      `/workflows/custom/${encodeURIComponent(workflowId)}?${qs}`,
+      { method: "DELETE" },
+    );
   }
 
   async setDataDir(dataDir: string, opts?: { copySettings?: boolean }): Promise<ForgeHubSettings> {

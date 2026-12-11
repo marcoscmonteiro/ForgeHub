@@ -10,6 +10,13 @@ class WorkflowParameter(BaseModel):
     label: str = ""
     type: str = "text"  # text | int | float | select | images | video
     target: str = "job"  # "job" | "node:<id>:<widget>" | "prompt" (appended to prompt)
+    widget: str | None = None  # optional display control override (aspect_ratio, searchable_select, chips, toggle, textarea, wildcard_textarea, input, select)
+    section: str | None = None  # optional form section override (Prompt, Generation, Post-processing, Parameters)
+    wildcard_prefix: str | None = None
+    prepend: bool | None = None
+    splits: list[str] = Field(default_factory=list)
+    cast: str | None = None  # optional "int" | "float"
+    parent: str | None = None
     options: list[str] = Field(default_factory=list)
     max: int | None = None
     default: Any = None
@@ -33,6 +40,11 @@ class WorkflowMeta(BaseModel):
     price_hint: str = ""  # static per-use price shown in UI (PEs bill fixed prices, not GPU time)
     order: int | None = None  # sort weight inside the sidebar group (lower first)
     bypass_groups: dict[str, list[str]] = Field(default_factory=dict)  # group name → node ids removed when enable_<name>="off"
+    provider: Literal["runpod", "comfy_cloud"] = "runpod"
+    comfy_cloud_url: str = ""
+    remote_source_path: str = ""
+    base_workflow_id: str = ""
+    is_custom: bool = False
 
 
 class WorkflowListResponse(BaseModel):
@@ -324,6 +336,7 @@ class JobRecord(BaseModel):
     workflow_id: str
     workflow_name: str = ""
     endpoint_id: str = ""
+    provider: str = "runpod"
     status: str  # queued | in_progress | downloading | success | error | cancelled
     remote_status: str | None = None
     created_at: float
@@ -360,6 +373,7 @@ class BatchRecord(BaseModel):
     workflow_id: str
     workflow_name: str = ""
     endpoint_id: str = ""
+    provider: str = "runpod"
     status: str  # running | completed | cancelled | error
     total_count: int
     submitted_count: int = 0

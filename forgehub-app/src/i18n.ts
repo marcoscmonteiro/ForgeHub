@@ -200,6 +200,14 @@ export interface Translations {
   settingsTabLocal: string;
   settingsTabStorage: string;
   settingsTabRunpod: string;
+  settingsTabComfyCloud: string;
+  comfyCloudTitle: string;
+  comfyCloudBaseUrl: string;
+  comfyCloudBaseUrlHint: string;
+  comfyCloudTestConn: string;
+  comfyCloudTesting: string;
+  comfyCloudConnected: string;
+  comfyCloudGetKey: string;
   settingsTabLlm: string;
   settingsUnsavedChanges: string;
   settingsLocalAutoSaved: string;
@@ -466,6 +474,61 @@ export interface Translations {
 
   // Video Editor
   modeEditor: string;
+  modeStudio: string;
+  studioEditMeta: string;
+  studioCloneToCustom: string;
+  studioTabCustom: string;
+  studioTabClone: string;
+  studioTabComfy: string;
+  studioTabImport: string;
+  studioSave: string;
+  studioSaveAndRun: string;
+  studioSync: string;
+  studioDelete: string;
+  studioDeleteRemoteConfirm: string;
+  studioNodesTitle: string;
+  studioParamsTitle: string;
+  studioPreviewTitle: string;
+  studioJsonMode: string;
+  studioVisualMode: string;
+  studioNoSelection: string;
+  studioDownloadAndEdit: string;
+  studioImportedBadge: string;
+  studioDropJsonHint: string;
+  studioWidgetLabel: string;
+  studioSectionLabel: string;
+  studioSetPrimaryPrompt: string;
+  studioPrimaryPromptBadge: string;
+  studioSearchOptionsPlaceholder: string;
+  studioWildcardPrefix: string;
+  studioMaxImages: string;
+  studioParentToggle: string;
+  studioAdvancedParam: string;
+  studioPrependPrompt: string;
+  studioCastType: string;
+  studioSplits: string;
+  studioAddParam: string;
+  studioAddPromptModifier: string;
+  studioAddResolutionSplit: string;
+  studioAddCustomParam: string;
+  studioBypassGroups: string;
+  studioAddBypassGroup: string;
+  studioCreateBypassToggle: string;
+  studioMoreWorkflowMeta: string;
+  studioDragToReorder: string;
+  studioStandardKeys: string;
+  studioValidate: string;
+  studioValidationPassed: string;
+  studioValidationErrors: string;
+  studioValidationWarnings: string;
+  studioValidationInfos: string;
+  studioAutoFix: string;
+  studioAutoFixAll: string;
+  studioJumpToCard: string;
+  studioSaveAnyway: string;
+  studioReviewIssues: string;
+  studioSaveValidationTitle: string;
+  studioSeedRandomHint: string;
   editorTitle: string;
   editorSources: string;
   editorAddFromOutputs: string;
@@ -924,6 +987,14 @@ export const translations: Record<Language, Translations> = {
     settingsTabLocal: "Visual & Interface",
     settingsTabStorage: "Storage & Data",
     settingsTabRunpod: "RunPod & S3",
+    settingsTabComfyCloud: "Comfy Cloud",
+    comfyCloudTitle: "Comfy Cloud (cloud.comfy.org)",
+    comfyCloudBaseUrl: "Base URL",
+    comfyCloudBaseUrlHint: "Default: https://cloud.comfy.org (or a Comfy API Deployment URL).",
+    comfyCloudTestConn: "Test connection",
+    comfyCloudTesting: "Testing…",
+    comfyCloudConnected: "Connected",
+    comfyCloudGetKey: "Manage Comfy Cloud API keys",
     settingsTabLlm: "Prompt Assist (LLM)",
     settingsUnsavedChanges: "Unsaved remote/backend changes",
     settingsLocalAutoSaved: "Local preferences apply automatically",
@@ -1176,6 +1247,61 @@ export const translations: Record<Language, Translations> = {
     libraryExcludeFavoritesChip: "Non-favorites only",
 
     modeEditor: "Editor",
+    modeStudio: "Studio",
+    studioEditMeta: "Edit in Studio (.meta)",
+    studioCloneToCustom: "Clone to Custom",
+    studioTabCustom: "Custom",
+    studioTabClone: "Clone RunPod",
+    studioTabComfy: "Comfy.org",
+    studioTabImport: "Import JSON",
+    studioSave: "Save",
+    studioSaveAndRun: "Save & Open",
+    studioSync: "Sync from Comfy.org",
+    studioDelete: "Delete",
+    studioDeleteRemoteConfirm: "Also delete remote workflow on Comfy.org",
+    studioNodesTitle: "Graph Nodes",
+    studioParamsTitle: "Form & Parameters (.meta)",
+    studioPreviewTitle: "Live Preview",
+    studioJsonMode: "JSON",
+    studioVisualMode: "Visual",
+    studioNoSelection: "Select a custom workflow, clone an official RunPod recipe, download from Comfy.org, or import an API JSON file.",
+    studioDownloadAndEdit: "Download & Edit",
+    studioImportedBadge: "Imported",
+    studioDropJsonHint: "Drop a ComfyUI API JSON file here or click to browse",
+    studioWidgetLabel: "Display Widget",
+    studioSectionLabel: "Section",
+    studioSetPrimaryPrompt: "Set as Primary Prompt",
+    studioPrimaryPromptBadge: "Primary Prompt",
+    studioSearchOptionsPlaceholder: "Search options…",
+    studioWildcardPrefix: "Wildcard prefix",
+    studioMaxImages: "Max images",
+    studioParentToggle: "Parent toggle (optional)",
+    studioAdvancedParam: "Advanced (key / target / cast / splits)",
+    studioPrependPrompt: "Prepend before main prompt",
+    studioCastType: "Cast value",
+    studioSplits: "Split WxH into targets (comma-separated)",
+    studioAddParam: "+ Add parameter",
+    studioAddPromptModifier: "Prompt Modifier (Style / Camera)",
+    studioAddResolutionSplit: "Resolution Picker (splits WxH)",
+    studioAddCustomParam: "Custom Parameter",
+    studioBypassGroups: "Bypass Groups (optional toggles)",
+    studioAddBypassGroup: "Add group",
+    studioCreateBypassToggle: "Add toggle",
+    studioMoreWorkflowMeta: "More settings (tags, order, endpoint)",
+    studioDragToReorder: "Drag to reorder",
+    studioStandardKeys: "Standard keys",
+    studioValidate: "Validate",
+    studioValidationPassed: "Workflow valid — no issues found",
+    studioValidationErrors: "errors",
+    studioValidationWarnings: "warnings",
+    studioValidationInfos: "suggestions",
+    studioAutoFix: "Auto-fix",
+    studioAutoFixAll: "Auto-fix all",
+    studioJumpToCard: "Go to field",
+    studioSaveAnyway: "Save anyway",
+    studioReviewIssues: "Review & fix",
+    studioSaveValidationTitle: "Issues found before saving",
+    studioSeedRandomHint: "Use -1 for a random seed on each run",
     editorTitle: "Video Editor",
     editorSources: "Selected Clips",
     editorAddFromOutputs: "Add from Outputs",
@@ -1630,6 +1756,14 @@ export const translations: Record<Language, Translations> = {
     settingsTabLocal: "Aspetto e Interfaccia",
     settingsTabStorage: "Archiviazione e Dati",
     settingsTabRunpod: "RunPod e S3",
+    settingsTabComfyCloud: "Comfy Cloud",
+    comfyCloudTitle: "Comfy Cloud (cloud.comfy.org)",
+    comfyCloudBaseUrl: "URL base",
+    comfyCloudBaseUrlHint: "Predefinito: https://cloud.comfy.org (oppure URL di un Comfy API Deployment).",
+    comfyCloudTestConn: "Verifica connessione",
+    comfyCloudTesting: "Verifica…",
+    comfyCloudConnected: "Connesso",
+    comfyCloudGetKey: "Gestisci chiavi API Comfy Cloud",
     settingsTabLlm: "Assistente Prompt (LLM)",
     settingsUnsavedChanges: "Modifiche remote/backend non salvate",
     settingsLocalAutoSaved: "Le preferenze locali si applicano subito",
@@ -1882,6 +2016,61 @@ export const translations: Record<Language, Translations> = {
     libraryExcludeFavoritesChip: "Solo non preferiti",
 
     modeEditor: "Editor",
+    modeStudio: "Studio",
+    studioEditMeta: "Modifica in Studio (.meta)",
+    studioCloneToCustom: "Clona in Custom",
+    studioTabCustom: "Custom",
+    studioTabClone: "Clona RunPod",
+    studioTabComfy: "Comfy.org",
+    studioTabImport: "Importa JSON",
+    studioSave: "Salva",
+    studioSaveAndRun: "Salva e Apri",
+    studioSync: "Aggiorna da Comfy.org",
+    studioDelete: "Elimina",
+    studioDeleteRemoteConfirm: "Elimina anche il workflow remoto su Comfy.org",
+    studioNodesTitle: "Nodi del Grafo",
+    studioParamsTitle: "Modulo e Parametri (.meta)",
+    studioPreviewTitle: "Anteprima Live",
+    studioJsonMode: "JSON",
+    studioVisualMode: "Visuale",
+    studioNoSelection: "Seleziona un workflow custom, clona un workflow RunPod, scarica da Comfy.org o importa un JSON API.",
+    studioDownloadAndEdit: "Scarica e Modifica",
+    studioImportedBadge: "Importato",
+    studioDropJsonHint: "Trascina qui un file JSON API di ComfyUI o clicca per sfogliare",
+    studioWidgetLabel: "Controllo Visivo",
+    studioSectionLabel: "Sezione",
+    studioSetPrimaryPrompt: "Imposta come Prompt principale",
+    studioPrimaryPromptBadge: "Prompt Principale",
+    studioSearchOptionsPlaceholder: "Cerca opzioni…",
+    studioWildcardPrefix: "Prefisso wildcard",
+    studioMaxImages: "Max immagini",
+    studioParentToggle: "Toggle padre (opzionale)",
+    studioAdvancedParam: "Avanzate (key / target / cast / splits)",
+    studioPrependPrompt: "Anteponi al prompt principale",
+    studioCastType: "Converti valore",
+    studioSplits: "Dividi WxH nei target (separati da virgola)",
+    studioAddParam: "+ Aggiungi parametro",
+    studioAddPromptModifier: "Modificatore Prompt (Stile / Camera)",
+    studioAddResolutionSplit: "Selettore Risoluzione (split WxH)",
+    studioAddCustomParam: "Parametro Personalizzato",
+    studioBypassGroups: "Gruppi Bypass (toggle opzionali)",
+    studioAddBypassGroup: "Aggiungi gruppo",
+    studioCreateBypassToggle: "Aggiungi toggle",
+    studioMoreWorkflowMeta: "Altre impostazioni (tag, ordine, endpoint)",
+    studioDragToReorder: "Trascina per riordinare",
+    studioStandardKeys: "Chiavi standard",
+    studioValidate: "Valida",
+    studioValidationPassed: "Workflow valido — nessun problema trovato",
+    studioValidationErrors: "errori",
+    studioValidationWarnings: "avvisi",
+    studioValidationInfos: "suggerimenti",
+    studioAutoFix: "Correggi",
+    studioAutoFixAll: "Correggi tutto",
+    studioJumpToCard: "Vai al campo",
+    studioSaveAnyway: "Salva comunque",
+    studioReviewIssues: "Rivedi e correggi",
+    studioSaveValidationTitle: "Problemi trovati prima del salvataggio",
+    studioSeedRandomHint: "Usa -1 per un seed casuale a ogni esecuzione",
     editorTitle: "Editor Video",
     editorSources: "Clip selezionate",
     editorAddFromOutputs: "Aggiungi da Output",
@@ -2336,6 +2525,14 @@ export const translations: Record<Language, Translations> = {
     settingsTabLocal: "Visual e Interfaz",
     settingsTabStorage: "Almacenamiento y Datos",
     settingsTabRunpod: "RunPod y S3",
+    settingsTabComfyCloud: "Comfy Cloud",
+    comfyCloudTitle: "Comfy Cloud (cloud.comfy.org)",
+    comfyCloudBaseUrl: "URL base",
+    comfyCloudBaseUrlHint: "Predeterminado: https://cloud.comfy.org (o URL de un Comfy API Deployment).",
+    comfyCloudTestConn: "Probar conexión",
+    comfyCloudTesting: "Probando…",
+    comfyCloudConnected: "Conectado",
+    comfyCloudGetKey: "Administrar claves API de Comfy Cloud",
     settingsTabLlm: "Asistente Prompt (LLM)",
     settingsUnsavedChanges: "Cambios remotos/backend sin guardar",
     settingsLocalAutoSaved: "Las preferencias locales se aplican al instante",
@@ -2588,6 +2785,61 @@ export const translations: Record<Language, Translations> = {
     libraryExcludeFavoritesChip: "Solo no favoritos",
 
     modeEditor: "Editor",
+    modeStudio: "Studio",
+    studioEditMeta: "Editar en Studio (.meta)",
+    studioCloneToCustom: "Clonar a Custom",
+    studioTabCustom: "Custom",
+    studioTabClone: "Clonar RunPod",
+    studioTabComfy: "Comfy.org",
+    studioTabImport: "Importar JSON",
+    studioSave: "Guardar",
+    studioSaveAndRun: "Guardar y Abrir",
+    studioSync: "Sincronizar de Comfy.org",
+    studioDelete: "Eliminar",
+    studioDeleteRemoteConfirm: "Eliminar también el workflow remoto en Comfy.org",
+    studioNodesTitle: "Nodos del Grafo",
+    studioParamsTitle: "Formulario y Parámetros (.meta)",
+    studioPreviewTitle: "Vista Previa",
+    studioJsonMode: "JSON",
+    studioVisualMode: "Visual",
+    studioNoSelection: "Selecciona un workflow custom, clona uno de RunPod, descarga de Comfy.org o importa un JSON API.",
+    studioDownloadAndEdit: "Descargar y Editar",
+    studioImportedBadge: "Importado",
+    studioDropJsonHint: "Arrastra un JSON API de ComfyUI aquí o haz clic para elegir",
+    studioWidgetLabel: "Control Visual",
+    studioSectionLabel: "Sección",
+    studioSetPrimaryPrompt: "Fijar como Prompt principal",
+    studioPrimaryPromptBadge: "Prompt Principal",
+    studioSearchOptionsPlaceholder: "Buscar opciones…",
+    studioWildcardPrefix: "Prefijo wildcard",
+    studioMaxImages: "Máx. imágenes",
+    studioParentToggle: "Toggle padre (opcional)",
+    studioAdvancedParam: "Avanzado (key / target / cast / splits)",
+    studioPrependPrompt: "Anteponer al prompt principal",
+    studioCastType: "Convertir valor",
+    studioSplits: "Dividir WxH en destinos (separados por coma)",
+    studioAddParam: "+ Añadir parámetro",
+    studioAddPromptModifier: "Modificador de Prompt (Estilo / Cámara)",
+    studioAddResolutionSplit: "Selector de Resolución (split WxH)",
+    studioAddCustomParam: "Parámetro Personalizado",
+    studioBypassGroups: "Grupos Bypass (toggles opcionales)",
+    studioAddBypassGroup: "Añadir grupo",
+    studioCreateBypassToggle: "Añadir toggle",
+    studioMoreWorkflowMeta: "Más opciones (tags, orden, endpoint)",
+    studioDragToReorder: "Arrastrar para reordenar",
+    studioStandardKeys: "Claves estándar",
+    studioValidate: "Validar",
+    studioValidationPassed: "Workflow válido — no se encontraron problemas",
+    studioValidationErrors: "errores",
+    studioValidationWarnings: "advertencias",
+    studioValidationInfos: "sugerencias",
+    studioAutoFix: "Corregir",
+    studioAutoFixAll: "Corregir todo",
+    studioJumpToCard: "Ir al campo",
+    studioSaveAnyway: "Guardar de todos modos",
+    studioReviewIssues: "Revisar y corregir",
+    studioSaveValidationTitle: "Problemas encontrados antes de guardar",
+    studioSeedRandomHint: "Usa -1 para un seed aleatorio en cada ejecución",
     editorTitle: "Editor de Video",
     editorSources: "Clips seleccionados",
     editorAddFromOutputs: "Añadir desde Salidas",
@@ -3042,6 +3294,14 @@ export const translations: Record<Language, Translations> = {
     settingsTabLocal: "Visual e Interface",
     settingsTabStorage: "Armazenamento e Dados",
     settingsTabRunpod: "RunPod e S3",
+    settingsTabComfyCloud: "Comfy Cloud",
+    comfyCloudTitle: "Comfy Cloud (cloud.comfy.org)",
+    comfyCloudBaseUrl: "URL base",
+    comfyCloudBaseUrlHint: "Padrão: https://cloud.comfy.org (ou URL de um Comfy API Deployment).",
+    comfyCloudTestConn: "Testar conexão",
+    comfyCloudTesting: "Testando…",
+    comfyCloudConnected: "Conectado",
+    comfyCloudGetKey: "Gerenciar chaves API do Comfy Cloud",
     settingsTabLlm: "Assistente de Prompt (LLM)",
     settingsUnsavedChanges: "Alterações remotas/backend não salvas",
     settingsLocalAutoSaved: "Preferências locais são aplicadas automaticamente",
@@ -3294,6 +3554,61 @@ export const translations: Record<Language, Translations> = {
     libraryExcludeFavoritesChip: "Somente não favoritos",
 
     modeEditor: "Editor",
+    modeStudio: "Studio",
+    studioEditMeta: "Editar no Studio (.meta)",
+    studioCloneToCustom: "Clonar para Custom",
+    studioTabCustom: "Custom",
+    studioTabClone: "Clonar RunPod",
+    studioTabComfy: "Comfy.org",
+    studioTabImport: "Importar JSON",
+    studioSave: "Salvar",
+    studioSaveAndRun: "Salvar e Abrir",
+    studioSync: "Atualizar do Comfy.org",
+    studioDelete: "Excluir",
+    studioDeleteRemoteConfirm: "Excluir também o workflow remoto no Comfy.org",
+    studioNodesTitle: "Nós do Grafo",
+    studioParamsTitle: "Formulário e Parâmetros (.meta)",
+    studioPreviewTitle: "Preview ao Vivo",
+    studioJsonMode: "JSON",
+    studioVisualMode: "Visual",
+    studioNoSelection: "Selecione um workflow customizado, clone um oficial do RunPod, baixe do Comfy.org ou importe um JSON API.",
+    studioDownloadAndEdit: "Baixar e Editar",
+    studioImportedBadge: "Importado",
+    studioDropJsonHint: "Arraste um arquivo JSON API do ComfyUI aqui ou clique para selecionar",
+    studioWidgetLabel: "Controle Visual",
+    studioSectionLabel: "Seção",
+    studioSetPrimaryPrompt: "Definir como Prompt principal",
+    studioPrimaryPromptBadge: "Prompt Principal",
+    studioSearchOptionsPlaceholder: "Buscar opções…",
+    studioWildcardPrefix: "Prefixo de wildcard",
+    studioMaxImages: "Máx. de imagens",
+    studioParentToggle: "Toggle pai (opcional)",
+    studioAdvancedParam: "Avançado (key / target / cast / splits)",
+    studioPrependPrompt: "Inserir antes do prompt principal",
+    studioCastType: "Converter valor",
+    studioSplits: "Dividir WxH nos destinos (separados por vírgula)",
+    studioAddParam: "+ Adicionar parâmetro",
+    studioAddPromptModifier: "Modificador de Prompt (Estilo / Câmera)",
+    studioAddResolutionSplit: "Seletor de Resolução (split WxH)",
+    studioAddCustomParam: "Parâmetro Personalizado",
+    studioBypassGroups: "Grupos de Bypass (toggles opcionais)",
+    studioAddBypassGroup: "Adicionar grupo",
+    studioCreateBypassToggle: "Criar toggle",
+    studioMoreWorkflowMeta: "Mais configurações (tags, ordem, endpoint)",
+    studioDragToReorder: "Arraste para reordenar",
+    studioStandardKeys: "Chaves padrão",
+    studioValidate: "Validar",
+    studioValidationPassed: "Workflow válido — nenhum problema encontrado",
+    studioValidationErrors: "erros",
+    studioValidationWarnings: "avisos",
+    studioValidationInfos: "sugestões",
+    studioAutoFix: "Corrigir",
+    studioAutoFixAll: "Corrigir tudo",
+    studioJumpToCard: "Ir para card",
+    studioSaveAnyway: "Salvar mesmo assim",
+    studioReviewIssues: "Revisar e corrigir",
+    studioSaveValidationTitle: "Problemas encontrados antes de salvar",
+    studioSeedRandomHint: "Use -1 para gerar um seed aleatório a cada envio",
     editorTitle: "Editor de Vídeo",
     editorSources: "Vídeos Selecionados",
     editorAddFromOutputs: "Adicionar de Saídas",

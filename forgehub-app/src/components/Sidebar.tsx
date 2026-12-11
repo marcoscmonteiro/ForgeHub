@@ -135,7 +135,19 @@ export default function Sidebar({
                     onClick={() => onSelect(w.id)}
                     className="min-w-0 flex-1 py-2 pl-3 pr-1 text-left"
                   >
-                    <div className="truncate text-[13px] font-medium leading-tight">{w.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-tight">{w.name}</span>
+                      {w.provider === "comfy_cloud" && (
+                        <span className="shrink-0 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-0.2 text-[9px] font-semibold uppercase tracking-wide text-sky-300">
+                          Comfy
+                        </span>
+                      )}
+                      {w.is_custom && w.provider !== "comfy_cloud" && (
+                        <span className="shrink-0 rounded border border-accent/35 bg-accent/10 px-1 py-0.2 text-[9px] font-semibold uppercase tracking-wide text-accent-hover">
+                          Custom
+                        </span>
+                      )}
+                    </div>
                     {w.description && (
                       <div className="mt-0.5 line-clamp-1 text-[11px] text-faint">{w.description}</div>
                     )}

@@ -1,4 +1,4 @@
-import { AlertTriangle, Braces, Check, ChevronDown, ChevronUp, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Scissors, Settings, X } from "lucide-react";
+import { AlertTriangle, Braces, Check, ChevronDown, ChevronUp, Copy, Download, Eye, EyeOff, History, Images, Maximize2, MessageSquare, Music, Play, RotateCcw, Scissors, Settings, Wrench, X } from "lucide-react";
 import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BatchNotesMode,
@@ -33,6 +33,7 @@ import Sidebar from "./components/Sidebar";
 import WildcardManagerModal from "./components/wildcards/WildcardManagerModal";
 import RestoreProjectConfirmModal from "./components/editor/RestoreProjectConfirmModal";
 import VideoEditorView from "./components/editor/VideoEditorView";
+import WorkflowStudioView from "./components/studio/WorkflowStudioView";
 import {
   buildEditorProjectPayload,
   clamp,
@@ -510,6 +511,7 @@ export default function App() {
   previewKeyRef.current = previewKey;
   const [heroDims, setHeroDims] = useState<{ w: number; h: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [studioInitialWorkflowId, setStudioInitialWorkflowId] = useState<string | null>(null);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection | null>(null);
   const [chatEnabled, setChatEnabled] = useState(false);
   const [defaultEnhancerEngine, setDefaultEnhancerEngine] = useState<EnhancerEngine>("qwenvl");
@@ -1157,7 +1159,22 @@ export default function App() {
       return;
     }
 
-    if (appliedWfIdRef.current === selectedId) return;
+    if (appliedWfIdRef.current === selectedId) {
+      const defaults = buildWorkflowDefaults(workflow);
+      setValues((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(defaults)) {
+          if (next[k] === undefined) {
+            next[k] = v;
+            changed = true;
+          }
+        }
+        if (changed) writeDraft(selectedId, { values: next });
+        return changed ? next : prev;
+      });
+      return;
+    }
     appliedWfIdRef.current = selectedId;
     setRepeatInput("1");
 
@@ -1440,6 +1457,9 @@ export default function App() {
         } else if (e.key === "3") {
           e.preventDefault();
           setAppMode("editor");
+        } else if (e.key === "4") {
+          e.preventDefault();
+          setAppMode("studio");
         }
       }
     };
@@ -1915,6 +1935,41 @@ export default function App() {
     return m ? m[1].toLowerCase() : null;
   }
 
+  const refreshWorkflowsAfterStudio = useCallback(
+    async (selectId?: string, openInWorkflowsMode?: boolean) => {
+      try {
+        const list = await client.listWorkflows();
+        if (!mountedRef.current) return;
+        setWorkflows(list);
+        if (selectId && list.some((w) => w.id === selectId)) {
+          selectWorkflow(selectId);
+        }
+        if (openInWorkflowsMode) {
+          setAppMode("workflows");
+        }
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [client, selectWorkflow],
+  );
+
+  const openInStudio = (workflowId?: string) => {
+    setStudioInitialWorkflowId(workflowId ?? null);
+    setAppMode("studio");
+  };
+
+  const cloneAndOpenInStudio = async (workflowId: string) => {
+    try {
+      const res = await client.cloneWorkflow(workflowId);
+      await refreshWorkflowsAfterStudio(res.meta.id, false);
+      setStudioInitialWorkflowId(res.meta.id);
+      setAppMode("studio");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const execute = async () => {
     if (!workflow) return;
     const count = parseRepeatCount(repeatInput);
@@ -2024,7 +2079,23 @@ export default function App() {
         />
       ) : null}
 
-      {appMode === "editor" ? (
+      {appMode === "studio" ? (
+        <WorkflowStudioView
+          mode={appMode}
+          onModeChange={setAppMode}
+          favoritesCount={libraryFacets?.favorites}
+          editorCount={editorSources.length}
+          client={client}
+          workflows={workflows}
+          initialWorkflowId={studioInitialWorkflowId}
+          onClearInitialWorkflow={() => setStudioInitialWorkflowId(null)}
+          onWorkflowsChanged={refreshWorkflowsAfterStudio}
+          onOpenComfyCloudSettings={() => {
+            setSettingsInitialSection("comfy_cloud");
+            setSettingsOpen(true);
+          }}
+        />
+      ) : appMode === "editor" ? (
         <VideoEditorView
           mode={appMode}
           onModeChange={setAppMode}
@@ -2170,8 +2241,28 @@ export default function App() {
         {/* Header */}
         <header className="flex items-center justify-between border-b border-border bg-panel/70 px-6 py-3.5 backdrop-blur-md">
           <div className="min-w-0">
-            <div className="truncate text-[15px] font-bold tracking-tight">
-              {workflow ? workflow.name : "Select a workflow"}
+            <div className="flex items-center gap-2.5">
+              <div className="truncate text-[15px] font-bold tracking-tight">
+                {workflow ? workflow.name : "Select a workflow"}
+              </div>
+              {workflow?.is_custom && (
+                <button
+                  type="button"
+                  onClick={() => openInStudio(workflow.id)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent-hover transition-colors hover:bg-accent/20"
+                >
+                  <Wrench size={11} /> {t.studioEditMeta}
+                </button>
+              )}
+              {workflow && !workflow.is_custom && workflow.provider !== "comfy_cloud" && (
+                <button
+                  type="button"
+                  onClick={() => void cloneAndOpenInStudio(workflow.id)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-bg-elev px-2 py-0.5 text-[11px] font-semibold text-muted transition-colors hover:border-border-strong hover:text-text"
+                >
+                  <Copy size={11} /> {t.studioCloneToCustom}
+                </button>
+              )}
             </div>
             {workflow?.description && (
               <div className="mt-0.5 truncate text-[12px] text-muted">{workflow.description}</div>

@@ -359,6 +359,8 @@ async def get_settings():
     return {
         "runpod_endpoint_id": SETTINGS.runpod_endpoint_id,
         "runpod_api_key_set": bool(SETTINGS.runpod_api_key),
+        "comfy_cloud_api_key_set": bool(SETTINGS.comfy_cloud_api_key),
+        "comfy_cloud_base_url": SETTINGS.comfy_cloud_base_url,
         "chat_base_url": SETTINGS.chat_base_url,
         "chat_llm_url": SETTINGS.chat_llm_url,
         "chat_llm_model": SETTINGS.chat_llm_model,
@@ -394,6 +396,28 @@ async def put_settings(body: dict):
     else:
         app.state.backend = get_backend()
     return await get_settings()
+
+
+@app.post("/comfy-cloud/test")
+async def test_comfy_cloud(body: dict[str, Any] | None = None):
+    from forgehub_backend.comfy_cloud_client import ComfyCloudClient
+
+    payload = body or {}
+    api_key = str(payload.get("api_key") or SETTINGS.comfy_cloud_api_key or "").strip()
+    base_url = str(payload.get("base_url") or SETTINGS.comfy_cloud_base_url or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Comfy Cloud API key is not set")
+
+    client = ComfyCloudClient(api_key=api_key, base_url=base_url or None, timeout_s=20.0)
+    try:
+        user_info = await client.get_user()
+        return {"ok": True, "base_url": client.base_url, "user": user_info}
+    except Exception as exc:
+        msg = str(exc)
+        status = 401 if " 401:" in msg or " 403:" in msg else 502
+        raise HTTPException(status_code=status, detail=msg)
+    finally:
+        await client.close()
 
 
 @app.get("/settings/storage/cleanup-summary")
@@ -520,6 +544,8 @@ async def put_settings_data_dir(body: dict):
 
 
 async def _resolve_endpoint_id(meta) -> str:
+    if getattr(meta, "provider", "runpod") == "comfy_cloud":
+        return (getattr(meta, "comfy_cloud_url", "") or SETTINGS.comfy_cloud_base_url or "https://cloud.comfy.org").strip().rstrip("/")
     if meta.endpoint_id:
         return meta.endpoint_id
     if is_direct_url(SETTINGS.runpod_endpoint_id):
@@ -582,10 +608,293 @@ async def runpod_endpoint_workers(body: UpdateEndpointWorkersRequest):
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+def _require_comfy_cloud_client(base_url: str | None = None):
+    from forgehub_backend.comfy_cloud_client import ComfyCloudClient
+
+    api_key = (SETTINGS.comfy_cloud_api_key or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Comfy Cloud API key is not set — configure it in Settings → Comfy Cloud",
+        )
+    return ComfyCloudClient(api_key=api_key, base_url=base_url or None)
+
+
+@app.get("/comfy-cloud/workflows")
+async def list_comfy_cloud_workflows(directory: str = "workflows/"):
+    client = _require_comfy_cloud_client()
+    try:
+        remote_items = await client.list_workflows(directory=directory, recurse=True, full_info=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Comfy Cloud error: {exc}")
+    finally:
+        await client.close()
+
+    catalog = _get_catalog()
+    local_by_remote: dict[str, str] = {}
+    for m in catalog.list_workflows():
+        if m.remote_source_path:
+            local_by_remote[m.remote_source_path] = m.id
+
+    normalized: list[dict[str, Any]] = []
+    for item in remote_items:
+        if isinstance(item, str):
+            path = item if item.startswith(directory) else f"{directory.rstrip('/')}/{item}"
+            entry: dict[str, Any] = {"path": path, "name": Path(path).name}
+        elif isinstance(item, dict):
+            raw_path = str(item.get("path") or item.get("name") or "")
+            path = raw_path if "/" in raw_path else f"{directory.rstrip('/')}/{raw_path}"
+            entry = {**item, "path": path, "name": str(item.get("name") or Path(path).name)}
+        else:
+            continue
+        local_id = local_by_remote.get(entry["path"])
+        entry["imported"] = local_id is not None
+        entry["local_workflow_id"] = local_id
+        normalized.append(entry)
+    return {"workflows": normalized}
+
+
+@app.post("/comfy-cloud/workflows/download")
+async def download_comfy_cloud_workflow(body: dict[str, Any]):
+    from forgehub_backend.workflow_inspector import inspect_workflow
+
+    remote_path = str(body.get("path") or "").strip()
+    if not remote_path:
+        raise HTTPException(status_code=400, detail="path is required")
+    fetch_object_info = body.get("fetch_object_info", True)
+
+    client = _require_comfy_cloud_client()
+    try:
+        graph = await client.download_workflow(remote_path)
+        object_info = None
+        if fetch_object_info:
+            try:
+                object_info = await client.get_object_info()
+            except Exception:
+                object_info = None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Comfy Cloud error: {exc}")
+    finally:
+        await client.close()
+
+    stem = Path(remote_path).stem.replace("_", " ").replace("-", " ").strip()
+    return inspect_workflow(
+        graph,
+        object_info=object_info,
+        provider="comfy_cloud",
+        name=stem or "Comfy Cloud Workflow",
+        remote_source_path=remote_path,
+    )
+
+
+@app.post("/comfy-cloud/workflows/{workflow_id}/sync")
+async def sync_comfy_cloud_workflow(workflow_id: str, body: dict[str, Any] | None = None):
+    from forgehub_backend.workflow_inspector import merge_meta_on_update
+
+    catalog = _get_catalog()
+    found = catalog.find_workflow_path(workflow_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    _, _, meta, is_custom = found
+    if not is_custom:
+        raise HTTPException(status_code=403, detail="Official RunPod workflows cannot be synced from Comfy Cloud")
+    if not meta.remote_source_path:
+        raise HTTPException(status_code=400, detail="Workflow is not linked to a remote Comfy.org path")
+
+    payload = body or {}
+    client = _require_comfy_cloud_client(meta.comfy_cloud_url or None)
+    try:
+        new_graph = await client.download_workflow(meta.remote_source_path)
+        object_info = None
+        try:
+            object_info = await client.get_object_info()
+        except Exception:
+            object_info = None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Comfy Cloud error: {exc}")
+    finally:
+        await client.close()
+
+    merged = merge_meta_on_update(meta, new_graph, object_info=object_info)
+    if payload.get("apply"):
+        updated_meta = WorkflowMeta(**merged["merged_meta"])
+        _, saved_meta = catalog.update_custom_workflow(workflow_id, updated_meta, workflow=merged["api_graph"])
+        merged["saved"] = True
+        merged["merged_meta"] = saved_meta.model_dump()
+    else:
+        merged["saved"] = False
+    return merged
+
+
+@app.delete("/comfy-cloud/workflows/remote")
+async def delete_comfy_cloud_remote_workflow(body: dict[str, Any]):
+    remote_path = str(body.get("path") or "").strip()
+    if not remote_path:
+        raise HTTPException(status_code=400, detail="path is required")
+    client = _require_comfy_cloud_client()
+    try:
+        await client.delete_workflow(remote_path)
+        return {"deleted": True, "path": remote_path}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Comfy Cloud error: {exc}")
+    finally:
+        await client.close()
+
+
 @app.get("/workflows")
 async def list_workflows() -> WorkflowListResponse:
     catalog = _get_catalog()
     return WorkflowListResponse(workflows=catalog.list_workflows())
+
+
+@app.post("/workflows/inspect")
+async def inspect_workflow_route(body: dict[str, Any]):
+    from forgehub_backend.workflow_inspector import inspect_workflow
+
+    graph = body.get("workflow")
+    if not isinstance(graph, dict):
+        raise HTTPException(status_code=400, detail="workflow object is required")
+    provider = body.get("provider") or "runpod"
+    if provider not in ("runpod", "comfy_cloud"):
+        raise HTTPException(status_code=400, detail="provider must be 'runpod' or 'comfy_cloud'")
+    name = str(body.get("name") or "")
+    remote_source_path = str(body.get("remote_source_path") or "")
+
+    object_info = None
+    if body.get("use_comfy_object_info") and SETTINGS.comfy_cloud_api_key:
+        client = _require_comfy_cloud_client()
+        try:
+            object_info = await client.get_object_info()
+        except Exception:
+            object_info = None
+        finally:
+            await client.close()
+
+    return inspect_workflow(
+        graph,
+        object_info=object_info,
+        provider=provider,
+        name=name,
+        remote_source_path=remote_source_path,
+    )
+
+
+@app.post("/workflows/validate")
+async def validate_workflow_route(body: dict[str, Any]) -> dict[str, Any]:
+    from forgehub_backend.workflow_inspector import validate_workflow_meta
+
+    workflow = body.get("workflow")
+    raw_meta = body.get("meta")
+    if not isinstance(workflow, dict) or not isinstance(raw_meta, dict):
+        raise HTTPException(status_code=400, detail="workflow and meta objects are required")
+    return validate_workflow_meta(workflow, raw_meta)
+
+
+@app.post("/workflows/custom")
+async def create_custom_workflow(body: dict[str, Any]) -> WorkflowMeta:
+    workflow = body.get("workflow")
+    raw_meta = body.get("meta")
+    if not isinstance(workflow, dict) or not isinstance(raw_meta, dict):
+        raise HTTPException(status_code=400, detail="workflow and meta objects are required")
+    try:
+        meta = WorkflowMeta(**raw_meta)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid workflow meta: {exc}")
+
+    catalog = _get_catalog()
+    try:
+        _, saved_meta = catalog.save_custom_workflow(workflow, meta, overwrite=bool(body.get("overwrite", False)))
+        return saved_meta
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/workflows/custom/{workflow_id}")
+async def update_custom_workflow_route(workflow_id: str, body: dict[str, Any]) -> WorkflowMeta:
+    raw_meta = body.get("meta")
+    if not isinstance(raw_meta, dict):
+        raise HTTPException(status_code=400, detail="meta object is required")
+    workflow = body.get("workflow")
+    if workflow is not None and not isinstance(workflow, dict):
+        raise HTTPException(status_code=400, detail="workflow must be an object when provided")
+    try:
+        meta = WorkflowMeta(**raw_meta)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid workflow meta: {exc}")
+
+    catalog = _get_catalog()
+    try:
+        _, updated_meta = catalog.update_custom_workflow(workflow_id, meta, workflow=workflow)
+        return updated_meta
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/workflows/custom/{workflow_id}")
+async def delete_custom_workflow_route(workflow_id: str, delete_remote: bool = False):
+    catalog = _get_catalog()
+    try:
+        deleted_meta = catalog.delete_custom_workflow(workflow_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+    remote_deleted = False
+    if delete_remote and deleted_meta.remote_source_path:
+        client = _require_comfy_cloud_client(deleted_meta.comfy_cloud_url or None)
+        try:
+            await client.delete_workflow(deleted_meta.remote_source_path)
+            remote_deleted = True
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Deleted locally, but failed to delete remote workflow on Comfy Cloud: {exc}",
+            )
+        finally:
+            await client.close()
+
+    return {"deleted": True, "workflow_id": workflow_id, "remote_deleted": remote_deleted}
+
+
+@app.get("/workflows/{workflow_id}/inspect")
+async def inspect_existing_workflow_route(workflow_id: str):
+    from forgehub_backend.workflow_inspector import inspect_workflow
+
+    catalog = _get_catalog()
+    result = catalog.get_workflow(workflow_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    workflow, meta = result
+    inspected = inspect_workflow(
+        workflow,
+        provider=meta.provider,
+        name=meta.name,
+        remote_source_path=meta.remote_source_path,
+    )
+    inspected["existing_meta"] = meta.model_dump()
+    return inspected
+
+
+@app.post("/workflows/{workflow_id}/clone")
+async def clone_workflow_route(workflow_id: str, body: dict[str, Any] | None = None):
+    payload = body or {}
+    catalog = _get_catalog()
+    try:
+        workflow, cloned_meta = catalog.clone_workflow(
+            workflow_id,
+            new_name=str(payload.get("name") or ""),
+            new_id=str(payload.get("id") or ""),
+        )
+        return {"workflow": workflow, "meta": cloned_meta.model_dump()}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/workflows/{workflow_id}")
@@ -741,12 +1050,23 @@ def _split_parameters(request: ExecuteRequest, meta: WorkflowMeta) -> tuple[dict
         else:
             job_params[key] = value
     if prepend_parts or prompt_parts:
+        prompt_target = str(targets.get("prompt") or "")
+        prompt_node_key = prompt_target[5:] if prompt_target.startswith("node:") else None
+        base_prompt = (
+            node_params.get(prompt_node_key, "")
+            if prompt_node_key
+            else job_params.get("prompt", "")
+        )
         parts = [*prepend_parts]
-        if job_params.get("prompt"):
-            parts.append(str(job_params["prompt"]).strip())
+        if base_prompt:
+            parts.append(str(base_prompt).strip())
         if prompt_parts:
             parts.append("\n".join(prompt_parts))
-        job_params["prompt"] = "\n\n".join(parts)
+        merged_prompt = "\n\n".join(parts)
+        if prompt_node_key:
+            node_params[prompt_node_key] = merged_prompt
+        else:
+            job_params["prompt"] = merged_prompt
     return job_params, node_params
 
 
@@ -959,6 +1279,16 @@ async def ai_generate_wildcards_route(request: WildcardAiGenerateRequest):
         raise HTTPException(status_code=503, detail=f"AI generation failed: {exc}")
 
 
+def _is_seed_param(pkey: str | None, node_key: str | None) -> bool:
+    for candidate in (pkey, node_key):
+        s = str(candidate or "").strip().lower()
+        if not s:
+            continue
+        if s in ("seed", "noise_seed") or s.endswith((":seed", ":noise_seed", ".seed")):
+            return True
+    return False
+
+
 async def _submit_single_job(
     backend,
     workflow: dict[str, Any],
@@ -985,7 +1315,15 @@ async def _submit_single_job(
         or str(job_params.get("enhance", "")).strip().lower() in ("false", "off", "0")
     )
     if enhance_engine == "prompt_assist" and not enhance_disabled:
-        prompt_text = str(job_params.get("prompt") or "").strip()
+        prompt_param = next(
+            (p for p in meta.parameters if isinstance(p, dict) and p.get("key") == "prompt"),
+            None,
+        )
+        prompt_target = str((prompt_param or {}).get("target") or "")
+        prompt_node_key = prompt_target[5:] if prompt_target.startswith("node:") else None
+        prompt_text = str(
+            (node_params.get(prompt_node_key) if prompt_node_key else job_params.get("prompt")) or ""
+        ).strip()
         if prompt_text:
             if _chat_unavailable():
                 raise HTTPException(
@@ -1010,7 +1348,10 @@ async def _submit_single_job(
             pre_texts["Prompt Assist (LLM)"] = res.prompt
             if res.warning:
                 pre_texts["Prompt Assist (note)"] = res.warning
-            job_params["prompt"] = res.prompt
+            if prompt_node_key:
+                node_params[prompt_node_key] = res.prompt
+            else:
+                job_params["prompt"] = res.prompt
         if has_enhance_param:
             # Skip remote QwenVL-Mod on the RunPod worker (passthrough=True).
             job_params["enhance"] = False
@@ -1018,12 +1359,64 @@ async def _submit_single_job(
     for p in meta.parameters:
         if not isinstance(p, dict):
             continue
-        if p.get("splits") and p.get("key") in job_params:
-            m = re.match(r"^(\d+)x(\d+)", str(job_params.pop(p["key"])))
-            if m:
-                job_params.update(dict(zip(p["splits"], (int(g) for g in m.groups()))))
-        if p.get("cast") == "int" and job_params.get(p.get("key")) is not None:
-            job_params[p["key"]] = int(job_params[p["key"]])
+        pkey = p.get("key")
+        ptarget = str(p.get("target") or "job")
+        node_key = ptarget[5:] if ptarget.startswith("node:") else (pkey if ":" in str(pkey or "") else None)
+
+        if p.get("splits"):
+            raw_split_val = None
+            if pkey and pkey in job_params:
+                raw_split_val = job_params.pop(pkey)
+            elif node_key and node_key in node_params:
+                raw_split_val = node_params.pop(node_key)
+            if raw_split_val is not None:
+                m = re.match(r"^(\d+)[xX*](\d+)", str(raw_split_val))
+                if m:
+                    for split_dest, num_val in zip(p["splits"], (int(g) for g in m.groups())):
+                        dest = str(split_dest).strip()
+                        if not dest:
+                            continue
+                        if dest.startswith("node:"):
+                            node_params[dest[5:]] = num_val
+                        elif ":" in dest:
+                            node_params[dest] = num_val
+                        else:
+                            job_params[dest] = num_val
+
+        cast_mode = p.get("cast")
+        if cast_mode in ("int", "float"):
+            cast_fn = (lambda v: int(float(v))) if cast_mode == "int" else float
+            if pkey and job_params.get(pkey) is not None:
+                try:
+                    job_params[pkey] = cast_fn(job_params[pkey])
+                except (TypeError, ValueError):
+                    pass
+            if node_key and node_params.get(node_key) is not None:
+                try:
+                    node_params[node_key] = cast_fn(node_params[node_key])
+                except (TypeError, ValueError):
+                    pass
+
+    resolved_seeds: dict[str, int] = {}
+    for p in meta.parameters:
+        if not isinstance(p, dict):
+            continue
+        pkey = p.get("key")
+        ptarget = str(p.get("target") or "job")
+        node_key = ptarget[5:] if ptarget.startswith("node:") else (pkey if ":" in str(pkey or "") else None)
+        if not node_key or node_key not in node_params:
+            continue
+        if not _is_seed_param(pkey, node_key):
+            continue
+        try:
+            seed_val = int(float(node_params[node_key]))
+        except (TypeError, ValueError):
+            continue
+        if seed_val < 0:
+            rand_seed = secrets.randbelow(2**53)
+            node_params[node_key] = rand_seed
+            if pkey:
+                resolved_seeds[str(pkey)] = rand_seed
     bypass = [
         nid for group, ids in meta.bypass_groups.items()
         if str(job_params.pop(f"enable_{group}", "on")).lower() in ("off", "false", "0")
@@ -1066,7 +1459,7 @@ async def _submit_single_job(
                 "workflow": meta.id,
                 "workflow_name": meta.name,
                 "parameters": raw_parameters,
-                "parameters_expanded": job_params,
+                "parameters_expanded": {**job_params, **resolved_seeds},
                 "inputs": inputs_record,
                 "texts": pre_texts,
                 "batch_id": batch_id,
@@ -1074,6 +1467,7 @@ async def _submit_single_job(
                 "batch_total": batch_total,
             },
             public_endpoint=meta.public_endpoint,
+            provider=getattr(meta, "provider", "runpod"),
         )
     except Exception as exc:
         # Persist immediate submission errors so users can inspect and re-import them from history.
@@ -1084,6 +1478,7 @@ async def _submit_single_job(
                 workflow_id=meta.id,
                 workflow_name=meta.name,
                 endpoint_id=endpoint_id or "",
+                provider=getattr(meta, "provider", "runpod"),
                 status="error",
                 remote_status="SUBMIT_FAILED",
                 created_at=now,
@@ -1142,7 +1537,14 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
     workflow, meta = result
     if meta.format == "ui":
         raise HTTPException(status_code=422, detail="UI-format workflows are not supported; re-export the workflow in ComfyUI API format.")
-    if meta.requires_endpoint and not meta.endpoint_id and not meta.endpoint_name:
+    provider = getattr(meta, "provider", "runpod")
+    if provider == "comfy_cloud":
+        if not SETTINGS.comfy_cloud_api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="Comfy Cloud API key is not set — configure it in Settings → Comfy Cloud",
+            )
+    elif meta.requires_endpoint and not meta.endpoint_id and not meta.endpoint_name:
         raise HTTPException(status_code=400, detail=f"Workflow '{meta.id}' requires a dedicated RunPod endpoint — set endpoint_id in its meta.json")
     backend = app.state.backend
     endpoint_id = await _resolve_endpoint_id(meta)
@@ -1164,6 +1566,7 @@ async def execute(request: ExecuteRequest) -> ExecuteResponse:
         workflow_id=meta.id,
         workflow_name=meta.name,
         endpoint_id=endpoint_id or "",
+        provider=provider,
         status="running",
         total_count=request.repeat_count,
         submitted_count=0,

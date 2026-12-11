@@ -122,6 +122,8 @@ def check_data_dir_available(
 _SETTINGS_KEYS = (
     "runpod_api_key",
     "runpod_endpoint_id",
+    "comfy_cloud_api_key",
+    "comfy_cloud_base_url",
     "chat_base_url",
     "chat_llm_url",
     "chat_llm_model",
@@ -160,6 +162,11 @@ class Settings:
         self.runpod_api_key = os.getenv("RUNPOD_API_KEY", "")
         self.runpod_endpoint_id = os.getenv("RUNPOD_ENDPOINT_ID", "")
         self.runpod_base_url = runpod_base_url_for(self.runpod_endpoint_id)
+        self.comfy_cloud_api_key = os.getenv("COMFY_CLOUD_API_KEY", "").strip()
+        self.comfy_cloud_base_url = (
+            os.getenv("COMFY_CLOUD_BASE_URL", "https://cloud.comfy.org").strip()
+            or "https://cloud.comfy.org"
+        ).rstrip("/")
         self.runpod_poll_interval = float(os.getenv("RUNPOD_POLL_INTERVAL", "5"))
         self.runpod_job_timeout = int(os.getenv("RUNPOD_JOB_TIMEOUT", "1800"))
         self.max_concurrent_downloads = max(1, int(os.getenv("FORGEHUB_MAX_CONCURRENT_DOWNLOADS", "3")))
@@ -255,6 +262,18 @@ class Settings:
     def synced_wildcards_dir(self) -> Path:
         return self.storage_dir / "wildcards"
 
+    @property
+    def custom_workflows_dir(self) -> Path:
+        return self.storage_dir / "custom_workflows"
+
+    @property
+    def custom_runpod_workflows_dir(self) -> Path:
+        return self.custom_workflows_dir / "runpod"
+
+    @property
+    def custom_comfy_cloud_workflows_dir(self) -> Path:
+        return self.custom_workflows_dir / "comfy-cloud"
+
     def reset_runtime_overrides(self) -> None:
         for key, value in self._env_defaults.items():
             setattr(self, key, list(value) if isinstance(value, list) else value)
@@ -328,6 +347,11 @@ def apply_overrides(data: dict):
             val = str(value).strip()
             if val:
                 setattr(SETTINGS, key, val)
+        elif key == "comfy_cloud_api_key":
+            setattr(SETTINGS, key, str(value).strip())
+        elif key == "comfy_cloud_base_url":
+            cleaned_url = str(value).strip().rstrip("/")
+            setattr(SETTINGS, key, cleaned_url or "https://cloud.comfy.org")
         else:
             setattr(SETTINGS, key, value)
     SETTINGS.runpod_base_url = runpod_base_url_for(SETTINGS.runpod_endpoint_id)
@@ -357,6 +381,13 @@ def save_overrides(data: dict):
             else:
                 current.pop(k, None)
                 SETTINGS.last_workflow_id = ""
+        elif k == "comfy_cloud_base_url" and isinstance(v, str):
+            cleaned = v.strip().rstrip("/")
+            if cleaned:
+                current[k] = cleaned
+            else:
+                current.pop(k, None)
+                SETTINGS.comfy_cloud_base_url = "https://cloud.comfy.org"
         elif v:
             current[k] = v
     _write_json_atomic(SETTINGS_FILE, current)

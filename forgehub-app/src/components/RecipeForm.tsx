@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, ChevronRight, EyeOff, Film, History, ImagePlus, Music, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, EyeOff, Film, History, ImagePlus, Music, RotateCcw, Search, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { EnhancerEngine, ForgeHubClient, JobRecord, WorkflowParam } from "../api";
 import { Card, Label, Select, TextArea, TextInput, Toggle } from "./ui";
@@ -49,26 +49,113 @@ function ratioOf(size: string): string | null {
   return null;
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a)) || 1;
+  let y = Math.abs(Math.round(b)) || 1;
+  while (y) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
 function SizePicker({ value, onChange, options }: { value: string; onChange: (v: string) => void; options?: string[] }) {
-  // Meta-driven when the options carry "WxH (ratio)" tags: the grid tiles and the
-  // size chips come from the meta, and an "auto…" option renders as the first tile
-  // (the model derives the canvas — no size chips for it). Untagged option lists
-  // fall back to the built-in SIZE_PRESETS (the qwen21 image sizes).
-  const autoOpt = (options ?? []).find((o) => /^auto/i.test(o.trim()));
-  const tagged = (options ?? []).filter((o) => /^\d+x\d+\s*\(/.test(o));
-  const useMeta = tagged.length > 0;
+  const opts = options ?? [];
+  const autoOpt = opts.find((o) => /^auto/i.test(o.trim()));
+  const tagged = opts.filter((o) => /^\d+x\d+\s*\(/.test(o));
+  const ratioOnly =
+    tagged.length === 0
+      ? opts
+          .map((o) => {
+            if (/^auto/i.test(o.trim())) return null;
+            const m = o.match(/(\d+)\s*:\s*(\d+)/);
+            if (!m) return null;
+            const label = `${m[1]}:${m[2]}`;
+            const sub = o.match(/\(([^)]+)\)/)?.[1]?.trim() ?? "";
+            return { raw: o, label, rw: Number(m[1]), rh: Number(m[2]), sub };
+          })
+          .filter((x): x is { raw: string; label: string; rw: number; rh: number; sub: string } => x !== null)
+      : [];
+
+  const isRatioOnly = ratioOnly.length > 0;
+  const isAuto = !!autoOpt && value.trim().toLowerCase().startsWith("auto");
+
+  if (isRatioOnly) {
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {autoOpt && (
+          <button
+            type="button"
+            onClick={() => onChange(autoOpt)}
+            className={`flex w-16 flex-col items-center gap-1 rounded-lg border px-1 py-2 transition-all duration-150 ${
+              isAuto
+                ? "border-accent/60 bg-accent/10 text-accent shadow-[0_0_12px_rgb(124_92_255/0.15)]"
+                : "border-border bg-bg-elev text-muted hover:border-border-strong hover:bg-panel-hover hover:text-text"
+            }`}
+          >
+            <Sparkles size={14} className="text-current" />
+            <span className="text-[10px] font-semibold">Auto</span>
+          </button>
+        )}
+        {ratioOnly.map((item) => {
+          const sel = item.raw === value;
+          const rw = Math.max(1, item.rw);
+          const rh = Math.max(1, item.rh);
+          return (
+            <button
+              key={item.raw}
+              type="button"
+              title={item.raw}
+              onClick={() => onChange(item.raw)}
+              className={`flex min-w-[64px] flex-col items-center gap-1 rounded-lg border px-1.5 py-2 transition-all duration-150 ${
+                sel
+                  ? "border-accent/60 bg-accent/10 text-accent shadow-[0_0_12px_rgb(124_92_255/0.15)]"
+                  : "border-border bg-bg-elev text-muted hover:border-border-strong hover:bg-panel-hover hover:text-text"
+              }`}
+            >
+              <span
+                className="rounded-sm border border-current"
+                style={{
+                  width: Math.min(24, Math.max(8, 10 + (rw / rh) * 10)),
+                  height: Math.min(24, Math.max(8, 10 + (rh / rw) * 10)),
+                }}
+              />
+              <span className="text-[10px] font-semibold">{item.label}</span>
+              {item.sub && (
+                <span className="max-w-[74px] truncate text-[8.5px] opacity-75">{item.sub}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const useTagged = tagged.length > 0;
+  const plainSizes = !useTagged ? opts.filter((o) => /^\d+x\d+$/.test(o.trim())) : [];
+  const usePlainCustom = !useTagged && plainSizes.length > 0;
   const groups: Record<string, string[]> = {};
-  if (useMeta) {
+  if (useTagged) {
     for (const o of tagged) {
       const m = o.match(/^(\d+)x(\d+)\s*\((.+)\)\s*$/);
       if (m) (groups[m[3]] ??= []).push(o);
     }
+  } else if (usePlainCustom) {
+    for (const o of plainSizes) {
+      const [w, h] = o.trim().split("x").map(Number);
+      const r = ratioOf(o) ?? `${w / gcd(w, h)}:${h / gcd(w, h)}`;
+      (groups[r] ??= []).push(o);
+    }
   }
-  const presets = useMeta ? groups : SIZE_PRESETS;
-  const isAuto = !!autoOpt && value.trim().toLowerCase().startsWith("auto");
-  const active = isAuto ? "__auto__" : (useMeta
-    ? (tagged.find((o) => o === value)?.match(/\((.+)\)/)?.[1] ?? Object.keys(groups)[0])
-    : (ratioOf(value) ?? "1:1"));
+  const presets = useTagged || usePlainCustom ? groups : SIZE_PRESETS;
+  const active = isAuto
+    ? "__auto__"
+    : useTagged
+      ? (tagged.find((o) => o === value)?.match(/\((.+)\)/)?.[1] ?? Object.keys(groups)[0])
+      : usePlainCustom
+        ? (Object.keys(groups).find((r) => groups[r].includes(value)) ?? Object.keys(groups)[0])
+        : (ratioOf(value) ?? "1:1");
   return (
     <div>
       <div className="flex flex-wrap gap-1.5">
@@ -93,7 +180,7 @@ function SizePicker({ value, onChange, options }: { value: string; onChange: (v:
             <button
               key={ratio}
               type="button"
-              onClick={() => onChange(useMeta ? presets[ratio][0] : SIZE_PRESETS[ratio][0])}
+              onClick={() => onChange(presets[ratio][0])}
               className={`flex w-16 flex-col items-center gap-1 rounded-lg border px-1 py-2 transition-all duration-150 ${
                 sel
                   ? "border-accent/60 bg-accent/10 text-accent shadow-[0_0_12px_rgb(124_92_255/0.15)]"
@@ -102,14 +189,17 @@ function SizePicker({ value, onChange, options }: { value: string; onChange: (v:
             >
               <span
                 className="rounded-sm border border-current"
-                style={{ width: Math.min(22, 10 + (rw / rh) * 10), height: Math.min(22, 10 + (rh / rw) * 10) }}
+                style={{
+                  width: Math.min(22, Math.max(8, 10 + ((rw || 1) / (rh || 1)) * 10)),
+                  height: Math.min(22, Math.max(8, 10 + ((rh || 1) / (rw || 1)) * 10)),
+                }}
               />
               <span className="text-[10px] font-semibold">{ratio}</span>
             </button>
           );
         })}
       </div>
-      {!isAuto && (
+      {!isAuto && presets[active] && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {presets[active].map((s) => (
             <button
@@ -131,6 +221,128 @@ function SizePicker({ value, onChange, options }: { value: string; onChange: (v:
   );
 }
 
+function SearchableSelect({
+  value,
+  options,
+  onChange,
+  placeholder = "Filter options…",
+}: {
+  value: string;
+  options: string[];
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const filtered = query.trim()
+    ? options.filter((o) => o.toLowerCase().includes(query.trim().toLowerCase()))
+    : options;
+  const visible = filtered.slice(0, 150);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-bg-elev px-3 py-2 text-left text-[13px] text-text transition-all hover:border-border-strong focus:border-accent/70"
+      >
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
+          {value || options[0] || "—"}
+        </span>
+        <span className="shrink-0 rounded bg-panel px-1.5 py-0.5 text-[10px] text-faint">
+          {options.length}
+        </span>
+        <ChevronDown size={13} className={`shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-xl border border-border-strong bg-panel shadow-[var(--shadow-pop)]">
+          <div className="flex items-center gap-2 border-b border-border bg-bg-elev px-2.5 py-2">
+            <Search size={13} className="shrink-0 text-faint" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setOpen(false);
+              }}
+              placeholder={placeholder}
+              className="w-full bg-transparent text-[12px] text-text outline-none placeholder:text-faint"
+            />
+            {query && (
+              <button type="button" onClick={() => setQuery("")} className="text-faint hover:text-text">
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          <div className="max-h-60 overflow-y-auto p-1">
+            {visible.map((o) => (
+              <button
+                key={o}
+                type="button"
+                onClick={() => {
+                  onChange(o);
+                  setOpen(false);
+                  setQuery("");
+                }}
+                className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] transition-colors ${
+                  o === value
+                    ? "bg-accent/15 font-semibold text-accent-hover"
+                    : "text-text hover:bg-panel-hover"
+                }`}
+                title={o}
+              >
+                {o}
+              </button>
+            ))}
+            {filtered.length === 0 && (
+              <div className="px-3 py-4 text-center text-[11px] text-faint">No matches</div>
+            )}
+            {filtered.length > visible.length && (
+              <div className="px-2.5 py-1.5 text-center text-[10px] text-faint">
+                Showing {visible.length} of {filtered.length} — type to filter
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChipsPicker({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {options.map((o) => (
+        <button
+          key={o}
+          type="button"
+          onClick={() => onChange(o)}
+          className={`rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-all duration-150 ${
+            o === value
+              ? "border-accent/60 bg-accent/15 text-accent shadow-[0_0_10px_rgb(124_92_255/0.15)]"
+              : "border-border bg-bg-elev text-muted hover:border-border-strong hover:bg-panel-hover hover:text-text"
+          }`}
+        >
+          {o}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // Param keys grouped into sections — everything else falls to "Parameters".
 const SECTIONS: Array<{ title: string; keys: string[] }> = [
   { title: "Prompt", keys: ["prompt", "style", "images", "video", "global_prompt", "subject_description"] },
@@ -139,18 +351,53 @@ const SECTIONS: Array<{ title: string; keys: string[] }> = [
   { title: "Post-processing", keys: ["upscale", "upscale_model", "upscale_target", "rife"] },
 ];
 
-// A select whose only options are on/off is really a boolean toggle.
-const isOnOffSelect = (p: WorkflowParam) =>
-  p.type === "select" &&
-  (p.options ?? []).length === 2 &&
-  new Set(p.options).size === 2 &&
-  (p.options ?? []).every((o) => o === "on" || o === "off");
+const BINARY_PAIRS: Array<[string, string]> = [
+  ["on", "off"],
+  ["enable", "disable"],
+  ["true", "false"],
+];
 
-// Anything rendered as a switch — on/off selects and bools — pairs two per row.
-const isToggle = (p: WorkflowParam) => isOnOffSelect(p) || p.type === "bool";
+const binarySelectPair = (p: WorkflowParam): [string, string] | null => {
+  const opts = p.options ?? [];
+  if (opts.length !== 2) return null;
+  const lower = new Set(opts.map((o) => o.trim().toLowerCase()));
+  for (const [a, b] of BINARY_PAIRS) {
+    if (lower.has(a) && lower.has(b)) {
+      const onOpt = opts.find((o) => o.trim().toLowerCase() === a) ?? a;
+      const offOpt = opts.find((o) => o.trim().toLowerCase() === b) ?? b;
+      return [onOpt, offOpt];
+    }
+  }
+  return null;
+};
+
+const resolveDisplayWidget = (p: WorkflowParam): string | undefined => {
+  if (p.widget && p.widget !== "auto") return p.widget;
+  if (p.key === "image_size") return "aspect_ratio";
+  if (p.key === "prompt") return "wildcard_textarea";
+  if (p.type === "select" && (p.options?.length ?? 0) > 50) return "searchable_select";
+  return undefined;
+};
+
+// Anything rendered as a switch — binary selects and bools — pairs two per row.
+const isToggle = (p: WorkflowParam) => {
+  const w = resolveDisplayWidget(p);
+  if (w === "toggle") return true;
+  if (w && w !== "auto") return false;
+  return p.type === "bool" || binarySelectPair(p) !== null;
+};
 
 // Numeric and plain-select params pack two per row; everything else gets a full row.
-const isCompact = (p: WorkflowParam) => p.type === "int" || p.type === "float" || p.type === "select";
+const isCompact = (p: WorkflowParam) => {
+  const w = resolveDisplayWidget(p);
+  if (w === "aspect_ratio" || w === "size_picker" || w === "chips" || w === "textarea" || w === "wildcard_textarea") {
+    return false;
+  }
+  if (w === "searchable_select" || w === "select" || w === "input") {
+    return true;
+  }
+  return p.type === "int" || p.type === "float" || p.type === "select";
+};
 
 interface Props {
   client: ForgeHubClient;
@@ -225,9 +472,14 @@ export default function RecipeForm({
   // Video resolution fields ("*:aspect_ratio" + "*:resolution") stay in sync:
   // changing the ratio rewrites the label with the same tier at the new size.
   const aspectKey = parameters.find((p) => p.key.endsWith(":aspect_ratio"))?.key;
-  const resKey = parameters.find((p) => p.key.endsWith(":resolution"))?.key;
+  const resParam = parameters.find((p) => p.key.endsWith(":resolution"));
+  const resKey = resParam?.key;
   const aspect = aspectKey ? String(values[aspectKey] ?? "") : "";
-  const resRows = aspectKey && resKey ? VIDEO_PRESETS[aspect] : undefined;
+  const isVideoPresetRes =
+    !!resKey &&
+    (!(resParam?.options?.length) ||
+      resParam.options.some((o) => ["Fast Draft", "Preview", "High Detail", "Native"].some((tier) => o.includes(tier))));
+  const resRows = aspectKey && resKey && isVideoPresetRes ? VIDEO_PRESETS[aspect] : undefined;
 
   useEffect(() => {
     if (!resRows || !resKey) return;
@@ -340,11 +592,34 @@ export default function RecipeForm({
         </div>
       );
     }
-    if (p.type === "bool") {
+    const dw = resolveDisplayWidget(p);
+    if (p.type === "bool" || dw === "toggle") {
+      const pair = binarySelectPair(p);
+      if (pair) {
+        return (
+          <Toggle
+            checked={String(v ?? "") === pair[0]}
+            onChange={(nv) => setValue(p.key, nv ? pair[0] : pair[1])}
+          />
+        );
+      }
       return <Toggle checked={v !== false} onChange={(nv) => setValue(p.key, nv)} />;
     }
-    if (p.key === "image_size") {
-      return <SizePicker value={String(v ?? "1024x1024")} options={p.options} onChange={(nv) => setValue(p.key, nv)} />;
+    if (dw === "aspect_ratio" || dw === "size_picker") {
+      return <SizePicker value={String(v ?? "")} options={p.options} onChange={(nv) => setValue(p.key, nv)} />;
+    }
+    if (dw === "chips" && p.options?.length) {
+      return <ChipsPicker value={String(v ?? "")} options={p.options} onChange={(nv) => setValue(p.key, nv)} />;
+    }
+    if (dw === "searchable_select" && p.options?.length) {
+      return (
+        <SearchableSelect
+          value={String(v ?? "")}
+          options={p.options}
+          onChange={(nv) => setValue(p.key, nv)}
+          placeholder={t.studioSearchOptionsPlaceholder}
+        />
+      );
     }
     if (p.key.endsWith(":resolution") && resRows) {
       const opts = resRows.map(videoLabel);
@@ -355,10 +630,7 @@ export default function RecipeForm({
         </Select>
       );
     }
-    if (isOnOffSelect(p)) {
-      return <Toggle checked={v === "on"} onChange={(nv) => setValue(p.key, nv ? "on" : "off")} />;
-    }
-    if (p.type === "select") {
+    if (p.type === "select" || dw === "select") {
       return (
         <Select value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)}>
           {(p.options || []).map((o) => {
@@ -457,8 +729,8 @@ export default function RecipeForm({
         </div>
       );
     }
-    // text — prompt gets the wildcard-autocomplete textarea
-    if (p.key === "prompt") {
+    // text — wildcard_textarea or prompt gets the wildcard-autocomplete textarea
+    if (dw === "wildcard_textarea") {
       return (
         <WildcardTextArea
           client={client}
@@ -471,6 +743,12 @@ export default function RecipeForm({
         />
       );
     }
+    if (dw === "textarea") {
+      return <TextArea value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)} />;
+    }
+    if (dw === "input") {
+      return <TextInput value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)} />;
+    }
     return String(v ?? "").length > 60 ? (
       <TextArea value={String(v ?? "")} onChange={(e) => setValue(p.key, e.target.value)} />
     ) : (
@@ -480,10 +758,14 @@ export default function RecipeForm({
 
   const sections = SECTIONS.map((s) => ({
     ...s,
-    params: parameters.filter((p) =>
-      s.keys.includes(p.key) ||
-      (s.title === "Prompt" && p.key.endsWith(":mode")) ||
-      (s.title === "Enhancer (QwenVL)" && p.key.endsWith(":style_tag"))),
+    params: parameters.filter((p) => {
+      if (p.section) return p.section === s.title;
+      return (
+        s.keys.includes(p.key) ||
+        (s.title === "Prompt" && p.key.endsWith(":mode")) ||
+        (s.title === "Enhancer (QwenVL)" && p.key.endsWith(":style_tag"))
+      );
+    }),
   })).filter((s) => s.params.length > 0);
   const sectioned = new Set(sections.flatMap((s) => s.params.map((p) => p.key)));
   const rest = parameters.filter((p) => !sectioned.has(p.key));

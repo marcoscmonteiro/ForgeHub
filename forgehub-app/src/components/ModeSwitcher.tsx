@@ -1,8 +1,8 @@
 import clsx from "clsx";
-import { Images, Layers, Scissors } from "lucide-react";
+import { Images, Layers, Scissors, Wrench } from "lucide-react";
 import { useT } from "../i18n";
 
-export type AppMode = "workflows" | "outputs" | "editor";
+export type AppMode = "workflows" | "outputs" | "editor" | "studio";
 
 interface Props {
   mode: AppMode;
@@ -33,7 +33,7 @@ export default function ModeSwitcher({ mode, onChange, favoritesCount, editorCou
       <div
         role="tablist"
         aria-label="Workspace mode"
-        className="mt-3.5 grid grid-cols-3 gap-1 rounded-xl border border-border bg-panel/80 p-1"
+        className="mt-3.5 grid grid-cols-4 gap-1 rounded-xl border border-border bg-panel/80 p-1"
       >
         <button
           type="button"
@@ -42,7 +42,7 @@ export default function ModeSwitcher({ mode, onChange, favoritesCount, editorCou
           onClick={() => onChange("workflows")}
           title={`${t.modeWorkflows} (Ctrl+1)`}
           className={clsx(
-            "flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all duration-150",
+            "flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-all duration-150",
             mode === "workflows"
               ? "bg-accent/18 text-text ring-1 ring-accent/50 shadow-[0_0_12px_rgb(124_92_255/0.18)]"
               : "text-muted hover:bg-panel-hover hover:text-text",
@@ -59,7 +59,7 @@ export default function ModeSwitcher({ mode, onChange, favoritesCount, editorCou
           onClick={() => onChange("outputs")}
           title={`${t.modeOutputs} (Ctrl+2)`}
           className={clsx(
-            "flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all duration-150",
+            "flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-all duration-150",
             mode === "outputs"
               ? "bg-accent/18 text-text ring-1 ring-accent/50 shadow-[0_0_12px_rgb(124_92_255/0.18)]"
               : "text-muted hover:bg-panel-hover hover:text-text",
@@ -81,7 +81,7 @@ export default function ModeSwitcher({ mode, onChange, favoritesCount, editorCou
           onClick={() => onChange("editor")}
           title={`${t.modeEditor} (Ctrl+3)`}
           className={clsx(
-            "flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all duration-150",
+            "flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-all duration-150",
             mode === "editor"
               ? "bg-accent/18 text-text ring-1 ring-accent/50 shadow-[0_0_12px_rgb(124_92_255/0.18)]"
               : "text-muted hover:bg-panel-hover hover:text-text",
@@ -94,6 +94,23 @@ export default function ModeSwitcher({ mode, onChange, favoritesCount, editorCou
               {editorCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "studio"}
+          onClick={() => onChange("studio")}
+          title={`${t.modeStudio} (Ctrl+4)`}
+          className={clsx(
+            "flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-all duration-150",
+            mode === "studio"
+              ? "bg-accent/18 text-text ring-1 ring-accent/50 shadow-[0_0_12px_rgb(124_92_255/0.18)]"
+              : "text-muted hover:bg-panel-hover hover:text-text",
+          )}
+        >
+          <Wrench size={12} className={mode === "studio" ? "shrink-0 text-accent-hover" : "shrink-0"} />
+          <span className="truncate">{t.modeStudio}</span>
         </button>
       </div>
     </div>

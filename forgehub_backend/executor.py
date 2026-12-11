@@ -14,18 +14,22 @@ GPU_HOURLY_USD = {
 import asyncio
 import base64
 import copy
+import mimetypes
 import threading
 import time
 import urllib.parse
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from forgehub_backend.comfy_cloud_client import COMFY_CLOUD_DEFAULT_URL, ComfyCloudClient
 from forgehub_backend.config import SETTINGS, is_direct_url, runpod_base_url_for
 from forgehub_backend.files import (
     DownloadCancelledError,
     cleanup_stale_temps,
     read_output_meta,
     read_uploaded_b64,
+    read_uploaded_bytes,
     save_output_b64,
     save_output_url,
     thumb_url,
@@ -106,6 +110,157 @@ def _as_b64(value: str) -> str:
         return value
 
 
+def _resolve_media_bytes(value: str, default_name: str) -> tuple[bytes, str, str]:
+    """Resolve a data URI, stored upload filename, or raw base64 string into (bytes, filename, mime)."""
+    if value.startswith("data:"):
+        header, b64_data = value.split(",", 1)
+        mime = header[5:].split(";", 1)[0].strip() or "application/octet-stream"
+        ext = mimetypes.guess_extension(mime) or ""
+        fname = default_name if "." in default_name else f"{default_name}{ext}"
+        return base64.b64decode(b64_data), fname, mime
+    try:
+        data, fname = read_uploaded_bytes(value)
+        mime = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+        return data, fname, mime
+    except FileNotFoundError:
+        pass
+    try:
+        raw = base64.b64decode(value, validate=True)
+        if len(value) > 256:
+            mime = mimetypes.guess_type(default_name)[0] or "application/octet-stream"
+            return raw, default_name, mime
+    except Exception:
+        pass
+    raise FileNotFoundError(f"Upload not found or invalid media payload: {value[:64]}")
+
+
+async def _upload_and_patch_comfy_cloud_media(
+    client: ComfyCloudClient,
+    prompt: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Upload input media via Comfy Cloud /api/v2/assets and patch loader nodes in the graph."""
+    patched = copy.deepcopy(prompt)
+
+    images = payload.get("images")
+    if isinstance(images, list) and images:
+        uploaded_refs: list[str] = []
+        for idx, item in enumerate(images):
+            if not isinstance(item, str) or not item:
+                continue
+            data, fname, mime = _resolve_media_bytes(item, f"image_{idx}.png")
+            resp = await client.upload_asset(data, fname, mime)
+            ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
+            uploaded_refs.append(ref)
+        img_idx = 0
+        for node in patched.values():
+            if not isinstance(node, dict):
+                continue
+            ct = str(node.get("class_type") or "")
+            if "LoadImage" in ct and img_idx < len(uploaded_refs):
+                node.setdefault("inputs", {})["image"] = uploaded_refs[img_idx]
+                img_idx += 1
+
+    video = payload.get("video")
+    if isinstance(video, str) and video:
+        data, fname, mime = _resolve_media_bytes(video, "video.mp4")
+        resp = await client.upload_asset(data, fname, mime)
+        ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
+        for node in patched.values():
+            if not isinstance(node, dict):
+                continue
+            ct = str(node.get("class_type") or "")
+            if "LoadVideo" in ct:
+                widget = "file" if ct == "LoadVideo" else "video"
+                node.setdefault("inputs", {})[widget] = ref
+
+    audio = payload.get("audio")
+    if isinstance(audio, str) and audio:
+        data, fname, mime = _resolve_media_bytes(audio, "audio.wav")
+        resp = await client.upload_asset(data, fname, mime)
+        ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
+        for node in patched.values():
+            if not isinstance(node, dict):
+                continue
+            ct = str(node.get("class_type") or "")
+            if "LoadAudio" in ct:
+                node.setdefault("inputs", {})["audio"] = ref
+
+    return patched
+
+
+def _normalize_comfy_cloud_status(raw: dict[str, Any], client: ComfyCloudClient) -> dict[str, Any]:
+    """Normalize Comfy API v2 job status payload to RunPod-compatible structure."""
+    status_raw = str(raw.get("status") or "").strip().lower()
+    if status_raw in ("waiting_to_dispatch", "pending", "queued"):
+        mapped = "IN_QUEUE"
+    elif status_raw in ("in_progress", "running", "canceling"):
+        mapped = "IN_PROGRESS"
+    elif status_raw in ("completed", "success", "succeeded"):
+        mapped = "COMPLETED"
+    elif status_raw in ("cancelled", "canceled"):
+        mapped = "CANCELLED"
+    else:
+        mapped = "FAILED"
+
+    raw_err = raw.get("error_message") or raw.get("error")
+    if isinstance(raw_err, dict):
+        err_msg = raw_err.get("message") or json.dumps(raw_err)
+    else:
+        err_msg = raw_err
+    out_list: list[dict[str, Any]] = []
+    texts: dict[str, str] = {}
+
+    if mapped == "COMPLETED":
+        raw_outputs = raw.get("outputs")
+        auth_headers = client.auth_headers() if client.api_key else None
+
+        def _append_file_entry(entry: dict[str, Any], idx: int) -> None:
+            aid = str(entry.get("asset_id") or entry.get("id") or "").strip()
+            direct_url = entry.get("download_url") or entry.get("url")
+            if isinstance(direct_url, str) and direct_url.startswith("/"):
+                url = f"{client.base_url}{direct_url}"
+            else:
+                url = str(direct_url) if direct_url else (client.asset_content_url(aid) if aid else "")
+            if not url:
+                return
+            kind = str(entry.get("kind") or entry.get("type") or "").lower()
+            default_ext = ".mp4" if kind == "video" else (".mp3" if kind == "audio" else ".png")
+            fname = str(entry.get("filename") or entry.get("name") or f"{aid or f'output_{idx}'}{default_ext}")
+            out_item: dict[str, Any] = {"filename": fname, "url": url}
+            if auth_headers and url.startswith(client.base_url):
+                out_item["headers"] = auth_headers
+            out_list.append(out_item)
+
+        if isinstance(raw_outputs, list):
+            for idx, item in enumerate(raw_outputs):
+                if not isinstance(item, dict):
+                    continue
+                kind = str(item.get("kind") or "").lower()
+                if kind == "text" or ("text" in item and not item.get("url") and not item.get("download_url") and not item.get("asset_id") and not item.get("id")):
+                    label = str(item.get("label") or item.get("name") or f"Text {idx + 1}")
+                    texts[label] = str(item.get("text") or item.get("value") or "")
+                else:
+                    _append_file_entry(item, idx)
+        elif isinstance(raw_outputs, dict):
+            idx = 0
+            for node_out in raw_outputs.values():
+                if not isinstance(node_out, dict):
+                    continue
+                for media_key in ("images", "videos", "gifs", "audio"):
+                    for entry in node_out.get(media_key) or []:
+                        if isinstance(entry, dict):
+                            _append_file_entry(entry, idx)
+                            idx += 1
+
+    return {
+        "id": raw.get("id") or raw.get("job_id"),
+        "status": mapped,
+        "error": err_msg,
+        "output": {"outputs": out_list, "texts": texts},
+    }
+
+
 def _record_to_status(rec: JobRecord) -> ExecutionStatus:
     status_str = "running" if rec.status in ("queued", "in_progress", "downloading") else rec.status
     outputs = [
@@ -158,7 +313,9 @@ class RunPodServerlessBackend:
         self._max_concurrent_downloads = max(1, int(max_concurrent_downloads or SETTINGS.max_concurrent_downloads))
         self._auto_monitor = auto_monitor
         self._clients: dict[str, RunPodClient] = {}
+        self._comfy_clients: dict[str, ComfyCloudClient] = {}
         self._job_endpoints: dict[str, str] = {}
+        self._job_providers: dict[str, str] = {}
         self._job_gpu_rate: dict[str, float] = {}
         self._endpoint_rates: dict[str, float] = {}
         self._job_meta: dict[str, dict[str, Any]] = {}
@@ -200,6 +357,25 @@ class RunPodServerlessBackend:
             client = self._clients[endpoint_id] = RunPodClient(endpoint_id=endpoint_id)
         return client
 
+    def _comfy_client_for(self, base_url: str | None) -> ComfyCloudClient:
+        resolved = (base_url or SETTINGS.comfy_cloud_base_url or COMFY_CLOUD_DEFAULT_URL).strip().rstrip("/")
+        client = self._comfy_clients.get(resolved)
+        if client is None or client.api_key != SETTINGS.comfy_cloud_api_key:
+            client = self._comfy_clients[resolved] = ComfyCloudClient(
+                api_key=SETTINGS.comfy_cloud_api_key,
+                base_url=resolved,
+            )
+        return client
+
+    def _provider_for_job(self, job_id: str) -> str:
+        if job_id in self._job_providers:
+            return self._job_providers[job_id]
+        rec = self.store.get_job(job_id, check_files=False)
+        if rec and rec.provider:
+            self._job_providers[job_id] = rec.provider
+            return rec.provider
+        return "runpod"
+
     def has_active_work(self) -> bool:
         """Return True if any job or batch is currently queued, running, or downloading."""
         if any(not t.done() for t in self._tasks.values()):
@@ -220,6 +396,7 @@ class RunPodServerlessBackend:
     async def reset_for_data_dir_change(self) -> None:
         """Clear per-folder in-memory runtime maps and rebuild RunPod HTTP clients."""
         self._job_endpoints.clear()
+        self._job_providers.clear()
         self._job_gpu_rate.clear()
         self._job_meta.clear()
         self._cancel_events.clear()
@@ -230,9 +407,10 @@ class RunPodServerlessBackend:
         await self.reload_clients()
 
     async def reload_clients(self) -> None:
-        """Rebuild RunPod HTTP clients after settings change without losing active jobs."""
-        old_clients = list(self._clients.values())
+        """Rebuild RunPod & Comfy Cloud HTTP clients after settings change without losing active jobs."""
+        old_clients: list[Any] = list(self._clients.values()) + list(self._comfy_clients.values())
         self._clients.clear()
+        self._comfy_clients.clear()
         self._endpoint_rates.clear()
         if not self._custom_client:
             old_clients.append(self.client)
@@ -253,10 +431,11 @@ class RunPodServerlessBackend:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        clients = list(self._clients.values())
+        clients: list[Any] = list(self._clients.values()) + list(self._comfy_clients.values())
         if not self._custom_client:
             clients.append(self.client)
         self._clients.clear()
+        self._comfy_clients.clear()
         for c in clients:
             if hasattr(c, "close"):
                 try:
@@ -277,6 +456,7 @@ class RunPodServerlessBackend:
 
     def _cleanup_job_runtime(self, job_id: str) -> None:
         self._job_endpoints.pop(job_id, None)
+        self._job_providers.pop(job_id, None)
         self._job_gpu_rate.pop(job_id, None)
         self._job_meta.pop(job_id, None)
         self._cancel_events.pop(job_id, None)
@@ -304,6 +484,7 @@ class RunPodServerlessBackend:
         active = self.store.list_active_jobs()
         for job in active:
             self._job_endpoints[job.job_id] = job.endpoint_id
+            self._job_providers[job.job_id] = job.provider or "runpod"
             if job.batch_id:
                 self._job_batches[job.job_id] = job.batch_id
             self._job_meta[job.job_id] = {
@@ -332,36 +513,52 @@ class RunPodServerlessBackend:
     async def queue(self, workflow: dict[str, Any], parameters: dict[str, Any],
                     job_input: dict[str, Any] | None = None, client_id: str | None = None,
                     job_meta: dict[str, Any] | None = None,
-                    public_endpoint: bool = False) -> str:
+                    public_endpoint: bool = False,
+                    provider: str = "runpod") -> str:
         payload = dict(job_input or {})
         endpoint_id = payload.pop("endpoint_id", "")
         graph_params = {k: v for k, v in parameters.items() if ":" in k}
         for key, value in parameters.items():
             if ":" not in key:
                 payload[key] = value
-        if public_endpoint:
-            # Public Endpoints take the declared input fields only — no graph,
-            # no bypass groups, no empty optional fields.
-            payload.pop("bypass_nodes", None)
-            for internal_key in ("workflow", "job_name"):
-                payload.pop(internal_key, None)
-            payload = {k: v for k, v in payload.items() if v is not None and v != ""}
-        else:
-            # Ship the full API-format graph inside the job — the handler runs its
-            # standard patch pass (media upload, unet/lora needles, config presets)
-            # on it, so the worker needs no baked workflow templates.
+        if provider == "comfy_cloud":
             patched = _apply_parameters(workflow, graph_params)
             bypass_ids = payload.pop("bypass_nodes", None)
             if bypass_ids:
                 patched = _bypass_nodes(patched, bypass_ids)
-            if patched:
-                payload["prompt_graph"] = patched
-        for media_key in ("images", "image", "video", "audio"):
-            if payload.get(media_key):
-                v = payload[media_key]
-                payload[media_key] = [_as_b64(x) for x in v] if isinstance(v, list) else _as_b64(v)
-        job_id = await self._client_for(endpoint_id).run(payload)
+            base_url = (endpoint_id or SETTINGS.comfy_cloud_base_url or COMFY_CLOUD_DEFAULT_URL).strip().rstrip("/")
+            cc_client = self._comfy_client_for(base_url)
+            patched = await _upload_and_patch_comfy_cloud_media(cc_client, patched, payload)
+            resp = await cc_client.submit_job(patched, idempotency_key=f"fh-{uuid.uuid4().hex}")
+            job_id = str(resp.get("id") or resp.get("job_id") or "")
+            if not job_id:
+                raise RuntimeError(f"Comfy Cloud /api/v2/jobs did not return a job id: {resp}")
+            endpoint_id = base_url
+        else:
+            if public_endpoint:
+                # Public Endpoints take the declared input fields only — no graph,
+                # no bypass groups, no empty optional fields.
+                payload.pop("bypass_nodes", None)
+                for internal_key in ("workflow", "job_name"):
+                    payload.pop(internal_key, None)
+                payload = {k: v for k, v in payload.items() if v is not None and v != ""}
+            else:
+                # Ship the full API-format graph inside the job — the handler runs its
+                # standard patch pass (media upload, unet/lora needles, config presets)
+                # on it, so the worker needs no baked workflow templates.
+                patched = _apply_parameters(workflow, graph_params)
+                bypass_ids = payload.pop("bypass_nodes", None)
+                if bypass_ids:
+                    patched = _bypass_nodes(patched, bypass_ids)
+                if patched:
+                    payload["prompt_graph"] = patched
+            for media_key in ("images", "image", "video", "audio"):
+                if payload.get(media_key):
+                    v = payload[media_key]
+                    payload[media_key] = [_as_b64(x) for x in v] if isinstance(v, list) else _as_b64(v)
+            job_id = await self._client_for(endpoint_id).run(payload)
         self._job_endpoints[job_id] = endpoint_id
+        self._job_providers[job_id] = provider or "runpod"
         self._cancelled_jobs.discard(job_id)
         meta_dict = dict(job_meta or {})
         if meta_dict:
@@ -381,6 +578,7 @@ class RunPodServerlessBackend:
                 workflow_id=wf_id,
                 workflow_name=wf_name,
                 endpoint_id=endpoint_id,
+                provider=provider or "runpod",
                 status="queued",
                 remote_status="IN_QUEUE",
                 created_at=now,
@@ -435,12 +633,18 @@ class RunPodServerlessBackend:
             return ExecutionStatus(prompt_id=job_id, status="cancelled")
 
         endpoint_id = self._endpoint_for_job(job_id)
-        if job_id not in self._job_gpu_rate:
-            rate = await self._rate_for(endpoint_id)
-            if rate:
-                self._job_gpu_rate[job_id] = rate
+        provider = self._provider_for_job(job_id)
+        if provider == "comfy_cloud":
+            cc_client = self._comfy_client_for(endpoint_id)
+            raw = await cc_client.get_job_status(job_id)
+            result = _normalize_comfy_cloud_status(raw, cc_client)
+        else:
+            if job_id not in self._job_gpu_rate:
+                rate = await self._rate_for(endpoint_id)
+                if rate:
+                    self._job_gpu_rate[job_id] = rate
 
-        result = await self._client_for(endpoint_id).status(job_id)
+            result = await self._client_for(endpoint_id).status(job_id)
         if job_id in self._cancelled_jobs:
             return ExecutionStatus(prompt_id=job_id, status="cancelled")
 
@@ -633,6 +837,7 @@ class RunPodServerlessBackend:
                             cancel_event=cancel_event,
                             on_progress=_on_progress,
                             meta=meta,
+                            headers=item.get("headers"),
                         )
                     else:
                         saved = await asyncio.to_thread(
@@ -690,10 +895,11 @@ class RunPodServerlessBackend:
                 )
 
         download_ms = int((time.monotonic() - dl_started) * 1000)
+        provider = self._provider_for_job(job_id)
         cost_usd = (
             float(job_out["cost"])
             if isinstance(job_out.get("cost"), (int, float))
-            else self._cost(job_id, elapsed_ms)
+            else (None if provider == "comfy_cloud" else self._cost(job_id, elapsed_ms))
         )
 
         if download_errors and not outputs:
@@ -817,9 +1023,13 @@ class RunPodServerlessBackend:
         rec = self.store.get_job(job_id, check_files=False)
         should_cancel_remote = rec is None or rec.status in ("queued", "in_progress")
         endpoint_id = self._endpoint_for_job(job_id)
+        provider = self._provider_for_job(job_id)
         if should_cancel_remote:
             try:
-                await self._client_for(endpoint_id).cancel(job_id)
+                if provider == "comfy_cloud":
+                    await self._comfy_client_for(endpoint_id).cancel_job(job_id)
+                else:
+                    await self._client_for(endpoint_id).cancel(job_id)
             except Exception as exc:
                 # If the job already finished remotely just before cancel arrived, don't fail local cancellation.
                 if rec is None:
