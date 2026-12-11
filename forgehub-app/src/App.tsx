@@ -16,6 +16,7 @@ import {
   UpdateInfo,
   Workflow,
 } from "./api";
+import { firstWithRole, hasRole, primaryPromptKey } from "./paramRoles";
 import ActiveJobsBar from "./components/ActiveJobsBar";
 import ChatDrawer from "./components/ChatDrawer";
 import ExportMediaModal from "./components/ExportMediaModal";
@@ -1996,8 +1997,9 @@ export default function App() {
           params[p.key] = v;
         }
       }
-      const hasEnhanceParam = (workflow.parameters || []).some((p) => p.key === "enhance");
-      if (hasEnhanceParam && params.enhance !== false && params.enhance !== "off") {
+      const enhanceKey = firstWithRole(workflow.parameters, "enhancer_toggle")?.key;
+      const hasEnhanceParam = enhanceKey !== undefined;
+      if (hasEnhanceParam && params[enhanceKey] !== false && params[enhanceKey] !== "off") {
         const chosenEngine =
           (typeof values.enhance_engine === "string" && values.enhance_engine) ||
           (chatEnabled ? defaultEnhancerEngine : "qwenvl");
@@ -2175,7 +2177,7 @@ export default function App() {
           lightboxOpen={!!lightboxState}
           canReference={!!(imageParam || audioParam || videoParam)}
           referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
-          canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
+          canUsePrompt={hasRole(workflow?.parameters, "primary_prompt")}
           onUseAsInput={useAsInput}
           onImportJob={(job) => void importJobToForm(job)}
           onUsePromptOnly={(text) => {
@@ -2279,7 +2281,7 @@ export default function App() {
                 title: t.wildcardsManager,
                 active: wildcardsOpen,
                 onClick: () => {
-                  const wp = workflow?.parameters?.find((p) => p.key === "prompt")?.wildcard_prefix || "";
+                  const wp = firstWithRole(workflow?.parameters, "primary_prompt")?.wildcard_prefix || "";
                   setWildcardsInitialPrefix(wp);
                   setWildcardsInitialDraft("");
                   setWildcardsOpen(true);
@@ -2680,7 +2682,7 @@ export default function App() {
           setAppMode("outputs");
         }}
         editorSourceKeys={editorSourceKeys}
-        canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
+        canUsePrompt={hasRole(workflow?.parameters, "primary_prompt")}
         onAddVideosToEditor={(videos) => addVideosToEditor(videos, { switchToEditor: false })}
         onEditVideos={openVideosInEditor}
         onUseAudioInEditor={(audio) => void useAudioInEditor(audio)}
@@ -2743,7 +2745,7 @@ export default function App() {
         }
         canReference={!!(imageParam || audioParam || videoParam)}
         referenceKinds={{ image: !!imageParam, audio: !!audioParam, video: !!videoParam }}
-        canUsePrompt={(workflow?.parameters || []).some((p) => p.key === "prompt")}
+        canUsePrompt={hasRole(workflow?.parameters, "primary_prompt")}
         onUseAsInput={useAsInput}
         onImportJob={async (job) => {
           setLightboxState(null);
@@ -2799,7 +2801,7 @@ export default function App() {
         open={chatOpen}
         onClose={() => setChatOpen(false)}
         onInsertPrompt={
-          (workflow?.parameters || []).some((p) => p.key === "prompt")
+          hasRole(workflow?.parameters, "primary_prompt")
             ? (text) => setValue("prompt", text)
             : undefined
         }
@@ -2841,11 +2843,12 @@ export default function App() {
         initialPrefix={wildcardsInitialPrefix}
         initialDraftText={wildcardsInitialDraft}
         onInsertInPrompt={
-          (workflow?.parameters || []).some((p) => p.key === "prompt")
+          hasRole(workflow?.parameters, "primary_prompt")
             ? (token) => {
-                const cur = String(values.prompt ?? "");
+                const promptKey = primaryPromptKey(workflow?.parameters);
+                const cur = String(values[promptKey] ?? "");
                 const sep = cur && !/\s$/.test(cur) ? " " : "";
-                setValue("prompt", `${cur}${sep}${token}`);
+                setValue(promptKey, `${cur}${sep}${token}`);
                 setWildcardsOpen(false);
               }
             : undefined

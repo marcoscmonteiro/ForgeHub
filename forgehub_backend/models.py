@@ -10,6 +10,7 @@ class WorkflowParameter(BaseModel):
     label: str = ""
     type: str = "text"  # text | int | float | select | images | video
     target: str = "job"  # "job" | "node:<id>:<widget>" | "prompt" (appended to prompt)
+    role: str | None = None  # v2 semantic role (see param_roles.VALID_ROLES); None = infer from legacy key/type
     widget: str | None = None  # optional display control override (aspect_ratio, searchable_select, chips, toggle, textarea, wildcard_textarea, input, select)
     section: str | None = None  # optional form section override (Prompt, Generation, Post-processing, Parameters)
     wildcard_prefix: str | None = None
@@ -45,6 +46,7 @@ class WorkflowMeta(BaseModel):
     remote_source_path: str = ""
     base_workflow_id: str = ""
     is_custom: bool = False
+    schema_version: int = 1  # 2 = parameters carry explicit `role`; custom (Studio) workflows are always 2
 
 
 class WorkflowListResponse(BaseModel):

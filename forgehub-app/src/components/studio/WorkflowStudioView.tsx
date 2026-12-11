@@ -29,123 +29,19 @@ import type {
   ForgeHubClient,
   InspectedNode,
   InspectedWidget,
+  ParamRole,
   Workflow,
   WorkflowParam,
   WorkflowValidationIssue,
   WorkflowValidationResult,
 } from "../../api";
 import { useT } from "../../i18n";
+import { PARAM_ROLES, SCHEMA_VERSION, effectiveRole, migrateParamsToV2, nodeAddress } from "../../paramRoles";
 import ModeSwitcher, { AppMode } from "../ModeSwitcher";
 import RecipeForm from "../RecipeForm";
 import { Badge, Button, Label, Select, TextArea, TextInput } from "../ui";
 
 type SourceTab = "custom" | "clone" | "comfy" | "import";
-
-interface StandardKeyOption {
-  key: string;
-  hint: string;
-}
-
-const STANDARD_PARAM_KEYS: StandardKeyOption[] = [
-  { key: "prompt", hint: "Main prompt" },
-  { key: "negative_prompt", hint: "Negative prompt" },
-  { key: "enhance", hint: "LLM enhance toggle" },
-  { key: "images", hint: "Reference image(s)" },
-  { key: "image_size", hint: "Aspect ratio / resolution" },
-  { key: "aspect_ratio", hint: "Aspect ratio" },
-  { key: "seed", hint: "Seed (-1 = random)" },
-  { key: "steps", hint: "Inference steps" },
-  { key: "cfg", hint: "CFG scale" },
-  { key: "duration", hint: "Video duration" },
-  { key: "fps", hint: "Frame rate" },
-  { key: "style", hint: "Style modifier" },
-  { key: "camera", hint: "Camera modifier" },
-  { key: "lighting", hint: "Lighting modifier" },
-];
-
-function KeyCombobox({
-  value,
-  onChange,
-  suggestions,
-  headerLabel,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  suggestions: StandardKeyOption[];
-  headerLabel: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [open]);
-
-  const q = value.trim().toLowerCase();
-  const filtered = q
-    ? suggestions.filter(
-        (s) => s.key.toLowerCase().includes(q) || s.hint.toLowerCase().includes(q),
-      )
-    : suggestions;
-
-  return (
-    <div ref={containerRef} className="relative">
-      <TextInput
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setOpen(true)}
-        className="pr-7 font-mono text-[11.5px]"
-      />
-      <button
-        type="button"
-        tabIndex={-1}
-        onClick={() => setOpen((o) => !o)}
-        className="absolute inset-y-0 right-1.5 flex items-center text-muted hover:text-text"
-      >
-        <ChevronDown size={12} />
-      </button>
-      {open && filtered.length > 0 && (
-        <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-border bg-bg-elev py-1 shadow-xl">
-          <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-faint">
-            {headerLabel}
-          </div>
-          {filtered.map((s) => (
-            <button
-              key={s.key}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onChange(s.key);
-                setOpen(false);
-              }}
-              className={clsx(
-                "flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-[11px] hover:bg-panel-hover",
-                s.key === value ? "text-accent-hover" : "text-text",
-              )}
-            >
-              <span className="font-mono">{s.key}</span>
-              <span className="truncate text-[10px] text-faint">{s.hint}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 interface Props {
   mode: AppMode;
@@ -527,7 +423,7 @@ export default function WorkflowStudioView({
       setWarnings(res.warnings || []);
       setJsonText(JSON.stringify(res.merged_meta, null, 2));
       seedPreviewFromMeta(res.merged_meta);
-      setStatusMsg("Synced remote graph — review changes and click Save.");
+      setStatusMsg("Synced remote graph â€” review changes and click Save.");
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -575,6 +471,13 @@ export default function WorkflowStudioView({
         nextParams[fix.param_index] = { ...cur, target: String(fix.target) };
       }
       return { ...meta, parameters: nextParams };
+    }
+    if (fix.action === "migrate_to_v2") {
+      return {
+        ...meta,
+        schema_version: SCHEMA_VERSION,
+        parameters: migrateParamsToV2(meta.parameters || [], Object.keys(meta.bypass_groups || {})),
+      };
     }
     if (fix.action === "prune_bypass_nodes" && typeof fix.group === "string") {
       const bg = { ...(meta.bypass_groups || {}) };
@@ -792,6 +695,7 @@ export default function WorkflowStudioView({
           nextParam.target = prev.provider === "runpod" ? "job" : `node:${w.node_id}:${w.widget}`;
           nextParam.max = w.max ?? 1;
         }
+        nextParam.role = effectiveRole(nextParam, Object.keys(prev.bypass_groups || {}));
         list.push(nextParam);
       }
       return { ...prev, parameters: list };
@@ -802,6 +706,23 @@ export default function WorkflowStudioView({
     updateMeta((prev) => {
       const next = [...(prev.parameters || [])];
       next[idx] = { ...next[idx], ...patch };
+      return { ...prev, parameters: next };
+    });
+  };
+
+  const changeRole = (idx: number, role: ParamRole) => {
+    updateMeta((prev) => {
+      const next = [...(prev.parameters || [])];
+      const cur = next[idx];
+      if (!cur) return prev;
+      const patch: Partial<WorkflowParam> = { role };
+      // `prompt` is the graph-less address of a prompt modifier; leaving the role releases it.
+      if (role === "prompt_modifier" && (!cur.target || cur.target === "job")) patch.target = "prompt";
+      if (role !== "prompt_modifier" && cur.target === "prompt") {
+        patch.target = "job";
+        patch.prepend = undefined;
+      }
+      next[idx] = { ...cur, ...patch };
       return { ...prev, parameters: next };
     });
   };
@@ -852,12 +773,13 @@ export default function WorkflowStudioView({
   const setAsPrimaryPrompt = (idx: number) => {
     updateMeta((prev) => {
       const next = [...(prev.parameters || [])].map((item, i) => {
-        if (i !== idx && item.key === "prompt") {
+        if (i !== idx && (item.key === "prompt" || item.role === "primary_prompt")) {
           const pair = paramTargetPair(item);
           return {
             ...item,
             key: pair ? `${pair.nodeId}:${pair.widget}` : "prompt_prev",
             target: pair ? `node:${pair.nodeId}:${pair.widget}` : item.target,
+            role: "none" as ParamRole,
           };
         }
         return item;
@@ -867,6 +789,7 @@ export default function WorkflowStudioView({
       next[idx] = {
         ...cur,
         key: "prompt",
+        role: "primary_prompt" as ParamRole,
         label: cur.label || "Prompt",
         target: pair ? `node:${pair.nodeId}:${pair.widget}` : cur.target,
         widget: "wildcard_textarea",
@@ -918,6 +841,7 @@ export default function WorkflowStudioView({
           label: "Style",
           type: "select",
           target: "prompt",
+          role: "prompt_modifier",
           prepend: true,
           section: "Prompt",
           default: "None",
@@ -935,6 +859,7 @@ export default function WorkflowStudioView({
           label: "Resolution",
           type: "select",
           target: "job",
+          role: "resolution_split",
           widget: "aspect_ratio",
           section: "Generation",
           splits,
@@ -953,6 +878,7 @@ export default function WorkflowStudioView({
           label: "Custom Parameter",
           type: "text",
           target: "job",
+          role: "none",
           default: "",
         };
       }
@@ -1012,6 +938,7 @@ export default function WorkflowStudioView({
             label: `Enable ${nice}`,
             type: "select",
             target: "job",
+            role: "bypass_toggle",
             widget: "toggle",
             section: "Generation",
             default: "on",
@@ -1041,13 +968,35 @@ export default function WorkflowStudioView({
     }
   };
 
-  const keySuggestions = useMemo<StandardKeyOption[]>(() => {
-    const bypass = Object.keys(draftMeta?.bypass_groups || {}).map((g) => ({
-      key: `enable_${g}`,
-      hint: `Bypass group "${g}"`,
-    }));
-    return [...STANDARD_PARAM_KEYS, ...bypass];
-  }, [draftMeta?.bypass_groups]);
+  const bypassGroupNames = useMemo(
+    () => Object.keys(draftMeta?.bypass_groups || {}),
+    [draftMeta?.bypass_groups],
+  );
+
+  const roleLabels: Record<ParamRole, string> = {
+    none: t.studioRoleNone,
+    primary_prompt: t.studioRolePrimaryPrompt,
+    prompt_modifier: t.studioRolePromptModifier,
+    random_seed: t.studioRoleRandomSeed,
+    enhancer_toggle: t.studioRoleEnhancerToggle,
+    bypass_toggle: t.studioRoleBypassToggle,
+    media_image: t.studioRoleMediaImage,
+    media_video: t.studioRoleMediaVideo,
+    media_audio: t.studioRoleMediaAudio,
+    resolution_split: t.studioRoleResolutionSplit,
+  };
+
+  // Every node/widget a node-bound param may be re-bound to (target is never typed by hand).
+  const bindingChoices = useMemo(
+    () =>
+      nodes.flatMap((n) =>
+        n.widgets.map((w) => ({
+          value: `node:${n.node_id}:${w.widget}`,
+          label: `${n.title || n.class_type} (#${n.node_id}) Â· ${w.widget}`,
+        })),
+      ),
+    [nodes],
+  );
 
   const deleteTargetWf = confirmDeleteId
     ? workflows.find((w) => w.id === confirmDeleteId)
@@ -1556,7 +1505,7 @@ export default function WorkflowStudioView({
                 <input
                   value={nodeQuery}
                   onChange={(e) => setNodeQuery(e.target.value)}
-                  placeholder="Filter nodes / widgets…"
+                  placeholder="Filter nodes / widgetsâ€¦"
                   className="w-full rounded-lg border border-border bg-bg-elev px-2.5 py-1 text-[11.5px] text-text outline-none focus:border-accent/70"
                 />
               </div>
@@ -1942,7 +1891,7 @@ export default function WorkflowStudioView({
                             <GripVertical size={13} />
                           </span>
                           <span className="truncate font-mono text-[11px] text-accent-hover">
-                            {p.key} → {p.target || "job"}
+                            {p.key} â†’ {p.target || "job"}
                           </span>
                           {(hasCardError || hasCardWarn) && (
                             <span
@@ -2020,6 +1969,19 @@ export default function WorkflowStudioView({
                           </Select>
                         </div>
                         <div>
+                          <Label>{t.studioRoleLabel}</Label>
+                          <Select
+                            value={effectiveRole(p, bypassGroupNames)}
+                            onChange={(e) => changeRole(idx, e.target.value as ParamRole)}
+                          >
+                            {PARAM_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {roleLabels[r]}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <div>
                           <Label>{t.studioSectionLabel}</Label>
                           <Select
                             value={p.section || ""}
@@ -2060,14 +2022,7 @@ export default function WorkflowStudioView({
                               }}
                             />
                           )}
-                          {(p.key === "seed" ||
-                            p.key === "noise_seed" ||
-                            p.key.endsWith(":seed") ||
-                            p.key.endsWith(":noise_seed") ||
-                            p.key.endsWith(".seed") ||
-                            (p.target || "").endsWith(":seed") ||
-                            (p.target || "").endsWith(":noise_seed") ||
-                            (p.target || "").endsWith(".seed")) && (
+                          {effectiveRole(p, bypassGroupNames) === "random_seed" && (
                             <p className="mt-1 text-[10px] text-faint">
                               {t.studioSeedRandomHint}
                             </p>
@@ -2106,7 +2061,7 @@ export default function WorkflowStudioView({
                             />
                           </div>
                         )}
-                        {p.type === "text" && (p.widget === "wildcard_textarea" || p.key === "prompt") && (
+                        {p.type === "text" && (p.widget === "wildcard_textarea" || effectiveRole(p, bypassGroupNames) === "primary_prompt") && (
                           <div className="col-span-2">
                             <Label>{t.studioWildcardPrefix}</Label>
                             <div className="flex items-center gap-1.5">
@@ -2132,7 +2087,7 @@ export default function WorkflowStudioView({
                             </div>
                           </div>
                         )}
-                        {p.type === "text" && p.key !== "prompt" && (
+                        {p.type === "text" && effectiveRole(p, bypassGroupNames) !== "primary_prompt" && (
                           <div className="col-span-2">
                             <button
                               type="button"
@@ -2172,28 +2127,40 @@ export default function WorkflowStudioView({
                           {advOpen && (
                           <div className="mt-2 grid grid-cols-2 gap-2">
                             <div>
-                              <Label>Key</Label>
-                              <KeyCombobox
-                                value={p.key}
-                                onChange={(val) => {
-                                  const patch: Partial<WorkflowParam> = { key: val };
-                                  if (p.target === "node" && p.key.includes(":")) {
-                                    patch.target = `node:${p.key}`;
-                                  }
-                                  updateParamAt(idx, patch);
-                                }}
-                                suggestions={keySuggestions}
-                                headerLabel={t.studioStandardKeys}
-                              />
-                            </div>
-                            <div>
-                              <Label>Target</Label>
+                              <Label>{t.studioKeyIdLabel}</Label>
                               <TextInput
-                                value={p.target || "job"}
-                                onChange={(e) => updateParamAt(idx, { target: e.target.value })}
-                                placeholder="node | node:<id>:<widget> | job | prompt"
+                                value={p.key}
+                                onChange={(e) => updateParamAt(idx, { key: e.target.value.replace(/\s+/g, "_") })}
                                 className="font-mono text-[11.5px]"
                               />
+                              {(draftMeta.parameters || []).some((o, oi) => oi !== idx && o.key === p.key) && (
+                                <p className="mt-1 text-[10px] text-danger">{t.studioKeyDuplicate}</p>
+                              )}
+                            </div>
+                            <div>
+                              <Label>{t.studioTargetReadonly}</Label>
+                              <div
+                                title={p.target || "job"}
+                                className="truncate rounded-lg border border-border bg-bg-elev/60 px-2.5 py-1.5 font-mono text-[11.5px] text-muted"
+                              >
+                                {p.target || "job"}
+                              </div>
+                              {nodeAddress(p) && bindingChoices.length > 0 && (
+                                <Select
+                                  value=""
+                                  onChange={(e) => {
+                                    if (e.target.value) updateParamAt(idx, { target: e.target.value });
+                                  }}
+                                  className="mt-1 text-[11px]"
+                                >
+                                  <option value="">{t.studioChangeBinding}</option>
+                                  {bindingChoices.map((c) => (
+                                    <option key={c.value} value={c.value}>
+                                      {c.label}
+                                    </option>
+                                  ))}
+                                </Select>
+                              )}
                             </div>
                             {p.target === "prompt" && (
                               <label className="col-span-2 flex cursor-pointer items-center gap-2 text-[11.5px] text-text">

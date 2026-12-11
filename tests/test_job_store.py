@@ -251,8 +251,9 @@ def test_output_job_endpoint_sources(tmp_path: Path, monkeypatch):
         r3 = client.get("/outputs/plain.jpg/job")
         assert r3.status_code == 200
         d3 = r3.json()
-        assert d3 == {"source": "none", "job": None}
+        assert (d3["source"], d3["job"]) == ("none", None)
 
         r4 = client.get("/outputs/does_not_exist.png/job")
         assert r4.status_code == 200
-        assert r4.json() == {"source": "none", "job": None}
+        d4 = r4.json()
+        assert (d4["source"], d4["job"]) == ("none", None)

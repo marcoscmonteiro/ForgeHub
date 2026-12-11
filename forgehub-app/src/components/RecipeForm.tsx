@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, EyeOff, Film, History, ImagePlus, Music, RotateCcw, Search, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { EnhancerEngine, ForgeHubClient, JobRecord, WorkflowParam } from "../api";
+import { effectiveRole, firstWithRole, hasRole, primaryPromptKey } from "../paramRoles";
 import { Card, Label, Select, TextArea, TextInput, Toggle } from "./ui";
 import OutputThumb from "./OutputThumb";
 import WildcardTextArea from "./WildcardTextArea";
@@ -373,8 +374,9 @@ const binarySelectPair = (p: WorkflowParam): [string, string] | null => {
 
 const resolveDisplayWidget = (p: WorkflowParam): string | undefined => {
   if (p.widget && p.widget !== "auto") return p.widget;
-  if (p.key === "image_size") return "aspect_ratio";
-  if (p.key === "prompt") return "wildcard_textarea";
+  // Legacy (v1) key shortcut; v2 metas pick the control through `widget`.
+  if (!p.role && p.key === "image_size") return "aspect_ratio";
+  if (effectiveRole(p) === "primary_prompt") return "wildcard_textarea";
   if (p.type === "select" && (p.options?.length ?? 0) > 50) return "searchable_select";
   return undefined;
 };
@@ -788,7 +790,8 @@ export default function RecipeForm({
     );
   };
 
-  const enhanceOn = values.enhance !== false && values.enhance !== "off";
+  const enhanceKey = firstWithRole(parameters, "enhancer_toggle")?.key || "enhance";
+  const enhanceOn = values[enhanceKey] !== false && values[enhanceKey] !== "off";
   const rawEngine = (values.enhance_engine as string | undefined) || defaultEnhancerEngine || "qwenvl";
   const enhancerMode: "off" | "qwenvl" | "prompt_assist" = !enhanceOn
     ? "off"
@@ -798,19 +801,19 @@ export default function RecipeForm({
 
   const setEnhancerMode = (mode: "off" | "qwenvl" | "prompt_assist") => {
     if (mode === "off") {
-      setValue("enhance", false);
+      setValue(enhanceKey, false);
       return;
     }
     if (mode === "prompt_assist" && !chatEnabled) {
       onOpenLlmSettings?.();
       return;
     }
-    setValue("enhance", true);
+    setValue(enhanceKey, true);
     setValue("enhance_engine", mode);
   };
 
   const handlePreviewEnhance = async () => {
-    const promptText = String(values.prompt ?? "").trim();
+    const promptText = String(values[primaryPromptKey(parameters)] ?? "").trim();
     if (!promptText || !workflowId || enhancingPreview) return;
     setEnhancingPreview(true);
     onError("");
@@ -848,7 +851,7 @@ export default function RecipeForm({
     for (let i = 0; i < params.length; i++) {
       const p = params[i];
       if (p.parent) continue; // shown inside its parent's childPanel
-      if (p.key === "enhance") {
+      if (effectiveRole(p) === "enhancer_toggle") {
         rows.push(
           <div key={p.key} className="space-y-1.5">
             <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-border bg-bg-elev/40 p-1">
@@ -951,11 +954,11 @@ export default function RecipeForm({
             )}
             {s.title === "Prompt" && (
               <span className="relative ml-auto flex items-center gap-1.5">
-                {chatEnabled && workflowId && parameters.some((p) => p.key === "prompt") && (
+                {chatEnabled && workflowId && hasRole(parameters, "primary_prompt") && (
                   <button
                     type="button"
                     onClick={() => void handlePreviewEnhance()}
-                    disabled={enhancingPreview || !String(values.prompt ?? "").trim()}
+                    disabled={enhancingPreview || !String(values[primaryPromptKey(parameters)] ?? "").trim()}
                     title={t.enhancerBadgeLlm}
                     className="flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-medium normal-case tracking-normal text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
                   >

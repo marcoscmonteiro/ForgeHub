@@ -855,6 +855,7 @@ def test_validate_workflow_meta_catches_all_issue_classes():
     # Valid case
     valid_meta = {
         "id": "ok",
+        "schema_version": 2,
         "name": "OK",
         "provider": "comfy_cloud",
         "outputs": ["image"],

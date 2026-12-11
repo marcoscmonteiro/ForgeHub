@@ -496,6 +496,21 @@ export interface Translations {
   studioImportedBadge: string;
   studioDropJsonHint: string;
   studioWidgetLabel: string;
+  studioRoleLabel: string;
+  studioRoleNone: string;
+  studioRolePrimaryPrompt: string;
+  studioRolePromptModifier: string;
+  studioRoleRandomSeed: string;
+  studioRoleEnhancerToggle: string;
+  studioRoleBypassToggle: string;
+  studioRoleMediaImage: string;
+  studioRoleMediaVideo: string;
+  studioRoleMediaAudio: string;
+  studioRoleResolutionSplit: string;
+  studioTargetReadonly: string;
+  studioChangeBinding: string;
+  studioKeyDuplicate: string;
+  studioKeyIdLabel: string;
   studioSectionLabel: string;
   studioSetPrimaryPrompt: string;
   studioPrimaryPromptBadge: string;
@@ -1269,6 +1284,21 @@ export const translations: Record<Language, Translations> = {
     studioImportedBadge: "Imported",
     studioDropJsonHint: "Drop a ComfyUI API JSON file here or click to browse",
     studioWidgetLabel: "Display Widget",
+    studioRoleLabel: "Role",
+    studioRoleNone: "None (plain field)",
+    studioRolePrimaryPrompt: "Primary prompt",
+    studioRolePromptModifier: "Prompt modifier",
+    studioRoleRandomSeed: "Random seed (-1)",
+    studioRoleEnhancerToggle: "Enhancer toggle",
+    studioRoleBypassToggle: "Bypass toggle",
+    studioRoleMediaImage: "Image input",
+    studioRoleMediaVideo: "Video input",
+    studioRoleMediaAudio: "Audio input",
+    studioRoleResolutionSplit: "Resolution split",
+    studioTargetReadonly: "Target (read-only)",
+    studioChangeBinding: "Change binding…",
+    studioKeyDuplicate: "This key is already used by another field.",
+    studioKeyIdLabel: "Key (unique ID)",
     studioSectionLabel: "Section",
     studioSetPrimaryPrompt: "Set as Primary Prompt",
     studioPrimaryPromptBadge: "Primary Prompt",
@@ -2038,6 +2068,21 @@ export const translations: Record<Language, Translations> = {
     studioImportedBadge: "Importato",
     studioDropJsonHint: "Trascina qui un file JSON API di ComfyUI o clicca per sfogliare",
     studioWidgetLabel: "Controllo Visivo",
+    studioRoleLabel: "Ruolo",
+    studioRoleNone: "Nessuno (campo semplice)",
+    studioRolePrimaryPrompt: "Prompt principale",
+    studioRolePromptModifier: "Modificatore del prompt",
+    studioRoleRandomSeed: "Seed casuale (-1)",
+    studioRoleEnhancerToggle: "Interruttore enhancer",
+    studioRoleBypassToggle: "Interruttore bypass",
+    studioRoleMediaImage: "Input immagine",
+    studioRoleMediaVideo: "Input video",
+    studioRoleMediaAudio: "Input audio",
+    studioRoleResolutionSplit: "Divisione risoluzione",
+    studioTargetReadonly: "Target (sola lettura)",
+    studioChangeBinding: "Cambia collegamento…",
+    studioKeyDuplicate: "Questa chiave è già usata da un altro campo.",
+    studioKeyIdLabel: "Chiave (ID univoco)",
     studioSectionLabel: "Sezione",
     studioSetPrimaryPrompt: "Imposta come Prompt principale",
     studioPrimaryPromptBadge: "Prompt Principale",
@@ -2807,6 +2852,21 @@ export const translations: Record<Language, Translations> = {
     studioImportedBadge: "Importado",
     studioDropJsonHint: "Arrastra un JSON API de ComfyUI aquí o haz clic para elegir",
     studioWidgetLabel: "Control Visual",
+    studioRoleLabel: "Rol",
+    studioRoleNone: "Ninguno (campo simple)",
+    studioRolePrimaryPrompt: "Prompt principal",
+    studioRolePromptModifier: "Modificador de prompt",
+    studioRoleRandomSeed: "Seed aleatoria (-1)",
+    studioRoleEnhancerToggle: "Interruptor de enhancer",
+    studioRoleBypassToggle: "Interruptor de bypass",
+    studioRoleMediaImage: "Entrada de imagen",
+    studioRoleMediaVideo: "Entrada de video",
+    studioRoleMediaAudio: "Entrada de audio",
+    studioRoleResolutionSplit: "División de resolución",
+    studioTargetReadonly: "Target (solo lectura)",
+    studioChangeBinding: "Cambiar vínculo…",
+    studioKeyDuplicate: "Esta clave ya la usa otro campo.",
+    studioKeyIdLabel: "Clave (ID único)",
     studioSectionLabel: "Sección",
     studioSetPrimaryPrompt: "Fijar como Prompt principal",
     studioPrimaryPromptBadge: "Prompt Principal",
@@ -3576,6 +3636,21 @@ export const translations: Record<Language, Translations> = {
     studioImportedBadge: "Importado",
     studioDropJsonHint: "Arraste um arquivo JSON API do ComfyUI aqui ou clique para selecionar",
     studioWidgetLabel: "Controle Visual",
+    studioRoleLabel: "Papel",
+    studioRoleNone: "Nenhum (campo simples)",
+    studioRolePrimaryPrompt: "Prompt principal",
+    studioRolePromptModifier: "Modificador de prompt",
+    studioRoleRandomSeed: "Seed aleatória (-1)",
+    studioRoleEnhancerToggle: "Alternador do enhancer",
+    studioRoleBypassToggle: "Alternador de bypass",
+    studioRoleMediaImage: "Entrada de imagem",
+    studioRoleMediaVideo: "Entrada de vídeo",
+    studioRoleMediaAudio: "Entrada de áudio",
+    studioRoleResolutionSplit: "Divisão de resolução",
+    studioTargetReadonly: "Target (somente leitura)",
+    studioChangeBinding: "Alterar vínculo…",
+    studioKeyDuplicate: "Esta chave já é usada por outro campo.",
+    studioKeyIdLabel: "Chave (ID único)",
     studioSectionLabel: "Seção",
     studioSetPrimaryPrompt: "Definir como Prompt principal",
     studioPrimaryPromptBadge: "Prompt Principal",

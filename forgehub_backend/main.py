@@ -24,6 +24,16 @@ from fastapi.staticfiles import StaticFiles
 
 from forgehub_backend import config as cfg
 from forgehub_backend.chat_proxy import CHAT_PROXY
+from forgehub_backend.param_roles import (
+    BYPASS_TARGET_PREFIX,
+    ROLE_ENHANCER_TOGGLE,
+    ROLE_MEDIA_IMAGE,
+    ROLE_PRIMARY_PROMPT,
+    ROLE_RANDOM_SEED,
+    effective_role,
+    first_with_role,
+    is_seed_name,
+)
 from forgehub_backend.config import (
     SETTINGS,
     clear_runtime_settings,
@@ -1045,17 +1055,22 @@ def _split_parameters(request: ExecuteRequest, meta: WorkflowMeta) -> tuple[dict
                 )
         elif target and target.startswith("node:"):
             node_params[target[5:]] = value
-        elif ":" in key:
+        elif target and target.startswith(BYPASS_TARGET_PREFIX):
+            job_params[f"enable_{target[len(BYPASS_TARGET_PREFIX):]}"] = value
+        elif ":" in key and meta.schema_version < 2:
+            # Legacy v1 fallback only; v2 metas must declare an explicit target.
             node_params[key] = value
         else:
             job_params[key] = value
     if prepend_parts or prompt_parts:
-        prompt_target = str(targets.get("prompt") or "")
+        primary = first_with_role(meta.parameters, ROLE_PRIMARY_PROMPT, meta.bypass_groups.keys())
+        prompt_key = str((primary or {}).get("key") or "prompt")
+        prompt_target = str(targets.get(prompt_key) or "")
         prompt_node_key = prompt_target[5:] if prompt_target.startswith("node:") else None
         base_prompt = (
             node_params.get(prompt_node_key, "")
             if prompt_node_key
-            else job_params.get("prompt", "")
+            else job_params.get(prompt_key, "")
         )
         parts = [*prepend_parts]
         if base_prompt:
@@ -1066,7 +1081,7 @@ def _split_parameters(request: ExecuteRequest, meta: WorkflowMeta) -> tuple[dict
         if prompt_node_key:
             node_params[prompt_node_key] = merged_prompt
         else:
-            job_params["prompt"] = merged_prompt
+            job_params[prompt_key] = merged_prompt
     return job_params, node_params
 
 
@@ -1280,13 +1295,21 @@ async def ai_generate_wildcards_route(request: WildcardAiGenerateRequest):
 
 
 def _is_seed_param(pkey: str | None, node_key: str | None) -> bool:
-    for candidate in (pkey, node_key):
-        s = str(candidate or "").strip().lower()
-        if not s:
-            continue
-        if s in ("seed", "noise_seed") or s.endswith((":seed", ":noise_seed", ".seed")):
-            return True
-    return False
+    return is_seed_name(pkey, node_key)
+
+
+def _param_node_key(p: dict[str, Any], meta: WorkflowMeta) -> str | None:
+    """Graph address (``<node_id>:<widget>``) of a param.
+
+    v2 metas only trust ``target``; the colon-in-key fallback is legacy (v1).
+    """
+    ptarget = str(p.get("target") or "job")
+    if ptarget.startswith("node:"):
+        return ptarget[5:] or None
+    pkey = p.get("key")
+    if meta.schema_version < 2 and ":" in str(pkey or ""):
+        return str(pkey)
+    return None
 
 
 async def _submit_single_job(
@@ -1305,24 +1328,23 @@ async def _submit_single_job(
 
     job_params, node_params = _split_parameters(expanded_req, meta)
     enhance_engine = str(job_params.pop("enhance_engine", "") or "").strip().lower()
-    has_enhance_param = any(
-        isinstance(p, dict) and p.get("key") == "enhance" for p in meta.parameters
-    )
+    bypass_group_names = list(meta.bypass_groups.keys())
+    enhancer_param = first_with_role(meta.parameters, ROLE_ENHANCER_TOGGLE, bypass_group_names)
+    has_enhance_param = enhancer_param is not None
+    enhance_key = str((enhancer_param or {}).get("key") or "enhance")
     pre_texts: dict[str, str] = {}
 
     enhance_disabled = has_enhance_param and (
-        job_params.get("enhance") is False
-        or str(job_params.get("enhance", "")).strip().lower() in ("false", "off", "0")
+        job_params.get(enhance_key) is False
+        or str(job_params.get(enhance_key, "")).strip().lower() in ("false", "off", "0")
     )
     if enhance_engine == "prompt_assist" and not enhance_disabled:
-        prompt_param = next(
-            (p for p in meta.parameters if isinstance(p, dict) and p.get("key") == "prompt"),
-            None,
-        )
+        prompt_param = first_with_role(meta.parameters, ROLE_PRIMARY_PROMPT, bypass_group_names)
         prompt_target = str((prompt_param or {}).get("target") or "")
         prompt_node_key = prompt_target[5:] if prompt_target.startswith("node:") else None
+        prompt_job_key = str((prompt_param or {}).get("key") or "prompt")
         prompt_text = str(
-            (node_params.get(prompt_node_key) if prompt_node_key else job_params.get("prompt")) or ""
+            (node_params.get(prompt_node_key) if prompt_node_key else job_params.get(prompt_job_key)) or ""
         ).strip()
         if prompt_text:
             if _chat_unavailable():
@@ -1351,17 +1373,16 @@ async def _submit_single_job(
             if prompt_node_key:
                 node_params[prompt_node_key] = res.prompt
             else:
-                job_params["prompt"] = res.prompt
+                job_params[prompt_job_key] = res.prompt
         if has_enhance_param:
             # Skip remote QwenVL-Mod on the RunPod worker (passthrough=True).
-            job_params["enhance"] = False
+            job_params[enhance_key] = False
 
     for p in meta.parameters:
         if not isinstance(p, dict):
             continue
         pkey = p.get("key")
-        ptarget = str(p.get("target") or "job")
-        node_key = ptarget[5:] if ptarget.startswith("node:") else (pkey if ":" in str(pkey or "") else None)
+        node_key = _param_node_key(p, meta)
 
         if p.get("splits"):
             raw_split_val = None
@@ -1402,11 +1423,10 @@ async def _submit_single_job(
         if not isinstance(p, dict):
             continue
         pkey = p.get("key")
-        ptarget = str(p.get("target") or "job")
-        node_key = ptarget[5:] if ptarget.startswith("node:") else (pkey if ":" in str(pkey or "") else None)
-        if not node_key or node_key not in node_params:
+        if effective_role(p, bypass_group_names) != ROLE_RANDOM_SEED:
             continue
-        if not _is_seed_param(pkey, node_key):
+        node_key = _param_node_key(p, meta)
+        if not node_key or node_key not in node_params:
             continue
         try:
             seed_val = int(float(node_params[node_key]))
@@ -1432,10 +1452,9 @@ async def _submit_single_job(
         job_input["endpoint_id"] = endpoint_id
     inputs_record: dict[str, Any] = {}
     if request.images:
-        images_key = next(
-            (p["key"] for p in meta.parameters
-             if isinstance(p, dict) and p.get("type") == "images"),
-            "images",
+        images_key = str(
+            (first_with_role(meta.parameters, ROLE_MEDIA_IMAGE, bypass_group_names) or {}).get("key")
+            or "images"
         )
         inputs_record["images"] = list(request.images)
         inputs_record["images_key"] = images_key

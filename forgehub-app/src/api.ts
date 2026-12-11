@@ -1,5 +1,18 @@
+export type ParamRole =
+  | "none"
+  | "primary_prompt"
+  | "prompt_modifier"
+  | "random_seed"
+  | "enhancer_toggle"
+  | "bypass_toggle"
+  | "media_image"
+  | "media_video"
+  | "media_audio"
+  | "resolution_split";
+
 export interface WorkflowParam {
-  key: string;
+  key: string; // unique form-state id (v2: carries no behaviour)
+  role?: ParamRole; // v2 semantic role; absent on legacy v1 metas
   label?: string;
   type?: string; // text | int | float | select | images | video
   target?: string; // "job" | "node:<id>:<widget>"
@@ -35,6 +48,7 @@ export interface Workflow {
   remote_source_path?: string;
   base_workflow_id?: string;
   is_custom?: boolean;
+  schema_version?: number; // 2 = explicit roles (custom/Studio workflows are always 2)
 }
 
 export interface ComfyCloudRemoteWorkflow {

@@ -9,6 +9,7 @@ from typing import Any
 
 from forgehub_backend.config import SETTINGS
 from forgehub_backend.models import WorkflowMeta
+from forgehub_backend.param_roles import migrate_meta_dict_to_v2
 
 
 CATEGORY_HINTS = {
@@ -138,6 +139,11 @@ def _write_json_atomic(path: Path, data: Any) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _as_v2(meta: WorkflowMeta) -> WorkflowMeta:
+    """Custom workflows are persisted only as schema v2 (explicit roles)."""
+    return WorkflowMeta(**migrate_meta_dict_to_v2(meta.model_dump(exclude_none=True)))
+
+
 def load_meta(
     path: Path,
     workflow: dict[str, Any] | None = None,
@@ -149,6 +155,9 @@ def load_meta(
     if meta_path.exists():
         with open(meta_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
+        if is_custom or raw.get("is_custom"):
+            # Custom workflows (Workflow Studio) are always served as schema v2.
+            raw = migrate_meta_dict_to_v2(raw)
         meta = WorkflowMeta(**raw)
         meta.is_custom = is_custom or bool(raw.get("is_custom", False))
         if "requires_endpoint" in raw:
@@ -283,7 +292,7 @@ class WorkflowCatalog:
             raise ValueError("Workflow id or name must contain alphanumeric characters")
         if not overwrite and self.find_workflow_path(slug) is not None:
             raise ValueError(f"Workflow '{slug}' already exists")
-        saved_meta = meta.model_copy(update={
+        saved_meta = _as_v2(meta).model_copy(update={
             "id": slug,
             "is_custom": True,
             "format": "api" if _is_api_format(workflow) else "ui",
@@ -309,7 +318,7 @@ class WorkflowCatalog:
         if not is_custom:
             raise PermissionError("Official RunPod workflows are read-only; clone to custom first.")
         target_wf = workflow if workflow is not None else existing_wf
-        updated_meta = meta.model_copy(update={
+        updated_meta = _as_v2(meta).model_copy(update={
             "id": workflow_id,
             "is_custom": True,
             "format": "api" if _is_api_format(target_wf) else "ui",

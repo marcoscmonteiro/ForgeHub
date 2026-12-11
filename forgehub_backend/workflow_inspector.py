@@ -4,6 +4,17 @@ import re
 from typing import Any, Literal
 
 from forgehub_backend.models import WorkflowMeta
+from forgehub_backend.param_roles import (
+    ROLE_BYPASS_TOGGLE,
+    ROLE_ENHANCER_TOGGLE,
+    ROLE_PRIMARY_PROMPT,
+    SCHEMA_VERSION,
+    VALID_ROLES,
+    bypass_group_of,
+    effective_role,
+    has_role,
+    migrate_parameters_to_v2,
+)
 from forgehub_backend.workflow_catalog import (
     _extract_outputs,
     _guess_category,
@@ -886,7 +897,8 @@ def inspect_workflow(
         name=wf_name,
         category=category,
         description="",
-        parameters=recommended_params,
+        schema_version=SCHEMA_VERSION,
+        parameters=migrate_parameters_to_v2(recommended_params),
         outputs=outputs,
         format="api" if _is_api_format(api_graph) else "ui",
         provider=provider,
@@ -968,7 +980,8 @@ def merge_meta_on_update(
             new_recommended.append(rec_p)
 
     merged_meta = old_meta.model_copy(update={
-        "parameters": merged_params,
+        "schema_version": SCHEMA_VERSION,
+        "parameters": migrate_parameters_to_v2(merged_params, old_meta.bypass_groups.keys()),
         "outputs": inspected["draft_meta"].get("outputs") or old_meta.outputs,
         "format": "api" if _is_api_format(api_graph) else "ui",
     })
@@ -1061,12 +1074,22 @@ def validate_workflow_meta(
 
     issues: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
-    has_primary_prompt = any(
-        isinstance(p, dict) and str(p.get("key") or "") == "prompt" for p in params
-    )
-    has_enhance = any(
-        isinstance(p, dict) and str(p.get("key") or "") == "enhance" for p in params
-    )
+    group_names = list(bypass_groups.keys()) if isinstance(bypass_groups, dict) else []
+    has_primary_prompt = has_role(params, ROLE_PRIMARY_PROMPT, group_names)
+    has_enhance = has_role(params, ROLE_ENHANCER_TOGGLE, group_names)
+    schema_version = int(meta_dict.get("schema_version") or 1)
+    role_owners: dict[str, list[int]] = {}
+
+    if schema_version < SCHEMA_VERSION:
+        issues.append({
+            "severity": "info",
+            "code": "legacy_schema",
+            "message": "This meta uses schema v1. The Workflow Studio only edits v2 (explicit roles); it is migrated automatically on save.",
+            "param_index": None,
+            "param_key": None,
+            "fixable": True,
+            "fix": {"action": "migrate_to_v2"},
+        })
 
     for idx, p in enumerate(params):
         if not isinstance(p, dict):
@@ -1077,6 +1100,19 @@ def validate_workflow_meta(
         options = p.get("options") or []
         splits = p.get("splits") or []
         has_cast = bool(p.get("cast"))
+
+        raw_role = str(p.get("role") or "").strip()
+        if raw_role and raw_role not in VALID_ROLES:
+            issues.append({
+                "severity": "error",
+                "code": "invalid_role",
+                "message": f"Parameter '{key}' has unknown role '{raw_role}'.",
+                "param_index": idx,
+                "param_key": key,
+                "fixable": False,
+                "fix": None,
+            })
+        role_owners.setdefault(effective_role(p, group_names), []).append(idx)
 
         if not key.strip() or any(ch.isspace() for ch in key):
             issues.append({
@@ -1261,13 +1297,31 @@ def validate_workflow_meta(
                     "fix": None,
                 })
 
-        if key.startswith("enable_") and target == "job" and key[7:] not in bypass_groups:
+        is_toggle = effective_role(p, group_names) == ROLE_BYPASS_TOGGLE or (
+            key.startswith("enable_") and target == "job"
+        )
+        toggle_group = bypass_group_of(p) if is_toggle else None
+        if toggle_group is not None and toggle_group not in bypass_groups:
             issues.append({
                 "severity": "warning",
                 "code": "orphan_bypass_toggle",
-                "message": f"Toggle '{key}' has no matching bypass group '{key[7:]}'.",
+                "message": f"Toggle '{key}' has no matching bypass group '{toggle_group}'.",
                 "param_index": idx,
                 "param_key": key,
+                "fixable": False,
+                "fix": None,
+            })
+
+    for unique_role in (ROLE_PRIMARY_PROMPT, ROLE_ENHANCER_TOGGLE):
+        owners = role_owners.get(unique_role, [])
+        for dup_idx in owners[1:]:
+            dup_key = str((params[dup_idx] or {}).get("key") or "")
+            issues.append({
+                "severity": "error",
+                "code": "duplicate_role",
+                "message": f"Role '{unique_role}' can only be used once; '{dup_key}' is a duplicate.",
+                "param_index": dup_idx,
+                "param_key": dup_key,
                 "fixable": False,
                 "fix": None,
             })
