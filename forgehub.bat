@@ -283,11 +283,15 @@ set "FF_DEV="
 if exist "%ProgramFiles%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%ProgramFiles%\Firefox Developer Edition\firefox.exe"
 if not defined FF_DEV if exist "%ProgramFiles(x86)%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%ProgramFiles(x86)%\Firefox Developer Edition\firefox.exe"
 if not defined FF_DEV if exist "%LOCALAPPDATA%\Firefox Developer Edition\firefox.exe" set "FF_DEV=%LOCALAPPDATA%\Firefox Developer Edition\firefox.exe"
+set "FORGEHUB_OPEN_EXE="
+set "FORGEHUB_OPEN_URL=%BASE_URL%"
 if defined FF_DEV (
     echo [*] Abrindo Firefox Developer Edition ^(perfil "default"^) -^> %BASE_URL%
-    start "" "!FF_DEV!" -P "default" "%BASE_URL%"
+    set "FORGEHUB_OPEN_EXE=!FF_DEV!"
 ) else (
     echo [i] Firefox Developer Edition nao encontrado; abrindo navegador padrao -^> %BASE_URL%
-    start "" "%BASE_URL%"
 )
+REM Lanca via shell do Desktop (explorer.exe) com SW_SHOWNORMAL para evitar herdar SW_HIDE/ConPTY do terminal
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$exe = $env:FORGEHUB_OPEN_EXE; $url = $env:FORGEHUB_OPEN_URL; $target = if ($exe) { $exe } else { $url }; $q = [char]34; $argsStr = if ($exe) { '-P ' + $q + 'default' + $q + ' ' + $q + $url + $q } else { '' }; $launched = $false; try { $shell = New-Object -ComObject Shell.Application; $desktop = $shell.Windows().FindWindowSW(0, $null, 8, [ref]0, 1); if ($desktop) { $desktop.Document.Application.ShellExecute($target, $argsStr, '', 'open', 1); $launched = $true } } catch {}; if (-not $launched) { if ($exe) { Start-Process -FilePath $exe -ArgumentList '-P','default',$url -WindowStyle Normal } else { Start-Process -FilePath $url -WindowStyle Normal } }"
 goto :eof
