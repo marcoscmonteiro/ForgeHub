@@ -189,7 +189,10 @@ def test_e2e_comfy_org_full_lifecycle(tmp_path: Path, monkeypatch):
         )
         assert r_exec.status_code == 200
         assert r_exec.json()["prompt_id"] == "cc-e2e-job-1"
-        assert submitted_graphs[0]["1"]["inputs"]["image"] == "asset-e2e-in"
+        assert submitted_graphs[0]["1"]["inputs"]["image"] == {
+            "__type": "core/ASSET",
+            "info": {"id": "asset-e2e-in", "file_path": "ref.png"},
+        }
         assert submitted_graphs[0]["2"]["inputs"]["text"] == "neon skyline"
 
         # 5. Sync updated remote graph

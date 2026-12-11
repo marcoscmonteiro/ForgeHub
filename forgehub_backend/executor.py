@@ -134,6 +134,20 @@ def _resolve_media_bytes(value: str, default_name: str) -> tuple[bytes, str, str
     raise FileNotFoundError(f"Upload not found or invalid media payload: {value[:64]}")
 
 
+def _build_comfy_asset_ref(resp: dict[str, Any], fallback_name: str) -> Any:
+    """Build a Comfy API v2 `core/ASSET` reference object from an upload response."""
+    aid = str(resp.get("id") or "").strip()
+    if not aid:
+        return str(resp.get("name") or resp.get("filename") or fallback_name)
+    info: dict[str, Any] = {"id": aid}
+    if resp.get("hash"):
+        info["hash"] = str(resp["hash"])
+    fpath = str(resp.get("file_path") or resp.get("name") or resp.get("filename") or fallback_name).strip()
+    if fpath:
+        info["file_path"] = fpath
+    return {"__type": "core/ASSET", "info": info}
+
+
 async def _upload_and_patch_comfy_cloud_media(
     client: ComfyCloudClient,
     prompt: dict[str, Any],
@@ -144,14 +158,13 @@ async def _upload_and_patch_comfy_cloud_media(
 
     images = payload.get("images")
     if isinstance(images, list) and images:
-        uploaded_refs: list[str] = []
+        uploaded_refs: list[Any] = []
         for idx, item in enumerate(images):
             if not isinstance(item, str) or not item:
                 continue
             data, fname, mime = _resolve_media_bytes(item, f"image_{idx}.png")
             resp = await client.upload_asset(data, fname, mime)
-            ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
-            uploaded_refs.append(ref)
+            uploaded_refs.append(_build_comfy_asset_ref(resp, fname))
         img_idx = 0
         for node in patched.values():
             if not isinstance(node, dict):
@@ -165,7 +178,7 @@ async def _upload_and_patch_comfy_cloud_media(
     if isinstance(video, str) and video:
         data, fname, mime = _resolve_media_bytes(video, "video.mp4")
         resp = await client.upload_asset(data, fname, mime)
-        ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
+        ref = _build_comfy_asset_ref(resp, fname)
         for node in patched.values():
             if not isinstance(node, dict):
                 continue
@@ -178,7 +191,7 @@ async def _upload_and_patch_comfy_cloud_media(
     if isinstance(audio, str) and audio:
         data, fname, mime = _resolve_media_bytes(audio, "audio.wav")
         resp = await client.upload_asset(data, fname, mime)
-        ref = str(resp.get("id") or resp.get("name") or resp.get("filename") or fname)
+        ref = _build_comfy_asset_ref(resp, fname)
         for node in patched.values():
             if not isinstance(node, dict):
                 continue

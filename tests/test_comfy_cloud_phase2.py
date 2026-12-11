@@ -128,7 +128,10 @@ async def test_comfy_cloud_backend_queue_poll_download_cancel_and_resume(tmp_pat
         provider="comfy_cloud",
     )
     assert job_id == "cc-job-101"
-    assert submitted_graphs[0]["1"]["inputs"]["image"] == "asset-in-1"
+    assert submitted_graphs[0]["1"]["inputs"]["image"] == {
+        "__type": "core/ASSET",
+        "info": {"id": "asset-in-1", "file_path": "uploaded_in.png"},
+    }
     assert submitted_graphs[0]["2"]["inputs"]["text"] == "hello comfy cloud"
 
     rec = store.get_job(job_id, check_files=False)

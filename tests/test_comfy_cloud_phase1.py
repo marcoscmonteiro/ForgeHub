@@ -215,6 +215,11 @@ async def test_comfy_cloud_client_requests(monkeypatch, tmp_path: Path):
 
     asset = await client.upload_asset(b"pngbytes", "input.png", "image/png")
     assert asset["id"] == "asset_1"
+    form_data = calls[-1][2]["data"]
+    field_names = [f[0]["name"] for f in form_data._fields]
+    assert field_names == ["content_type", "file_path", "file"]
+    assert form_data._fields[0][2] == "image/png"
+    assert form_data._fields[1][2] == "input.png"
 
     job = await client.submit_job({"1": {"class_type": "KSampler", "inputs": {}}}, idempotency_key="idem-1")
     assert job["id"] == "job_42"

@@ -169,9 +169,17 @@ class ComfyCloudClient:
         filename: str,
         content_type: str = "application/octet-stream",
     ) -> dict[str, Any]:
-        """Upload an input media asset (POST /api/v2/assets)."""
+        """Upload an input media asset (POST /api/v2/assets).
+
+        Comfy API v2 streams multipart uploads and requires `content_type` and
+        `file_path` to be sent *before* `file` (which must be the last part).
+        """
+        safe_path = Path(filename).name.lstrip(".") or "upload.bin"
+        clean_ct = (content_type or "application/octet-stream").strip() or "application/octet-stream"
         form = aiohttp.FormData()
-        form.add_field("file", data, filename=filename, content_type=content_type)
+        form.add_field("content_type", clean_ct)
+        form.add_field("file_path", safe_path)
+        form.add_field("file", data, filename=safe_path, content_type=clean_ct)
         resp = await self._request("POST", "/api/v2/assets", data=form)
         return resp if isinstance(resp, dict) else {"result": resp}
 
