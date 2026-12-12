@@ -1,12 +1,13 @@
 # Roadmap e Próximas Evoluções — Workflow Studio & Comfy Cloud
 
-## 1. Estado Entregue na Versão Preliminar (`v1`)
+## 1. Estado Entregue (`v1` + `v2`)
 - [x] Cliente Comfy Cloud v1 (`user`, `userdata`, `object_info` com cache) e v2 (`assets`, `jobs`).
 - [x] Conversor `ui_to_api` com suporte a Subgraphs aninhados, `Reroute`, `COMFY_DYNAMICCOMBO_V3` e síntese seletiva de `Primitive*`.
-- [x] Workflow Studio completo (fontes `Custom`, `Clone RunPod`, `Comfy.org`, `Import JSON`; editor Visual/JSON; preview ao vivo; `KeyCombobox`; drag-and-drop; modificadores `wildcard_prefix`, `splits`, `parent`, `cast`, `prepend`, `bypass_groups`).
+- [x] Workflow Studio completo (fontes `Custom`, `Clone RunPod`, `Comfy.org`, `Import JSON`; editor Visual/JSON; preview ao vivo; drag-and-drop; modificadores `wildcard_prefix`, `splits`, `parent`, `cast`, `prepend`, `bypass_groups`).
 - [x] Motor de validação (`POST /workflows/validate`) + auto-fix no Studio + confirmação pré-salvamento.
 - [x] Suporte automático a `Seed (-1 = random)` e `Prompt Assist` para prompts com `target: "node:..."`.
 - [x] Execução, upload de mídia (`core/ASSET`), polling e download autenticado de saídas no Comfy.org.
+- [x] **Schema `v2` (`key` / `role` / `target` / `widget`) & Desacoplamento (`P1 v2`):** separação entre ID único (`key`), papel semântico (`role` em `param_roles.py` / `paramRoles.ts`), controle visual (`widget`) e endereço de grafo (`target` somente leitura no Studio com seletor de vínculo); migração automática v1→v2 para workflows custom; suporte a `patch_mode: "media_only"` no ForgeHub e em `runpod-minimax-h3` (branch `workflow-v2`).
 
 ---
 
@@ -26,7 +27,7 @@
 
 | Prioridade | Evolução | Escopo técnico resumido |
 |---|---|---|
-| **P1 (v2)** | **Refatoração `key` / `target` / `role` & Desacoplamento** | Separar identificador de formulário (`id`), papel semântico (`role`), widget visual (`widget`) e destino no grafo (`target` somente leitura). Ver [Seção 4](#4-refatoração-estrutural-v2-separação-de-key-target-role-e-desacoplamento-de-workflows-customizados). |
+| ~~**P1 (v2)**~~ *(Entregue)* | ~~**Refatoração `key` / `target` / `role` & Desacoplamento**~~ | Entregue em `feat/workflow-studio` (ForgeHub) e `workflow-v2` (`runpod-minimax-h3`). Ver [Seção 4](#4-refatoração-estrutural-v2-entregue-separação-de-key-target-role-e-desacoplamento-de-workflows-customizados). |
 | **P1** | **Suporte a `extra_data` / Partner Nodes** | Permitir envio opcional de `api_key_comfy_org` em `ComfyCloudClient.submit_job` (e toggle/configuração no Studio ou Settings). |
 | **P1** | **Patch de mídia direcionado por `target`** | Em `_upload_and_patch_comfy_cloud_media`, respeitar `target: "node:<id>:<widget>"` quando definido no `.meta.json`, mantendo fallback sequencial apenas quando `target == "job"`. |
 | **P2** | **Diff visual no `Sync` com Comfy.org** | Mostrar lado a lado parâmetros preservados, opções atualizadas, novos parâmetros recomendados (com checkbox para adicionar em 1 clique) e órfãos removidos. |
@@ -37,7 +38,7 @@
 
 ---
 
-## 4. Refatoração Estrutural (v2): Separação de `key`, `target`, `role` e Desacoplamento de Workflows Customizados
+## 4. Refatoração Estrutural (v2 — Entregue): Separação de `key`, `target`, `role` e Desacoplamento de Workflows Customizados
 
 ### 4.1 Diagnóstico do Problema Atual (`v1`)
 Na arquitetura herdada dos workflows RunPod legados, o campo `key` acabou acumulando **quatro responsabilidades conflitantes**:

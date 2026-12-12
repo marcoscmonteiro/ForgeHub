@@ -1,4 +1,4 @@
-# AI Agent Handoff Context — Workflow Studio & Comfy.org (`v1`)
+# AI Agent Handoff Context — Workflow Studio & Comfy.org (`v2`)
 
 > **Use this file at the start of any clean prompt** (`@ForgeHub/Docs/AI_CONTEXT.md`) when continuing work on Workflow Studio, `.meta.json` editing/validation, `ui_to_api`, or Comfy Cloud execution.
 
@@ -19,11 +19,12 @@ The **Workflow Studio** enables users to:
 | File | Responsibility |
 |---|---|
 | `comfy_cloud_client.py` | Async HTTP client for Comfy v1 (`/api/user`, `/api/userdata`, `/api/object_info`) and v2 (`/api/v2/assets`, `/api/v2/jobs`). |
-| `workflow_inspector.py` | `ui_to_api()` (subgraph flattening, `COMFY_DYNAMICCOMBO_V3`, selective `Primitive*` synthesis), `inspect_workflow()`, `merge_meta_on_update()`, `validate_workflow_meta()`. |
-| `workflow_catalog.py` | Discovers official `workflows/`, `storage/custom_workflows/runpod/`, and `storage/custom_workflows/comfy-cloud/`. Blocks editing/deleting official RunPod workflows (`403`). |
-| `executor.py` | Dispatches jobs to `comfy_cloud` or `runpod`, uploads input media (`_upload_and_patch_comfy_cloud_media` + `core/ASSET`), patches graph parameters (`_apply_parameters`), bypasses nodes (`_bypass_nodes`), polls status (`_normalize_comfy_cloud_status`), downloads outputs with auth headers. |
-| `main.py` | HTTP routes (`/comfy-cloud/*`, `/workflows/inspect`, `/workflows/validate`, `/workflows/custom*`, `/workflows/{id}/clone`), `_split_parameters()`, `Prompt Assist` routing for `node:` prompts, and `Seed (-1 = random)` resolution in `_submit_single_job()`. |
-| `models.py` | `WorkflowMeta` (`provider`, `comfy_cloud_url`, `remote_source_path`, `base_workflow_id`, `is_custom`), `JobRecord` (`provider`), `BatchRecord` (`provider`). |
+| `param_roles.py` | Schema v2 semantic roles (`VALID_ROLES`), `effective_role()` with v1 legacy fallback, idempotent `migrate_meta_dict_to_v2()`, and `runpod_media_only_plan()`. |
+| `workflow_inspector.py` | `ui_to_api()` (subgraph flattening, `COMFY_DYNAMICCOMBO_V3`, selective `Primitive*` synthesis), `inspect_workflow()` (emits v2), `merge_meta_on_update()`, `validate_workflow_meta()` (role-aware). |
+| `workflow_catalog.py` | Discovers official `workflows/`, `storage/custom_workflows/runpod/`, and `storage/custom_workflows/comfy-cloud/`. Blocks editing/deleting official RunPod workflows (`403`). Auto-migrates custom workflows to `schema_version: 2` on load/save. |
+| `executor.py` | Dispatches jobs to `comfy_cloud` or `runpod` (with `patch_mode: "media_only"` for graph-resolved custom v2), uploads input media (`_upload_and_patch_comfy_cloud_media` + `core/ASSET`), patches graph parameters (`_apply_parameters`), bypasses nodes (`_bypass_nodes`), polls status (`_normalize_comfy_cloud_status`), downloads outputs with auth headers. |
+| `main.py` | HTTP routes (`/comfy-cloud/*`, `/workflows/inspect`, `/workflows/validate`, `/workflows/custom*`, `/workflows/{id}/clone`), role-driven `_split_parameters()`, `Prompt Assist`, multi-`random_seed` (`-1`), and `patch_mode: "media_only"` in `_submit_single_job()`. |
+| `models.py` | `WorkflowParameter` (`role`), `WorkflowMeta` (`schema_version`, `provider`, `comfy_cloud_url`, `remote_source_path`, `base_workflow_id`, `is_custom`), `JobRecord` (`provider`), `BatchRecord` (`provider`). |
 | `config.py` | `SETTINGS.comfy_cloud_api_key`, `SETTINGS.comfy_cloud_base_url`, `custom_runpod_workflows_dir`, `custom_comfy_cloud_workflows_dir`. |
 | `job_store.py` | SQLite persistence of `provider` on jobs and batches. |
 | `files.py` | Authenticated output file downloads (`headers` passed to `aiohttp`). |
@@ -31,8 +32,9 @@ The **Workflow Studio** enables users to:
 ### Frontend (`forgehub-app/src/`)
 | File | Responsibility |
 |---|---|
-| `components/studio/WorkflowStudioView.tsx` | 3-column Studio UI: Sources (`Custom`, `Clone RunPod`, `Comfy.org`, `Import JSON`), Form & Parameters (`.meta`) editor + Visual/JSON toggle + Validation/Auto-fix + `KeyCombobox` + drag-and-drop cards, and Live `<RecipeForm />` Preview. |
-| `components/RecipeForm.tsx` | Dynamic form renderer (`aspect_ratio`, `searchable_select`, `wildcard_textarea`, `toggle`, `chips`, `textarea`, `splits`, `parent` visibility, `wildcard_prefix`, `enhance` 3-mode selector). |
+| `components/studio/WorkflowStudioView.tsx` | 3-column Studio UI (v2 only): Sources (`Custom`, `Clone RunPod`, `Comfy.org`, `Import JSON`), Form & Parameters (`.meta`) editor + Visual/JSON toggle + Validation/Auto-fix + explicit `role` selector + read-only `target` with binding picker + drag-and-drop cards, and Live `<RecipeForm />` Preview. |
+| `paramRoles.ts` | Client-side mirror of `param_roles.py` (`effectiveRole`, `firstWithRole`, `primaryPromptKey`, `migrateParamsToV2`). |
+| `components/RecipeForm.tsx` | Dynamic form renderer driven by `widget` + `role` (`aspect_ratio`, `searchable_select`, `wildcard_textarea`, `toggle`, `chips`, `textarea`, `splits`, `parent` visibility, `wildcard_prefix`, `enhancer_toggle` 3-mode selector). |
 | `App.tsx` | Integrates `"studio"` mode, refreshes catalog after Studio saves, merges missing defaults on active workflow updates without wiping user edits. |
 | `api.ts` | TypeScript interfaces (`WorkflowParam`, `Workflow`, `InspectWorkflowResult`, `WorkflowValidationResult`, etc.) and client methods (`validateWorkflow`, `syncComfyCloudWorkflow`, etc.). |
 | `components/SettingsDialog.tsx` | Comfy Cloud API Key / URL configuration and connection test. |
@@ -44,14 +46,17 @@ The **Workflow Studio** enables users to:
 - `tests/test_comfy_cloud_phase2.py` (executor, media upload, polling, `core/ASSET`, v2 status/error)
 - `tests/test_comfy_cloud_phase3.py` (UI-to-API, subgraphs, `DynamicCombo`, `Primitive*` fan-out, validator, `Prompt Assist`, `Seed -1`, sync, clone)
 - `tests/test_comfy_cloud_phase5_e2e.py` (end-to-end FastAPI `TestClient` lifecycle)
+- `tests/test_meta_v2_roles.py` (schema v2 roles, v1→v2 migration, validator role rules, multi-seed randomization, `patch_mode: "media_only"`)
 
 ---
 
 ## 3. Non-Negotiable Architectural Invariants
 
-1. **`Key` vs `Target` separation:**
-   - `Key` is the logical/UI identifier (`prompt`, `seed`, `enhance`, `image_size`, `enable_<group>`).
-   - `Target` is the physical graph address (`node:<node_id>:<widget>`), `"prompt"` (prompt modifier), or `"job"` (virtual control / `splits` / media).
+1. **`Key` / `Role` / `Target` / `Widget` separation (schema `v2`):**
+   - `Key` is strictly the unique form/state identifier (`values[key]`). In `v2`, `key` carries no runtime or visual behaviour.
+   - `Role` (`param_roles.py` / `paramRoles.ts`) defines runtime behaviour (`none`, `primary_prompt`, `prompt_modifier`, `random_seed`, `enhancer_toggle`, `bypass_toggle`, `media_image`, `media_video`, `media_audio`, `resolution_split`). Official `v1` metas without `role` fall back via `effective_role()`. Custom workflows in the Studio are always migrated to `schema_version: 2`.
+   - `Target` is the physical graph address (`node:<node_id>:<widget>`, `"prompt"`, `"bypass_group:<name>"`, or `"job"`), read-only in the Studio (changeable only via the node/widget binding picker).
+   - `Widget` controls UI presentation only.
    - `node_id` can contain colons when flattened from subgraphs (e.g. `"58:15"`, `"459:in_0"`). **ALWAYS use `rsplit(":", 1)`**, never `split(":", 1)`.
 2. **Official RunPod workflows are immutable:**
    - Do not modify files in `ForgeHub/workflows/` via Studio or create `workflow_overrides/`. Editable RunPod copies live only in `storage/custom_workflows/runpod/`.

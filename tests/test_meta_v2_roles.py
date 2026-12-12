@@ -215,9 +215,13 @@ class _Backend:
     def __init__(self):
         self.store = _Store()
         self.job_input = None
+        self.parameters = None
+        self.job_meta = None
 
     async def queue(self, workflow, parameters, job_input, **kw):
+        self.parameters = parameters
         self.job_input = job_input
+        self.job_meta = kw.get("job_meta")
         return "job-1"
 
 
@@ -236,3 +240,55 @@ async def test_submit_sends_patch_mode_only_when_eligible():
     backend = _Backend()
     await _submit_single_job(backend, {}, legacy, ExecuteRequest(workflow_id="c", parameters={"config": "a"}), "")
     assert "patch_mode" not in backend.job_input and "media_targets" not in backend.job_input
+
+
+# ---------------------------------------------------------------- Phase 5
+@pytest.mark.asyncio
+async def test_submit_randomizes_multiple_random_seed_roles_independently():
+    meta = _custom_v2([
+        {"key": "ksampler_seed", "role": "random_seed", "target": "node:3:seed", "type": "int"},
+        {"key": "enhancer_seed", "role": "random_seed", "target": "node:7:seed", "type": "int"},
+    ])
+    backend = _Backend()
+    req = ExecuteRequest(workflow_id="c", parameters={"ksampler_seed": -1, "enhancer_seed": -1})
+    await _submit_single_job(backend, {}, meta, req, "")
+    s1 = backend.parameters["3:seed"]
+    s2 = backend.parameters["7:seed"]
+    assert isinstance(s1, int) and s1 >= 0
+    assert isinstance(s2, int) and s2 >= 0
+    assert s1 != s2
+    expanded = backend.job_meta["parameters_expanded"]
+    assert expanded["ksampler_seed"] == s1 and expanded["enhancer_seed"] == s2
+
+
+@pytest.mark.asyncio
+async def test_submit_v1_without_role_preserves_legacy_seed_and_bypass():
+    v1 = WorkflowMeta(
+        id="official",
+        name="Official",
+        schema_version=1,
+        is_custom=False,
+        bypass_groups={"upscale": ["9"]},
+        parameters=[
+            {"key": "seed", "target": "node:3:seed", "type": "int"},
+            {"key": "enable_upscale", "target": "job", "type": "select"},
+        ],
+    )
+    backend = _Backend()
+    req = ExecuteRequest(workflow_id="official", parameters={"seed": -1, "enable_upscale": "off"})
+    await _submit_single_job(backend, {}, v1, req, "")
+    assert isinstance(backend.parameters["3:seed"], int) and backend.parameters["3:seed"] >= 0
+    assert backend.job_input["bypass_nodes"] == ["9"]
+    assert "patch_mode" not in backend.job_input
+
+
+def test_validator_blocks_invalid_target_with_error():
+    meta = _custom_v2([
+        {"key": "bad_fmt", "role": "none", "target": "node:only_id", "type": "int"},
+        {"key": "missing", "role": "none", "target": "node:999:seed", "type": "int"},
+    ])
+    res = validate_workflow_meta(_GRAPH, meta)
+    assert res["has_errors"] is True
+    assert res["valid"] is False
+    codes = _codes(res)
+    assert "invalid_node_target" in codes and "missing_node" in codes

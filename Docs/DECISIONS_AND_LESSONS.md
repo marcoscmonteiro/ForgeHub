@@ -31,6 +31,10 @@ Este documento registra as decisões de design tomadas na construção do **Work
 - **Decisão:** Nunca usar `key={p.key}` nos cards do painel **Form & Parameters (.meta)**. Usar `paramUids` + `expandedAdvancedUids` controlado + drag-and-drop restrito à alça `GripVertical`.
 - **Motivo:** Usar `p.key` desmontava o card e fechava a gaveta *Advanced* a cada tecla digitada no campo `Key`.
 
+### ADR-07 — Schema `v2` (`key` / `role` / `target` / `widget`) e `patch_mode: "media_only"` no RunPod
+- **Decisão:** Manter `key` como ID único técnico (sem criar campo `id` separado), introduzir `role` explícito (`param_roles.py` / `paramRoles.ts`), tornar `target` somente leitura no Studio (alterável apenas pelo seletor de vínculo) e restringir o Workflow Studio a `schema_version: 2` com migração automática e idempotente ao carregar/salvar workflows custom. Para workflows custom RunPod `v2` totalmente resolvidos no grafo, enviar `patch_mode: "media_only"` (e `media_targets` opcionais) ao worker `runpod-minimax-h3` (branch `workflow-v2`), pulando as heurísticas legadas de `_patch()`.
+- **Motivo:** Elimina colisões ao ter múltiplos `random_seed` ou prompts renomeados, impede que erros de digitação em `target` quebrem a execução, e preserva Retrocompatibilidade 100% com workflows oficiais `v1` e clones que ainda dependem das heurísticas do worker RunPod.
+
 ---
 
 ## Lições Aprendidas em Testes Reais (`cloud.comfy.org`)
