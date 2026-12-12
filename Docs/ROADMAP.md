@@ -33,6 +33,7 @@
 | **P2** | **Progresso ao vivo via SSE (`events`)** | Consumir `GET /api/v2/jobs/{id}/events` no monitor para exibir % de progresso e nó atual no Comfy Cloud. |
 | **P3** | **Exportar / Importar pacote (`.zip`)** | Exportar `<workflow>.json` + `<workflow>.meta.json` + wildcards referenciados em um único pacote compartilhável. |
 | **P3** | **Templates iniciais no Studio** | Botão *"Novo a partir de modelo"* para começar workflows do zero (T2I, I2I, T2V) já com seções e chaves padrão configuradas. |
+| **P3** | **Notas de workflows (`Note` / `MarkdownNote`)** | Extrair `widgets_values[0]` de nós `Note` e `MarkdownNote` do JSON UI durante a importação/inspeção (hoje ignorados em `_SKIP_UI_NODE_TYPES`), salvar em `.meta.json` (ex.: `notes`) e exibir na UI de submissão de trabalhos. |
 
 ---
 
