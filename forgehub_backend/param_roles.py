@@ -167,3 +167,59 @@ def migrate_meta_dict_to_v2(raw: dict[str, Any]) -> dict[str, Any]:
     out["parameters"] = migrate_parameters_to_v2(list(out.get("parameters") or []), groups)
     out["schema_version"] = SCHEMA_VERSION
     return out
+
+
+_MEDIA_TARGET_KIND = {
+    ROLE_MEDIA_IMAGE: "images",
+    ROLE_MEDIA_VIDEO: "video",
+    ROLE_MEDIA_AUDIO: "audio",
+}
+_GRAPH_RESOLVED_ROLES = frozenset({
+    ROLE_BYPASS_TOGGLE,  # ForgeHub removes the nodes itself (bypass_nodes)
+    ROLE_PROMPT_MODIFIER,  # merged into the primary prompt (checked separately)
+    ROLE_MEDIA_IMAGE,
+    ROLE_MEDIA_VIDEO,
+    ROLE_MEDIA_AUDIO,
+})
+
+
+def _is_node_dest(dest: Any) -> bool:
+    d = str(dest or "").strip()
+    return d.startswith("node:") or ":" in d
+
+
+def runpod_media_only_plan(meta: Any) -> tuple[bool, dict[str, list[str]]]:
+    """Decide whether a RunPod job can use the worker's ``patch_mode: "media_only"``.
+
+    Eligible only for custom schema-v2 graph workflows whose every parameter is
+    resolved by ForgeHub into the graph (node targets, bypass groups, media,
+    node-addressed splits). Any parameter still riding a job-level field (e.g. a
+    clone of an official MMH3 workflow with ``config``/``seconds``/``enhance``)
+    needs the worker's legacy heuristics, so the legacy ``_patch`` is kept.
+
+    Returns ``(eligible, media_targets)``; ``media_targets`` maps
+    ``images``/``video``/``audio`` to ``<node_id>:<widget>`` lists in form order.
+    """
+    if not getattr(meta, "is_custom", False) or int(getattr(meta, "schema_version", 1) or 1) < SCHEMA_VERSION:
+        return False, {}
+    if getattr(meta, "public_endpoint", False) or getattr(meta, "provider", "runpod") != "runpod":
+        return False, {}
+    groups = list((getattr(meta, "bypass_groups", None) or {}).keys())
+    media_targets: dict[str, list[str]] = {}
+    for p in getattr(meta, "parameters", None) or []:
+        if not isinstance(p, dict):
+            continue
+        role = effective_role(p, groups)
+        target = str(p.get("target") or "job")
+        kind = _MEDIA_TARGET_KIND.get(role)
+        if kind and target.startswith("node:"):
+            media_targets.setdefault(kind, []).append(target[5:])
+        if target.startswith(("node:", BYPASS_TARGET_PREFIX)) or role in _GRAPH_RESOLVED_ROLES:
+            continue
+        if role == ROLE_RESOLUTION_SPLIT and p.get("splits") and all(_is_node_dest(d) for d in p["splits"]):
+            continue
+        return False, {}
+    primary = first_with_role(getattr(meta, "parameters", None) or [], ROLE_PRIMARY_PROMPT, groups)
+    if primary is not None and not str(primary.get("target") or "").startswith("node:"):
+        return False, {}
+    return True, media_targets

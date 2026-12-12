@@ -558,7 +558,9 @@ class RunPodServerlessBackend:
             else:
                 # Ship the full API-format graph inside the job — the handler runs its
                 # standard patch pass (media upload, unet/lora needles, config presets)
-                # on it, so the worker needs no baked workflow templates.
+                # on it, so the worker needs no baked workflow templates. Custom v2
+                # graphs carry patch_mode="media_only" (set in main) so the worker
+                # only injects media (optionally pinned by media_targets).
                 patched = _apply_parameters(workflow, graph_params)
                 bypass_ids = payload.pop("bypass_nodes", None)
                 if bypass_ids:

@@ -33,6 +33,7 @@ from forgehub_backend.param_roles import (
     effective_role,
     first_with_role,
     is_seed_name,
+    runpod_media_only_plan,
 )
 from forgehub_backend.config import (
     SETTINGS,
@@ -1446,6 +1447,13 @@ async def _submit_single_job(
     if bypass:
         job_input["bypass_nodes"] = bypass
     job_input["workflow"] = meta.remote_file or f"{meta.id}.json"
+    media_only, media_targets = runpod_media_only_plan(meta)
+    if media_only:
+        # Custom v2 graph fully resolved here: the worker must only inject media
+        # (runpod-minimax-h3 handler skips its MMH3 heuristics in this mode).
+        job_input["patch_mode"] = "media_only"
+        if media_targets:
+            job_input["media_targets"] = media_targets
     idx_tag = f"-b{batch_index}" if batch_index is not None else ""
     job_input["job_name"] = f"{meta.id}-{time.strftime('%m%d-%H%M%S')}{idx_tag}-{uuid.uuid4().hex[:6]}"
     if endpoint_id:

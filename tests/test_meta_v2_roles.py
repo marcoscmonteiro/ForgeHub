@@ -163,3 +163,76 @@ def test_merge_on_update_preserves_role_and_emits_v2():
     p = merged["parameters"][0]
     assert p["role"] == "random_seed" and p["target"] == "node:3:seed" and p["widget"] == "input"
     assert all("role" in r for r in out["new_recommended_parameters"])
+
+
+# ---------------------------------------------------------------- Phase 4
+import pytest  # noqa: E402
+
+from forgehub_backend.main import _submit_single_job  # noqa: E402
+from forgehub_backend.param_roles import runpod_media_only_plan  # noqa: E402
+
+
+def _custom_v2(params, **kw):
+    return WorkflowMeta(id="c", name="C", is_custom=True, schema_version=2, parameters=params, **kw)
+
+
+def test_media_only_plan_for_fully_graph_resolved_custom_v2():
+    meta = _custom_v2(
+        [
+            {"key": "prompt", "role": "primary_prompt", "target": "node:6:text"},
+            {"key": "style", "role": "prompt_modifier", "target": "prompt"},
+            {"key": "seed", "role": "random_seed", "target": "node:3:seed"},
+            {"key": "ref", "role": "media_image", "type": "images", "target": "node:12:image"},
+            {"key": "size", "role": "resolution_split", "target": "job", "splits": ["5:width", "node:5:height"]},
+            {"key": "enable_up", "role": "bypass_toggle", "target": "job"},
+        ],
+        bypass_groups={"up": ["9"]},
+    )
+    assert runpod_media_only_plan(meta) == (True, {"images": ["12:image"]})
+
+
+def test_media_only_plan_rejects_legacy_dependent_metas():
+    # Clone of an official MMH3 workflow: job-level fields need the worker heuristics.
+    clone = _custom_v2([
+        {"key": "prompt", "role": "primary_prompt", "target": "job"},
+        {"key": "config", "role": "none", "target": "job"},
+    ])
+    assert runpod_media_only_plan(clone)[0] is False
+    enhancer = _custom_v2([{"key": "enhance", "role": "enhancer_toggle", "target": "job"}])
+    assert runpod_media_only_plan(enhancer)[0] is False
+    official = WorkflowMeta(id="o", name="O", parameters=[{"key": "x", "target": "node:1:x"}])
+    assert runpod_media_only_plan(official)[0] is False
+    cloud = _custom_v2([{"key": "x", "target": "node:1:x"}], provider="comfy_cloud")
+    assert runpod_media_only_plan(cloud)[0] is False
+
+
+class _Store:
+    def create_job(self, rec):
+        pass
+
+
+class _Backend:
+    def __init__(self):
+        self.store = _Store()
+        self.job_input = None
+
+    async def queue(self, workflow, parameters, job_input, **kw):
+        self.job_input = job_input
+        return "job-1"
+
+
+@pytest.mark.asyncio
+async def test_submit_sends_patch_mode_only_when_eligible():
+    eligible = _custom_v2([
+        {"key": "seed", "role": "random_seed", "target": "node:3:seed"},
+        {"key": "ref", "role": "media_image", "type": "images", "target": "node:12:image"},
+    ])
+    backend = _Backend()
+    await _submit_single_job(backend, {}, eligible, ExecuteRequest(workflow_id="c", parameters={"seed": 1}), "")
+    assert backend.job_input["patch_mode"] == "media_only"
+    assert backend.job_input["media_targets"] == {"images": ["12:image"]}
+
+    legacy = _custom_v2([{"key": "config", "target": "job"}])
+    backend = _Backend()
+    await _submit_single_job(backend, {}, legacy, ExecuteRequest(workflow_id="c", parameters={"config": "a"}), "")
+    assert "patch_mode" not in backend.job_input and "media_targets" not in backend.job_input
